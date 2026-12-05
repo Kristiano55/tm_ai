@@ -1,6 +1,6 @@
 # tm_ai — Trackmania 2020 RL agent on tickgym
 
-Owner: Kris (Kristiano55). Windows PC, Ryzen 5 5600, Python 3.12, TICK 3.0 at `%LOCALAPPDATA%\TICK`.
+Owner: Kris (Kristiano55). Windows PC, Ryzen 5 5600, Python 3.12, TICK 3.5 (tickgym 1.2; 1.1 also works: same telemetry + protocol) at `%LOCALAPPDATA%\TICK`.
 Install folder on his PC: `C:\Users\Kris\Documents\tm-ai`. Maps: `C:\Users\Kris\Documents\Trackmania\Maps\...`.
 He is a TM2020 TAS / SpeedTAS player, not an ML engineer: explain changes in Trackmania terms, keep replies short.
 
