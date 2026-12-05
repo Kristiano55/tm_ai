@@ -160,6 +160,33 @@ def n_sections(run_dir, env_route_len=None):
         return env_route_len
 
 
+# Depth picture (depth_view, PPO only; tickgym 1.2 / TICK 3.5): a small 32 x 8 image of the collision world ahead,
+# rendered from the car's roof, looking a little down. Each pixel = how close the first surface is (log scale,
+# 1 = right in front, 0 = nothing within DEPTH_R). Appended at the END of the non-lidar block (new inputs start at 0
+# weight = same driving after the conversion).
+DEPTH_W, DEPTH_H, DEPTH_FOV, DEPTH_R = 32, 8, 140.0, 150.0
+DEPTH_POS, DEPTH_LOOK = (0.0, 1.2, 0.0), (0.0, -0.15, 1.0)
+N_DEPTH = DEPTH_W * DEPTH_H
+
+
+def depth_on(cfg):
+    """Whether this config's cars feed the depth picture (PPO only; IQN keeps its layout)."""
+    return bool(cfg.get("depth_view", False)) and cfg.get("algo") != "iqn"
+
+
+def depth_ok():
+    """tickgym can render (1.2+, needs TICK 3.5)."""
+    import tickgym
+    return hasattr(tickgym, "look_rotation")
+
+
+def fit_depth(cfg, model):
+    """cfg with depth_view matching a saved PPO model's input layout (driving / transfer of models trained with or
+    without the depth picture, whatever Settings say now)."""
+    n = int(model.observation_space.shape[0])
+    return dict(cfg, depth_view=n == TMEnv.N_BASE + N_DEPTH + 41 + N_PRIV)
+
+
 class TMEnv(gym.Env):
     """One car on one map. Action = (steer level, throttle mode)."""
 
@@ -207,6 +234,9 @@ class TMEnv(gym.Env):
         self.hist = []
         self.extra = bool(cfg["extra_obs"])
         self.lidar_every = max(1, int(cfg.get("lidar_every", 1)))    # >1: scan every N steps, reuse it in between
+        self.depth = depth_on(cfg)
+        self.N_BASE = TMEnv.N_BASE + (N_DEPTH if self.depth else 0)   # the depth picture ends the non-lidar block
+        self._depth, self._depth_warned = np.zeros(N_DEPTH, np.float32), False
         self._scan, self._scan_n = None, 0
         self.tm = {"tick": 0.0, "obs": 0.0, "env": 0.0, "n": 0}        # time spent per part, this lap (profiling)
         self.groups = GROUPS_EXTRA if self.extra else GROUPS
@@ -518,6 +548,28 @@ class TMEnv(gym.Env):
             pass
         self.g = self.session.connect(self.groups, self.lidar if self.lidar_every == 1 else None, timeout=20)
         self._scan = None
+        if self.depth and not hasattr(self.g, "render"):
+            raise RuntimeError("The depth picture (depth_view) needs tickgym 1.2 and TICK 3.5: run "
+                               "'python -m pip install -U tickgym' (or turn depth_view off).")
+
+    def _read_depth(self):
+        """The depth picture at the car's current pose (one extra TICK round trip). A refused render (GymError) gives
+        an empty picture once logged; connection errors end the lap like a step's."""
+        import tickgym
+        if not hasattr(self, "_depth_rot"):
+            self._depth_rot = tickgym.look_rotation(DEPTH_LOOK)
+        try:
+            r = self.g.render(DEPTH_W, DEPTH_H, fov_degrees=DEPTH_FOV, radius_m=DEPTH_R, position=DEPTH_POS,
+                              rotation=self._depth_rot, frame=tickgym.RayFrame.CAR,
+                              outputs=tickgym.RenderOutput.DISTANCE)
+            d = np.asarray(r.distance, dtype=np.float32).reshape(-1)
+            d = np.where(np.isfinite(d), np.clip(d, 0.0, DEPTH_R), DEPTH_R)
+            self._depth = (1.0 - np.log1p(d) / np.log1p(DEPTH_R)).astype(np.float32)
+        except getattr(tickgym, "GymError", ()) as e:
+            self._depth = np.zeros(N_DEPTH, np.float32)
+            if not self._depth_warned:
+                self._depth_warned = True
+                say(f"[{self.role}] depth picture refused by TICK ({str(e)[:100]}); feeding an empty picture")
 
     def _read_lidar(self, t, fresh=False):
         """(hit, distance) of the lidar rays: from the step's own scan, or with lidar_every > 1 from a separate
@@ -533,6 +585,8 @@ class TMEnv(gym.Env):
         self._lid = (hit, np.where(hit, np.asarray(sc.distance, dtype=np.float32), self.ray_range))
         mat = getattr(sc, "material_id", None)
         self._lid_mat = np.asarray(mat, dtype=np.int64) if mat is not None else np.zeros(len(hit), np.int64)
+        if self.depth:
+            self._read_depth()
         return self._lid
 
     def _read_weights(self):
@@ -886,6 +940,8 @@ class TMEnv(gym.Env):
         f += list(self.pa_old)
         f.append(self._difficulty())                                 # section failure rate (exploration focus)
         f += list(self._surface(t))                                  # what the wheels are on, what is ahead, ice
+        if self.depth:
+            f += list(self._depth)                                   # depth picture ahead (end of the non-lidar block)
         hit, dist = self._lid
         f += list(np.minimum(dist, self.ray_range) / self.ray_range)
         if self.priv:

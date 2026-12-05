@@ -13,7 +13,8 @@ He is a TM2020 TAS / SpeedTAS player, not an ML engineer: explain changes in Tra
 - Finish with: update CLAUDE.md if behaviour changed, commit, push to main.
 - Report in at most 10 lines: what changed, settings added (name + default), tests run, anything not done.
 - Feature freeze: no new features (hub, packs, base, dashboard, new inputs, new rewards, new algorithms) until one
-  real map beats its PB. Only fixes, simplification and tuning.
+  real map beats its PB. Only fixes, simplification and tuning. (Kris-approved exceptions: dashboard views, the
+  depth picture.)
 
 ## What it is
 An AI that learns to drive Trackmania 2020 maps through **tickgym** (https://tm.achepta.com/tickgym/), a Python
@@ -183,7 +184,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   PPO only; IQN keeps 3). `GAS`/`BRAKE` mode sets + `MODE_VEC` (last-action inputs: gas+brake = [1,0,1], layout
   unchanged) everywhere (steps, mid-start replays). Conversion: new logit = brake logit - 3 (same argmax); `ticks_per_step` 5 (50 ms)
   default, 3 (30 ms) possible. Per-step costs scale with `tf = ticks/5` so they mean the same per second.
-- **Observations** (564 non-lidar + 41 lidar): car-frame velocity/rotation/up, wheels, steer/gear, last actions, route
+- **Observations** (564 non-lidar [+ 256 depth picture] + 41 lidar): car-frame velocity/rotation/up, wheels, steer/gear, last actions, route
   lookahead, 41 extras (effects/runtime/ghost/line offset), track preview (10 pts), short history (5 steps),
   40-point 3D line preview every 10 m (Linesight), 3 older actions, lidar (32 fan + 4 down + 5 up).
   All route points of a step are interpolated in one batch (`_route_points`, `to_car_frame_many`): ~5x faster obs.
@@ -347,6 +348,21 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   practice), the champion lap joins once it exists (PPO). IQN uses
   `iqn_mid_start_p` (0.2) and, with a `pb_file`, starts only along the PB/WR states (to learn the WR route's cut); built BEFORE
   `g.reset()` in `reset()` (an earlier bug made laps start at the finish).
+- **Depth picture** (`depth_view`, default off, PPO only; Kris lifted the freeze for it; tickgym 1.2 `Gym.render`,
+  needs TICK 3.5): every step (inside `_read_lidar`, timed as TICK) one extra round trip renders a 32 x 8 DISTANCE
+  image (`DEPTH_*` in env.py: 140 degrees wide, 150 m, camera 1.2 m above the car looking a little down via
+  `look_rotation`, car frame). Pixel = 1 - log1p(d) / log1p(150) (1 = close, 0 = nothing). The 256 inputs
+  (`N_DEPTH`) END the non-lidar block: the instance `env.N_BASE` = TMEnv.N_BASE (564) + 256, levels.json `obs_base`
+  820. `migrate()` converts both ways: `widen_columns` (also narrows: turning it off drops the depth columns) now
+  also remaps `obs_norm.mean/var` (new inputs mean 0 / var 1; before, ANY layout conversion lost the input stats).
+  Proof: converted 611 -> 867 -> 611, identical deterministic actions on 60 states with random depth values and
+  active ObsNorm. SIL (`sil.npz`) restarts its collection on a layout change. A refused render (GymError) = empty
+  picture, logged once; connection errors end the lap. `fit_depth(cfg, model)`: drive / transfer use the model's
+  own layout whatever Settings say; hub verify forces it off; packs refuse to export depth runs; IQN ignores it
+  ("The depth picture is PPO-only"). Old tickgym: train stops with "needs tickgym 1.2 and TICK 3.5" (`depth_ok`).
+  `check` adds a "depth picture" line whenever tickgym can render; `bench` compares depth on/off at the best car
+  count (bench.json `depth_other`, dashboard benchmark text). Fake: `G.render` (flat road + `TICKGYM_FAKE_WALL`
+  wall); `TICKGYM_FAKE_OLD=1` hides render (tickgym 1.1).
 - **Start shake** (`mid_jitter_s` 0.5, `mid_jitter_steer` 25; training only, PPO + IQN): every mid-track start used to
   restore the exact same snapshot. After `g.restore` (`TMEnv._shake`) the car drives 0..mid_jitter_s of shake steps:
   the snapshot's last action (`st["pa"]`) + steer noise N(0, mid_jitter_steer), 15 % random throttle mode (gas-biased),
