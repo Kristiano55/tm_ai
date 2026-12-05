@@ -697,7 +697,7 @@ def train(cfg):
             g = bool(greedy_lap[i])
             log(k="lap", ms=int(info["race_ms"]) if fin else None, cp=int(info.get("cp", 0)),
                 end=info.get("end", ""), mid=1 if info.get("mid") else 0, x=info.get("x"), z=info.get("z"),
-                **({"ast": info["ast"]} if info.get("ast") else {}), **({"greedy": 1} if g else {}),
+                **({"ast": info["ast"]} if info.get("ast") else {}), **({"shake": info["shake"]} if info.get("shake") else {}), **({"greedy": 1} if g else {}),
                 rnd=int(lap_rnd[i]))
             if g:
                 GS["n"] += 1

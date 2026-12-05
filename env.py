@@ -213,6 +213,11 @@ class TMEnv(gym.Env):
         self.gspd = None
         self.mid_p = float(cfg["iqn_mid_start_p" if self.iqn else "mid_start_p"]) if role == "training" else 0.0
         self.mid_every = max(20, int(cfg["mid_start_every_s"] * 100 / cfg["ticks_per_step"]))
+        # mid-start shake (training only): after restoring a start point, drive 0..mid_jitter_s of the snapshot's last
+        # action + steering noise, so the same snapshot doesn't hand every lap the identical state. 0 = off (old)
+        self.jit_s = float(cfg.get("mid_jitter_s", 0.5)) if role == "training" else 0.0
+        self.jit_steer = float(cfg.get("mid_jitter_steer", 25.0))
+        self.shake_n = 0
         self.starts, self.fails, self._ca_m, self.start_i, self.acts = [], np.zeros(0), "unset", None, []
         self.start_focus = float(cfg.get("start_focus", 0.5))
         self.tloss, self._seg_k, self._seg_phi = np.zeros(0), None, 0.0
@@ -318,12 +323,13 @@ class TMEnv(gym.Env):
                 acts = []
             else:
                 limit //= (2 if self.guide else 1)
+            off = int(self.np_random.integers(0, self.mid_every)) if self.jit_s > 0 else 0   # new spots per rebuild
             for i, (steer, mode) in enumerate(acts[:-self.mid_every // 2]):
                 t = self.g.step(self.ticks, steer=int(steer), accelerate=int(mode) in GAS, brake=int(mode) in BRAKE)
                 pa = np.concatenate([[steer / 127.0], MODE_VEC[int(mode)], pa[:4]])
                 if t.finished:
                     break
-                if (i + 1) % self.mid_every == 0 and len(self.starts) < limit:
+                if (i + 1 + off) % self.mid_every == 0 and len(self.starts) < limit:
                     self.starts.append({"snap": self.g.snapshot(), "taken": int(t.race.checkpoints_taken),
                                         "speed": float(t.vehicle.speed), "pa": pa.copy(),
                                         "pos": np.asarray(t.vehicle.position, dtype=np.float64)})
@@ -346,10 +352,42 @@ class TMEnv(gym.Env):
         except Exception:                       # snapshots unsupported / limit reached: train without
             self.starts, self.fails = self.starts[:len(self.fails)] if len(self.fails) else [], self.fails
 
+    SHAKE_MODE_P = {3: (0.6, 0.25, 0.15), 4: (0.6, 0.2, 0.1, 0.1)}     # random shake modes: mostly gas
+
+    def _shake(self, st, t0):
+        """0..mid_jitter_s of driving after a restored start point: the snapshot's last action (st["pa"]) with
+        N(0, mid_jitter_steer) steering noise and a 15 % chance per step of a random (gas-biased) throttle mode. No reward
+        or stats: the lap starts from the final state (pa / pa_old / prev_speed / taken). If the shake finishes, gets
+        slow (< 1.5 m/s) or passes the next checkpoint, the start point is restored again without shake."""
+        rng = self.np_random
+        n = int(round(rng.random() * self.jit_s * 100.0 / self.ticks))
+        if n <= 0:
+            return t0
+        pa, pa_old = st["pa"].copy(), getattr(self, "pa_old", np.zeros(12)).copy()
+        base = float(pa[0]) * 127.0
+        mv = pa[1:4]
+        mode0 = next((m for m in range(self.n_modes) if np.array_equal(MODE_VEC[m], mv)), 0)
+        pm = np.asarray(self.SHAKE_MODE_P.get(self.n_modes, (1.0,) + (0.0,) * (self.n_modes - 1)))
+        t = t0
+        for _ in range(n):
+            steer = int(np.clip(np.round(base + rng.normal(0.0, self.jit_steer)), -127, 127))
+            mode = int(rng.choice(self.n_modes, p=pm / pm.sum())) if rng.random() < 0.15 else mode0
+            t = self.g.step(self.ticks, steer=steer, accelerate=mode in GAS, brake=mode in BRAKE)
+            pa_old = np.concatenate([pa[4:8], pa_old[:8]])
+            pa = np.concatenate([[steer / 127.0], MODE_VEC[mode], pa[:4]])
+            slowed = float(t.vehicle.speed) < 1.5 <= float(st["speed"])  # a slow start point (hairpin) may stay slow
+            if t.finished or int(t.race.checkpoints_taken) != int(st["taken"]) or slowed:
+                return self.g.restore(st["snap"])         # shook into trouble: plain start point instead
+        self.shake_n = n
+        self.pa, self.pa_old = pa, pa_old
+        self.prev_speed, self.taken = float(t.vehicle.speed), int(t.race.checkpoints_taken)
+        return t
+
     def _starts_from_record(self, rec, limit):
         acts = sorted((Action(max(0, int(a.tick)), a.kind, a.value) for a in rec), key=lambda a: a.tick)
         self.g.reset(seed=0)
-        i, k, n0 = 0, 0, len(self.starts)
+        i, n0 = 0, len(self.starts)
+        k = int(self.np_random.integers(0, self.mid_every)) if self.jit_s > 0 else 0   # random offset per rebuild
         while len(self.starts) - n0 < limit:
             hi = self.g.next_tick + self.ticks
             win = []
@@ -880,6 +918,7 @@ class TMEnv(gym.Env):
         self.pa = np.zeros(8)
         self.mem = [[0.0, 0.0, 0.0]] * self.N_HIST
         self.pa_old = np.zeros(12)
+        self.shake_n = 0
         self.sbuf, self.pbuf, self.nbuf, self.far, self.stall = [], [], [], 0, 0
         self.limit = self._limit_ticks()
         if self.pnorm > 0:                     # every map's full lap pays like a pnorm-metre lap (clipped 0.2..5 so
@@ -897,6 +936,9 @@ class TMEnv(gym.Env):
                 st = self.starts[i]
                 t = self.g.restore(st["snap"])
                 self.start_i, self.taken, self.prev_speed, self.pa = i, st["taken"], st["speed"], st["pa"].copy()
+                self.shake_n = 0
+                if self.jit_s > 0:
+                    t = self._shake(st, t)
             except Exception:                   # snapshot lost: fall back to a normal start
                 self.starts, self.fails, self._ca_m = [], np.zeros(0), None
                 t = self.g.reset(seed=0)
@@ -1030,6 +1072,7 @@ class TMEnv(gym.Env):
             self._blame(s, end not in ("finished",))
         info = {"finished": bool(t.finished), "race_ms": int(t.race.race_time_ms),
                 "cp": taken, "tick": tick, "end": end, "mid": self.start_i is not None, "cp0": self.cp0,
+                "shake": self.shake_n if self.start_i is not None else 0,
                 "secs_wr": list(self.sec_wr), "map": self.slug, "pool": 1 if self.pool_car else 0,
                 "n_seg": int(self.n_seg),
                 "x": round(float(pos[0]), 1), "z": round(float(pos[2]), 1)}

@@ -347,6 +347,13 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   practice), the champion lap joins once it exists (PPO). IQN uses
   `iqn_mid_start_p` (0.2) and, with a `pb_file`, starts only along the PB/WR states (to learn the WR route's cut); built BEFORE
   `g.reset()` in `reset()` (an earlier bug made laps start at the finish).
+- **Start shake** (`mid_jitter_s` 0.5, `mid_jitter_steer` 25; training only, PPO + IQN): every mid-track start used to
+  restore the exact same snapshot. After `g.restore` (`TMEnv._shake`) the car drives 0..mid_jitter_s of shake steps:
+  the snapshot's last action (`st["pa"]`) + steer noise N(0, mid_jitter_steer), 15 % random throttle mode (gas-biased),
+  `self.np_random`; no reward/stats, last-action inputs + speed/checkpoints from the final state. Finish / checkpoint
+  taken / slowed below 1.5 m/s (from a faster start point) during the shake -> re-restore, no shake. Snapshot spacing
+  gets a random offset [0, mid_every) per rebuild (`_build_starts`, `_starts_from_record`). Lap events `shake` (steps).
+  mid_jitter_s 0 = old behaviour exactly (seeded resets byte-identical). Tests / Play champion never shake.
 - **Champion tests only after the first finished FULL lap** of the run: `common.full_lap_done` = a champion exists or
   events.jsonl has a finished lap with mid 0 (not pool); best_run.json alone no longer counts (caelid_v2: tests from
   17:53 with 0 full finishes). PPO `finished_once`, IQN `C["full"]`, dashboard `tests_can_run` use the same rule;

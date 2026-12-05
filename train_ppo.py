@@ -513,7 +513,7 @@ def _make_callback(cfg, run_dir, tracker=None, maps=None, notice=None):
                     fin, pool_lap = bool(info.get("finished")), bool(info.get("pool"))
                     log(k="lap", ms=int(info["race_ms"]) if fin else None, cp=int(info.get("cp", 0)),
                         end=info.get("end", ""), mid=1 if info.get("mid") else 0, x=info.get("x"), z=info.get("z"),
-                        **({"ast": info["ast"]} if info.get("ast") else {}),
+                        **({"ast": info["ast"]} if info.get("ast") else {}), **({"shake": info["shake"]} if info.get("shake") else {}),
                         **({"map": info["map"]} if info.get("map") else {}), **({"pool": 1} if pool_lap else {}))
                     if not pool_lap:                     # pool cars of a map run: no effect on this map's stats
                         self.laps += 1
