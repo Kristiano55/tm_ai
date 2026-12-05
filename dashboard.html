@@ -365,6 +365,9 @@ function valOf(k){ const m=meta(k), e=$('f_'+k); if(m.type=='pool') return readP
 function readForm(){ const o={}; for(const k in DEF) o[k]=(meta(k).type=='pool'||$('f_'+k))?valOf(k):BASE[k]; return o }
 function norm(k,v){ const d=DEF[k]; if(typeof d=='number') return v===''||v==null?'':Number(v); if(typeof d=='boolean') return !!v; if(Array.isArray(d)) return JSON.stringify(v||[]); return String(v??'') }
 function validate(k){ const m=meta(k), e=$('f_'+k); if(!e||!(m.type=='number'||m.type=='w')) return '';
+  // a setting the running dashboard server doesn't know yet (page newer than the server: restart it) is never sent,
+  // so it must not block Save (a new IQN field once disabled Save for every change, e.g. the run name)
+  if(!(k in DEF)&&e.value.trim()===''){ e.classList.remove('bad'); $('e_'+k).textContent=''; return '' }
   const s=e.value.trim(), x=Number(s), o=m.o, lo=m.type=='w'?(o.min??-1000):o.min, hi=m.type=='w'?(o.max??1000):o.max;
   let msg=''; if(s===''||!isFinite(x)) msg='Enter a number'; else if(lo!=null&&x<lo) msg=`At least ${lo}`; else if(hi!=null&&x>hi) msg=`At most ${hi}`;
   else if(o.step===1&&!Number.isInteger(x)) msg='Whole number';
@@ -377,7 +380,7 @@ function onEdit(){
     const dd=$('d_'+k); if(dd){ const ch=norm(k,v)!==norm(k,DEF[k])&&!(k=='github_token'&&(v==''||v=='********')); dd.classList.toggle('on',ch); if(ch) cnt[id]++ } } }
   for(const id in cnt){ const n=$('n_'+id); if(n) n.textContent=cnt[id]?cnt[id]:''; n&&(n.title=cnt[id]+' changed from default') }
   DIRTY=dirty; const bar=$('saveBar'); bar.classList.toggle('dirty',dirty);
-  $('saved').textContent=BAD.size?`${BAD.size} field${BAD.size>1?'s':''} invalid - fix to save`:dirty?'Unsaved changes':'No unsaved changes';
+  $('saved').textContent=BAD.size?`${BAD.size} field${BAD.size>1?'s':''} invalid (${[...BAD].map(k=>meta(k).label).join(', ')}) - fix to save`:dirty?'Unsaved changes':'No unsaved changes';
   $('bSave').disabled=!dirty||BAD.size>0; $('bDiscard').disabled=!dirty }
 function resetSection(id){ const s=SECTIONS.find(x=>x[0]==id); for(const k of s[2]){ const m=meta(k), e=$('f_'+k); if(k=='run'||k=='reward_v'||k=='github_token') continue;
     if(m.type=='pool') setPool(DEF[k]||[]); else if(m.type=='checkbox') e.checked=!!DEF[k]; else if(e) e.value=DEF[k] } iqnUi(); onEdit() }
