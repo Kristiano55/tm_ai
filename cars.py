@@ -324,6 +324,8 @@ def prof_line(rec):
     c = rec["car_ms"]
     s = (f"Speed {rec['x']:.1f}x real time ({rec['steps_s']:.0f} steps/s). Per car step: TICK {c['tick']:.1f} ms, "
          f"inputs {c['obs']:.1f} ms, rewards {c['env']:.1f} ms, waiting for an action {c['wait']:.1f} ms.")
+    if rec.get("laps_h") is not None:
+        s += f" {rec['laps_h']:.0f} laps/hour (a real-time AI on one PC: 1x real time, one car)."
     if rec.get("learner"):
         L = rec["learner"]
         s += f" Learner: {L['ups']:.1f} updates/s ({L['device']}, busy {L['busy']:.0f}%, reuse x{L['reuse']:.1f})."

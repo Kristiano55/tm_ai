@@ -1,7 +1,8 @@
 import numpy as np, os
 # TICKGYM_FAKE_DETOUR=1: at z=200 the car leaves the straight and drives a 620 m side loop (out to x=310 and back,
 # almost sideways) before going on, so a straight reference line "cuts the corner" its route takes. >40 m off a
-# straight line for ~6.8 s at full speed: just inside the 8 s "far off line" limit, any lifting fails.
+# straight line for ~6.8 s at full speed: just inside the 8 s "far off line" limit, any lifting fails. The loop
+# drifts 60 m along z (~35 m of line progress per 4 s at full speed), so the "no progress" rule leaves it alone.
 # TICKGYM_FAKE_DETOUR=<file path>: the loop exists only while that file exists (checked every step).
 # TICKGYM_FAKE_HANG=<file path>: when that file exists, the next car to step deletes it and hangs forever.
 _DET=os.environ.get("TICKGYM_FAKE_DETOUR","")
@@ -32,11 +33,11 @@ def _wait(ms):
     if ms>0: time.sleep(random.expovariate(1.0/ms)/1000.0)
 def _path(d):
     if not _detour() or d<200: return [0.,0.,d]
-    a,b,c=np.array([0.,0.,200.]),np.array([310.,0.,202.]),np.array([0.,0.,204.])
+    a,b,c=np.array([0.,0.,200.]),np.array([310.,0.,230.]),np.array([0.,0.,260.])
     l1,l2=np.linalg.norm(b-a),np.linalg.norm(c-b)
     if d<200+l1: return list(a+(b-a)*(d-200)/l1)
     if d<200+l1+l2: return list(b+(c-b)*(d-200-l1)/l2)
-    return [0.,0.,204.+d-200-l1-l2]
+    return [0.,0.,260.+d-200-l1-l2]
 from types import SimpleNamespace as NS
 class TransportError(Exception): pass
 class TelemetryGroup:

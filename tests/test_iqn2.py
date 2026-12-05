@@ -1,0 +1,601 @@
+"""IQN v2 unit tests on the fake tickgym (no game). Usage: python tests/test_iqn2.py [name ...]
+Runs in a temp copy of the repo (runs/ and config.json are written there)."""
+import json, os, shutil, sys, tempfile, traceback
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+TMP = Path(tempfile.mkdtemp(prefix="tmai_iqn2_"))
+for f in REPO.glob("*.py"):
+    shutil.copy(f, TMP)
+os.chdir(TMP)
+sys.path[:0] = [str(REPO / "tests"), str(TMP)]
+(TMP / "config.json").write_text(json.dumps({"map": "x", "run": "t", "envs": 1}))
+
+import numpy as np  # noqa: E402
+import config as cfgmod  # noqa: E402
+import tm_ai as T  # noqa: E402
+
+TESTS = []
+
+
+def test(f):
+    TESTS.append(f)
+    return f
+
+
+def mkcfg(**kw):
+    c = cfgmod.coerce(dict(cfgmod.DEFAULTS, map="x", run=kw.pop("run", "t"), envs=1, **kw))
+    return c
+
+
+def env_for(algo, run="t", **kw):
+    import iqn
+    cfg = mkcfg(algo=algo, run=run, **kw)
+    rd = cfgmod.run_dir(cfg)
+    if algo in ("iqn", "iqn2"):
+        cfg = iqn.layout_cfg(cfg, rd, quiet=True)
+    return T.TMEnv(cfg, rd), cfg
+
+
+# --- Task 1 ---------------------------------------------------------------------------------------------------
+@test
+def config_accepts_iqn2():
+    c = mkcfg(algo="iqn2")
+    assert c["algo"] == "iqn2", c["algo"]
+    for k, d in (("cam_w", 32), ("cam_h", 8), ("cam_fov", 120.0), ("iqn2_actions", "keys12"), ("frontier_p", 0.5)):
+        assert c[k] == d, (k, c[k])
+
+
+@test
+def keys12_actions():
+    env, cfg = env_for("iqn2", run="k12")
+    assert env.iqn and env.iqn2
+    assert list(env.STEER) == [-127, 0, 127], env.STEER
+    assert env.nvec == [3, 4], env.nvec
+    env.close()
+
+
+@test
+def iqn_layout_unchanged():
+    env, cfg = env_for("iqn", run="old")
+    assert len(env.STEER) == 21 and env.nvec[1] == 3 and not env.iqn2
+    env.close()
+
+
+# --- Task 2 ---------------------------------------------------------------------------------------------------
+@test
+def camera_adds_two_channels():
+    e1, _ = env_for("iqn", run="c1")
+    e2, cfg = env_for("iqn2", run="c2")
+    n = cfg["cam_w"] * cfg["cam_h"]
+    o1, _ = e1.reset()
+    o2, _ = e2.reset()
+    assert len(o2) == len(o1) + 2 * n, (len(o1), len(o2), n)
+    assert e2.observation_space.shape == (len(o2),)
+    assert len(e2.lidar.rays) == len(e1.lidar.rays) + n
+    assert e2.cam_n == n and e2.n_float == len(o1)
+    cam = o2[len(o1) - len(e1.lidar.rays) + len(e1.lidar.rays):]       # after the 41 normal lidar values
+    assert cam.min() >= 0.0 and cam.max() <= 1.0
+    o2b, *_ = e2.step(np.array([1, 0]))
+    assert len(o2b) == len(o2)
+    e1.close(); e2.close()
+
+
+@test
+def camera_grid_directions():
+    import env as E
+    yaws, pitches = E.cam_dirs(4, 2, 120.0)
+    assert len(yaws) == 8 and min(yaws) == -60 and max(yaws) == 60
+    assert max(pitches) == 15 and min(pitches) == -35
+
+
+# --- Task 3 ---------------------------------------------------------------------------------------------------
+@test
+def iqn2_net_forward_and_grads():
+    import torch, iqn
+    w, h, nf, A = 8, 4, 50, 12
+    n_in = nf + 2 * w * h + 1
+    net = iqn.make_net({"arch": "iqn2", "cam": [w, h], "n_float": nf}, n_in, A)
+    assert isinstance(net, iqn.IQN2Net)
+    x = torch.rand(5, n_in)
+    q = net(x, torch.rand(5, 8))
+    assert q.shape == (5, 8, A), q.shape
+    q.mean().backward()
+    g = net.conv[0].weight.grad
+    assert g is not None and float(g.abs().sum()) > 0
+    assert net.norm_part(x).shape == (5, nf + 1)
+    assert torch.equal(net.norm_part(x)[:, -1], x[:, -1])          # the time-left input is a float input
+    old = iqn.make_net(None, 30, 63)
+    assert type(old) is iqn.IQNNet and old.norm_part(torch.rand(2, 30)).shape == (2, 30)
+
+
+@test
+def train_iqn2_smoke():
+    import subprocess
+    d = Path(tempfile.mkdtemp(prefix="tmai_smoke_"))
+    for f in REPO.glob("*.py"):
+        shutil.copy(f, d)
+    (d / "config.json").write_text(json.dumps({"map": "x", "run": "s", "envs": 2, "test_every_laps": 3,
+                                               "time_limit_min": 1, "algo": "iqn2", "iqn_buffer": 20000,
+                                               "discord_webhook": "https://example.invalid/hook-SECRET1",
+                                               "github_token": "ghp_SECRET2"}))
+    env = dict(os.environ, PYTHONPATH=str(REPO / "tests"), TMAI_IQN_WARMUP="2000", TMAI_PROF_S="20")
+    p = subprocess.run([sys.executable, "-u", "tm_ai.py", "train"], cwd=d, env=env, capture_output=True, text=True,
+                       timeout=300)
+    log = p.stdout + p.stderr
+    ev = [json.loads(l) for l in open(d / "runs" / "s" / "events.jsonl")]
+    meta = json.loads((d / "runs" / "s" / "iqn.json").read_text())
+    line = json.loads((d / "runs" / "s" / "centerline.json").read_text())
+    shutil.rmtree(d, ignore_errors=True)
+    assert p.returncode == 0, log[-2000:]
+    assert meta.get("net", {}).get("arch") == "iqn2", meta
+    ups = [e for e in ev if e["k"] == "upd"]
+    assert ups and ups[-1]["u"] > 0, log[-2000:]
+    assert any(e["k"] == "lap" for e in ev)
+    prof = [e for e in ev if e["k"] == "prof"]
+    assert prof and prof[-1].get("laps_h", 0) > 0 and prof[-1].get("x", 0) > 0, prof[-1:]
+    assert any(e["k"] == "test" for e in ev), log[-2000:]
+    assert not line.get("frontier") and line.get("ms"), ("a finished champion lap replaces the frontier line", line)
+    st = [e for e in ev if e["k"] == "start"][0]["cfg"]                # secrets never reach events.jsonl
+    assert st["discord_webhook"] == "***" and st["github_token"] == "***", st
+    assert "SECRET" not in json.dumps(ev)
+
+
+@test
+def prof_line_shows_laps_per_hour():
+    line = T.prof_line({"x": 12.0, "steps_s": 240, "laps_h": 3600, "car_ms": {"tick": 1, "obs": 1, "env": 1, "wait": 1}})
+    assert "3600 laps/hour" in line and "12.0x real time" in line, line
+
+
+# --- Task 4 ---------------------------------------------------------------------------------------------------
+@test
+def falls_paid_in_full_for_iqn2():
+    e1, _ = env_for("iqn", run="f1")
+    e2, _ = env_for("iqn2", run="f2")
+    assert e1._paid_dp(-50.0) == -10.0 and e1._paid_dp(30.0) == 10.0
+    assert e2._paid_dp(-50.0) == -50.0 and e2._paid_dp(30.0) == 10.0
+    assert e2.cut_behind == 0.0 and e1.cut_behind > 0
+    e1.close(); e2.close()
+
+
+@test
+def iqn2_rewards_frozen():
+    import iqn
+    rd = TMP / "runs" / "rw"
+    rd.mkdir(parents=True, exist_ok=True)
+    iqn.freeze_iqn2_rewards(rd)
+    d = json.loads((rd / "rewards.json").read_text())
+    w = d["weights"]
+    assert d["preset"] == "iqn2"
+    assert w["ghost_weight"] == 0 and w["w_hit"] == 0
+    assert all(w[k] == 0 for k in cfgmod.LEGACY_TERMS), {k: w[k] for k in cfgmod.LEGACY_TERMS if w[k]}
+    assert w["w_progress"] == cfgmod.WEIGHTS["w_progress"][0] and w["w_finish"] > 0
+    (rd / "rewards.json").write_text(json.dumps({"preset": "mine", "weights": {"w_progress": 1}}))
+    iqn.freeze_iqn2_rewards(rd)                                       # never overwrites an existing run's weights
+    assert json.loads((rd / "rewards.json").read_text())["preset"] == "mine"
+    c = iqn.iqn2_rules(mkcfg(algo="iqn2"))
+    assert c["sec_fallback"] is False and c["own_line_s"] == 0 and c["cut_behind_s"] == 0
+
+
+# --- Task 5 ---------------------------------------------------------------------------------------------------
+def drive_lap(env, steps=10 ** 6):
+    obs, _ = env.reset()
+    for _ in range(steps):
+        obs, r, term, trunc, info = env.step(np.array([1, 0]))          # straight, full gas
+        if term or trunc:
+            return info
+    return None
+
+
+@test
+def frontier_written_and_line_from_it():
+    env, cfg = env_for("iqn2", run="fr", max_lap_seconds=5)
+    rd = env.run_dir
+    info = drive_lap(env)
+    assert info["end"] == "timeout" and not info["finished"], info
+    fr = json.loads((rd / "frontier_actions.json").read_text())
+    assert fr["s"] > 100 and len(fr["acts"]) > 50, (fr["s"], len(fr["acts"]))
+    assert (rd / "centerline.npy").exists(), "no line from the furthest drive"
+    assert json.loads((rd / "centerline.json").read_text()).get("frontier")
+    env.close()
+
+
+@test
+def frontier_starts_before_any_finish():
+    env, cfg = env_for("iqn2", run="fs", max_lap_seconds=5)
+    rd = env.run_dir
+    drive_lap(env)
+    s0 = json.loads((rd / "frontier_actions.json").read_text())
+    assert env.mid_p == cfg["frontier_p"]
+    env.mid_p = 1.0                                       # every lap from a start point
+    env.np_random = np.random.default_rng(0)
+    obs, _ = env.reset()
+    assert env.starts, "no start points from the frontier drive"
+    assert env.start_i is not None
+    env.mid_p = 1.0
+    info = drive_lap(env)                                 # a mid start drives further than the first lap
+    s1 = json.loads((rd / "frontier_actions.json").read_text())
+    assert s1["s"] > s0["s"] + 20, (s0["s"], s1["s"])
+    assert len(s1["acts"]) > len(s0["acts"]), "frontier actions must include the start point's prefix"
+    env.close()
+
+
+@test
+def iqn_writes_no_frontier():
+    env, cfg = env_for("iqn", run="nf", max_lap_seconds=5)
+    drive_lap(env)
+    assert not (env.run_dir / "frontier_actions.json").exists()
+    env.close()
+
+
+# --- Task 7 ---------------------------------------------------------------------------------------------------
+@test
+def ab_metrics_from_events():
+    import cli
+    ev = [{"k": "start", "t": 100.0},
+          {"k": "lap", "t": 110.0, "ms": None, "mid": 0, "ast": {"s": 300.0}},
+          {"k": "lap", "t": 150.0, "ms": None, "mid": 1, "ast": {"s": 900.0}},        # mid starts don't count
+          {"k": "lap", "t": 160.0, "ms": 15000, "mid": 0, "ast": {"s": 1000.0}},
+          {"k": "test", "t": 190.0, "ms": 14000},
+          {"k": "lap", "t": 250.0, "ms": 13000, "mid": 0, "ast": {"s": 1000.0}}]
+    m = cli.ab_metrics(ev, [30, 60, 120])
+    assert m == [{"at_s": 30, "best_s": None, "furthest_m": 300.0, "closest_m": None},
+                 {"at_s": 60, "best_s": 15.0, "furthest_m": 1000.0, "closest_m": None},
+                 {"at_s": 120, "best_s": 14.0, "furthest_m": 1000.0, "closest_m": None}], m
+
+
+@test
+def ab_end_to_end():
+    import subprocess
+    d = Path(tempfile.mkdtemp(prefix="tmai_ab_"))
+    for f in REPO.glob("*.py"):
+        shutil.copy(f, d)
+    (d / "config.json").write_text(json.dumps({"map": "x", "run": "s", "envs": 2, "test_every_laps": 3,
+                                               "iqn_buffer": 20000}))
+    env = dict(os.environ, PYTHONPATH=str(REPO / "tests"), TMAI_IQN_WARMUP="2000")
+    p = subprocess.run([sys.executable, "-u", "tm_ai.py", "ab", "--maps", "x", "--minutes", "0.5"], cwd=d, env=env,
+                       capture_output=True, text=True, timeout=600)
+    out = p.stdout + p.stderr
+    reps = list((d / "runs" / "_ab").glob("ab_*.json"))
+    rep = json.loads(reps[0].read_text()) if reps else {}
+    shutil.rmtree(d, ignore_errors=True)
+    assert p.returncode == 0, out[-2000:]
+    assert set(rep["maps"]["x"]) == {"iqn", "iqn2"}, rep
+    assert all(len(v) == 3 for v in rep["maps"]["x"].values())
+    assert "iqn2" in out and "closest to finish" in out
+
+
+# --- Task 8 ---------------------------------------------------------------------------------------------------
+@test
+def dashboard_has_iqn2_settings():
+    import re
+    html = (REPO / "dashboard.html").read_text(encoding="utf-8")
+    sec = html[html.index("SECTIONS"):]
+    for k in ("cam_w", "cam_h", "cam_fov", "iqn2_actions", "frontier_p"):
+        assert re.search(r"\b" + k + r":\[", html), f"{k} missing from F"
+        assert f"'{k}'" in sec, f"{k} missing from SECTIONS"
+    assert "['iqn2'," in html, "algorithm option iqn2 missing"
+    assert "=='iqn'" not in html.split("function iqnUi")[1].split("}")[0], "IQN settings must show for iqn2 too"
+
+
+# --- Final review fixes ---------------------------------------------------------------------------------------
+@test
+def fix_algo_switch_refused():
+    import iqn, torch
+    rd = TMP / "runs" / "sw"
+    rd.mkdir(parents=True, exist_ok=True)
+    assert iqn.algo_conflict(mkcfg(algo="iqn2", run="sw"), rd) is None            # fresh folder: fine
+    (rd / "latest.pt").write_bytes(b"x")
+    (rd / "iqn.json").write_text(json.dumps({"n_in": 10, "n_act": 63}))
+    assert "IQN v2" in (iqn.algo_conflict(mkcfg(algo="iqn2", run="sw"), rd) or "")
+    assert iqn.algo_conflict(mkcfg(algo="iqn", run="sw"), rd) is None
+    (rd / "iqn.json").write_text(json.dumps({"n_in": 10, "n_act": 12, "net": {"arch": "iqn2", "cam": [32, 8]}}))
+    assert iqn.algo_conflict(mkcfg(algo="iqn", run="sw"), rd)
+    assert iqn.algo_conflict(mkcfg(algo="iqn2", run="sw"), rd) is None
+    assert not (rd / "rewards.json").exists()
+
+
+@test
+def fix_resume_keeps_camera():
+    import iqn
+    rd = TMP / "runs" / "cam"
+    rd.mkdir(parents=True, exist_ok=True)
+    (rd / "latest.pt").write_bytes(b"x")
+    (rd / "iqn.json").write_text(json.dumps({"n_in": 10, "n_act": 12, "levels": 3, "modes": 4,
+                                             "net": {"arch": "iqn2", "cam": [16, 16], "fov": 90.0, "n_float": 5}}))
+    c = iqn.layout_cfg(mkcfg(algo="iqn2", run="cam", cam_w=32, cam_h=8, cam_fov=120), rd, quiet=True)
+    assert (c["cam_w"], c["cam_h"], c["cam_fov"]) == (16, 16, 90.0), (c["cam_w"], c["cam_h"], c["cam_fov"])
+
+
+@test
+def fix_frontier_path_drops_fall_loops():
+    import env as E
+    up = [[0.0, 0.0, z] for z in np.arange(0, 100, 1.0)]
+    fall = [[0.0, 0.0, z] for z in np.arange(100, 50, -1.0)]          # slid / fell back 50 m
+    again = [[0.0, 0.0, z] for z in np.arange(50, 151, 1.0)]
+    p = E.cut_loops(np.array(up + fall + again))
+    length = float(np.sum(np.linalg.norm(np.diff(p, axis=0), axis=1)))
+    assert length < 160.0, length
+    assert p[-1][2] == 150.0 and p[0][2] == 0.0
+
+
+@test
+def fix_frontier_remeasured_on_new_line():
+    env, cfg = env_for("iqn2", run="rm", max_lap_seconds=5)
+    rd = env.run_dir
+    (rd / "frontier_actions.json").write_text(json.dumps(
+        {"s": 99999.0, "acts": [[0, 0]] * 5, "ticks": 5, "line": "stale", "end": [0.0, 0.0, 10.0], "taken": 0}))
+    drive_lap(env)
+    fr = json.loads((rd / "frontier_actions.json").read_text())
+    assert fr["s"] < 99999.0 and len(fr["acts"]) > 5, fr["s"]
+
+
+@test
+def fix_frontier_rebuild_rate_limited():
+    env, cfg = env_for("iqn2", run="rl", max_lap_seconds=5)
+    rd = env.run_dir
+    drive_lap(env)
+    env.reset()
+    assert env.starts
+    snap0 = env.starts[0]["snap"]
+    fr = json.loads((rd / "frontier_actions.json").read_text())
+    fr["s"] += 50.0
+    (rd / "frontier_actions.json").write_text(json.dumps(fr))
+    env.reset()
+    assert env.starts[0]["snap"] is snap0, "frontier start points rebuilt within the rate limit"
+    env._fr_built = 0.0
+    env.reset()
+    assert env.starts[0]["snap"] is not snap0
+
+
+@test
+def fix_write_json_private_tmp():
+    p = TMP / "runs" / "w.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    os.makedirs(f"{p}.tmp", exist_ok=True)                 # the old shared temp name is unusable
+    T.write_json(p, {"a": 1})
+    assert json.loads(p.read_text()) == {"a": 1}
+    T.save_npy(TMP / "runs" / "w.npy", np.zeros(3))
+    assert np.load(TMP / "runs" / "w.npy").shape == (3,)
+
+
+@test
+def fix_camera_has_own_vocab():
+    env, cfg = env_for("iqn2", run="voc")
+    v = env._cam_surf(np.array([True, False]), np.array([9999, 5]))
+    assert v[0] > 0 and v[1] == 0.0
+    d = json.loads((TMP / "runs" / "_materials.json").read_text())
+    assert "9999" in d.get("camera", {}) and "9999" not in d.get("material", {}), d
+    env.close()
+
+
+@test
+def fix_lap_reports_closest_to_finish():
+    import cli
+    env, cfg = env_for("iqn2", run="df", max_lap_seconds=5)
+    info = drive_lap(env)
+    assert 0 < info["ast"]["dfin"] < 1000, info["ast"]
+    ev = [{"k": "start", "t": 0.0}, {"k": "lap", "t": 5.0, "mid": 0, "ast": {"s": 10.0, "dfin": 400.0}},
+          {"k": "lap", "t": 6.0, "mid": 1, "ast": {"s": 10.0, "dfin": 5.0}}]
+    assert cli.ab_metrics(ev, [10])[0]["closest_m"] == 400.0
+    env.close()
+
+
+@test
+def fix_start_points_logged_once():
+    import env as E
+    msgs = []
+    old = E.say
+    E.say = lambda m, *a, **k: msgs.append(m)
+    try:
+        rd = TMP / "runs" / "lg"
+        rd.mkdir(parents=True, exist_ok=True)
+        acts = [[0, 0]] * 200
+        (rd / "champion_actions.json").write_text(json.dumps({"ms": 14000, "acts": acts, "ticks": 5}))
+        (rd / "best.json").write_text(json.dumps({"champion_ms": 14000}))
+        for _ in range(2):
+            e, _ = env_for("iqn", run="lg")
+            e.reset()
+            e.close()
+    finally:
+        E.say = old
+    n = sum("mid-track start points built" in m for m in msgs)
+    assert n == 1, msgs
+
+
+@test
+def fix_old_runs_identical_to_base():
+    """PPO and IQN envs give exactly the observations / rewards of the base commit (5cbb58e) for the same drive."""
+    import subprocess
+    base = Path(tempfile.mkdtemp(prefix="tmai_base_"))
+    subprocess.run(f"git -C {REPO} archive 5cbb58e | tar -x -C {base}", shell=True, check=True)
+    script = r"""
+import json, sys, numpy as np
+sys.path[:0] = [sys.argv[2], '.']
+import config as cfgmod, tm_ai as T
+out = {}
+for algo in ("ppo", "iqn"):
+    cfg = cfgmod.coerce(dict(cfgmod.DEFAULTS, map="x", run="o_" + algo, envs=1, algo=algo, max_lap_seconds=20))
+    rd = cfgmod.run_dir(cfg)
+    if algo == "iqn":
+        import iqn; cfg = iqn.layout_cfg(cfg, rd, quiet=True)
+    env = T.TMEnv(cfg, rd)
+    rows = []
+    for lap in range(3):
+        if lap == 1:
+            T.write_json(rd / "champion_actions.json", {"ms": 14000, "acts": [[0, 0]] * 300, "ticks": 5})
+            T.write_json(rd / "best.json", {"champion_ms": 14000})
+            env.mid_p = 1.0
+        obs, _ = env.reset(seed=7)
+        rows.append([round(float(x), 5) for x in obs])
+        for k in range(400):
+            a = np.array([0.3, k % 3]) if env.analog else np.array([10, k % 3])
+            obs, r, te, tr, info = env.step(a)
+            rows.append([round(float(r), 6)] + [round(float(x), 5) for x in obs])
+            if te or tr:
+                break
+    out[algo] = rows
+print(json.dumps(out))
+"""
+    res = {}
+    for name, code in (("base", base), ("head", REPO)):
+        d = Path(tempfile.mkdtemp(prefix=f"tmai_{name}_"))
+        for f in Path(code).glob("*.py"):
+            shutil.copy(f, d)
+        (d / "config.json").write_text(json.dumps({"map": "x", "run": "t"}))
+        (d / "s.py").write_text(script)
+        p = subprocess.run([sys.executable, "s.py", "x", str(REPO / "tests")], cwd=d, capture_output=True,
+                           text=True, timeout=300)
+        assert p.returncode == 0, p.stderr[-1500:]
+        res[name] = json.loads(p.stdout.strip().splitlines()[-1])
+        shutil.rmtree(d, ignore_errors=True)
+    shutil.rmtree(base, ignore_errors=True)
+    for algo in ("ppo", "iqn"):
+        a, b = res["base"][algo], res["head"][algo]
+        assert len(a) == len(b), (algo, len(a), len(b))
+        for i, (x, y) in enumerate(zip(a, b)):
+            assert x == y, (algo, i, [j for j, (u, v) in enumerate(zip(x, y)) if u != v][:5])
+
+# --- caelid_3 fixes -------------------------------------------------------------------------------------------
+def frozen_progress(env, at):
+    """Line progress stops growing at `at` m while the car keeps driving (lost next to the track)."""
+    orig = env._progress
+    env._progress = lambda pos, taken: min(orig(pos, taken), at)
+
+
+def drive_steps(env, mode=0, steps=10 ** 6):
+    for n in range(1, steps + 1):
+        obs, r, term, trunc, info = env.step(np.array([0, mode]))
+        if term or trunc:
+            return n, r, term, trunc, info
+    return steps, None, False, False, None
+
+
+@test
+def no_progress_ends_lost_lap():
+    for algo in ("ppo", "iqn", "iqn2"):
+        env, cfg = env_for(algo, run="np_" + algo, max_lap_seconds=60)
+        env.reset()
+        frozen_progress(env, 300.0)
+        n, r, term, trunc, info = drive_steps(env)
+        assert info["end"] == "stuck" and term and not trunc, (algo, info["end"])
+        assert info["ast"]["why"] == "no progress", (algo, info["ast"])
+        assert info["ast"]["dp4"] < 5.0 and r < 0, (algo, info["ast"], r)
+        assert info["tick"] < 2000, (algo, info["tick"], "should end ~4 s after the progress stopped")
+        env.close()
+
+
+@test
+def no_progress_not_on_normal_laps_or_after_spawn():
+    env, cfg = env_for("iqn2", run="np_ok", max_lap_seconds=60)
+    env.reset()
+    n, r, term, trunc, info = drive_steps(env)                       # straight, full gas: finishes
+    assert info["finished"] and info["ast"]["why"] == "", info
+    # frozen from the spawn: may only end after a full 4 s window
+    env.reset()
+    frozen_progress(env, 0.0)
+    n, r, term, trunc, info = drive_steps(env)
+    assert info["ast"]["why"] == "no progress" and n >= env.np_n, (n, env.np_n, info["ast"])
+    env.close()
+    # mid-track start (race tick already high): same 4 s grace from the start point
+    env, cfg = env_for("iqn2", run="np_mid", max_lap_seconds=60)
+    drive_lap(env)
+    env.mid_p = 1.0
+    env.np_random = np.random.default_rng(0)
+    env.reset()
+    assert env.start_i is not None and env._tick > 300, (env.start_i, env._tick)
+    s0 = env._s
+    frozen_progress(env, s0)
+    n, r, term, trunc, info = drive_steps(env)
+    assert info["ast"]["why"] == "no progress" and n >= env.np_n, (n, env.np_n, info["ast"])
+    env.close()
+
+
+@test
+def timeout_is_not_terminal():
+    import iqn
+    env, cfg = env_for("iqn2", run="to", max_lap_seconds=3)
+    env.reset()
+    n, r, term, trunc, info = drive_steps(env)
+    assert info["end"] == "timeout" and trunc and not term, info["end"]
+    assert info["ast"]["why"] == "lap limit" and info["ast"]["dp4"] > 5, info["ast"]
+    env.close()
+    # what the car process adds (cars.car_worker) -> replay end code
+    assert iqn.end_code({"TimeLimit.truncated": bool(trunc and not term), "finished": False}) == 0
+    assert iqn.end_code({"TimeLimit.truncated": False, "finished": True}) == 1
+    assert iqn.end_code({"TimeLimit.truncated": False, "finished": False, "end": "stuck"}) == 2
+    # learner target: a lap-limit sample bootstraps, a stuck one doesn't and pays the time cost
+    r_ = np.ones((2, iqn.N_STEP), np.float32)
+    k, end, c, tau = np.array([2, 2]), np.array([0, 2]), np.array([0.02, 0.02]), np.array([50, 50])
+    R, boot, gk, left2 = iqn.nstep_target(r_, k, end, c, tau, 0.999, 200)
+    assert boot[0] and not boot[1] and gk[0] == 0.999 ** 2 and gk[1] == 0, (boot, gk)
+    assert abs(R[1] - (R[0] - 0.02 * 48)) < 1e-6, R
+
+
+@test
+def gamma_capped():
+    import iqn
+    assert iqn.gamma_at(mkcfg(algo="iqn2"), 10 ** 9) == 0.999
+    assert iqn.gamma_at(mkcfg(algo="iqn2", iqn_gamma_max=1.0), 10 ** 9) == 1.0
+    assert iqn.gamma_at(mkcfg(algo="iqn2"), 0) == 0.999
+    assert mkcfg(iqn_gamma_max=0.5)["iqn_gamma_max"] == 0.99
+
+
+@test
+def secrets_redacted():
+    c = mkcfg(discord_webhook="https://x/y", github_token="tok")
+    red = T.redact(c)
+    assert red["discord_webhook"] == "***" and red["github_token"] == "***"
+    assert red["map"] == c["map"] and red["envs"] == c["envs"]
+    assert T.redact(mkcfg())["github_token"] == ""                    # empty stays empty
+
+
+@test
+def starts_focus_failing_section():
+    """caelid_3: section 9 (CP9 -> finish) failed 99 %; its practice start sits 2.8 s before CP9."""
+    env, cfg = env_for("iqn2", run="sf")
+    rates = [0.0, 0.015, 0.02, 0.06, 0.0, 0.01, 0.01, 0.12, 0.08, 0.99]
+    taken = [0, 1, 2, 2, 3, 4, 5, 6, 6, 7, 8, 0, 2, 3, 5, 6, 7]            # champion starts + PB starts
+    env.starts = [{"taken": t, "s": 250.0 * i + (5 if i > 10 else 0)} for i, t in enumerate(taken)]
+    env.starts[-1]["s"] = 9e3                                            # sort order: PB starts interleaved
+    hard = 10                                                            # the cp-8 start right before CP9
+    env.starts[hard]["s"] = 1e4
+    n = len(env.starts)
+    env.tloss = np.random.default_rng(1).uniform(0, 1, n)
+    env.np_random = np.random.default_rng(0)
+
+    def share():
+        env.fails = np.zeros(n)
+        env.fails[hard] = 5.0
+        cnt = np.zeros(n)
+        for _ in range(4000):
+            env.fails[:] = 0
+            env.fails[hard] = 5.0
+            env.tloss = np.random.default_rng(1).uniform(0, 1, n)
+            cnt[env._pick_start()] += 1
+        return cnt[hard] / cnt.sum()
+    env.sec_rate = []
+    before = share()
+    env.sec_rate = rates
+    after = share()
+    print(f"    hard start share: {before:.0%} without section rates -> {after:.0%} with")
+    assert after > before + 0.08 and after > 0.3, (before, after)
+    env.close()
+
+
+if __name__ == "__main__":
+    want = set(sys.argv[1:])
+    bad = 0
+    for f in TESTS:
+        if want and f.__name__ not in want:
+            continue
+        try:
+            f()
+            print("PASS", f.__name__)
+        except Exception:
+            bad += 1
+            print("FAIL", f.__name__)
+            traceback.print_exc()
+    shutil.rmtree(TMP, ignore_errors=True)
+    print("ALL PASSED" if not bad else f"{bad} FAILED")
+    sys.exit(1 if bad else 0)

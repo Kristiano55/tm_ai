@@ -47,6 +47,8 @@ STEER_LEVELS = {
 
 def steer_levels(n, mode="progressive"):
     """n steering levels (odd: 21, 31, 41) on the same curve as the 21-level sets (n = 21 gives them exactly)."""
+    if int(n) == 3:                                                # keyboard: no steer / full left / full right
+        return np.array([-127, 0, 127])
     half = (int(n) - 1) // 2
     base = STEER_LEVELS[mode][11:].astype(np.float64)              # the 10 positive levels
     pos = np.round(np.interp(np.linspace(1, 10, half), np.arange(1, 11), base)).astype(int)
@@ -97,6 +99,31 @@ def watchdog(seconds=90):
         pass
 
 
+def watchdog_off():
+    """Before a wait that may legitimately last long (an idle tester waiting for its next test): no hang dump."""
+    try:
+        faulthandler.cancel_dump_traceback_later()
+    except Exception:
+        pass
+
+
+def full_lap_done(run_dir):
+    """True once this run has a champion or its events show a finished FULL lap (not a mid-track start, not a pool
+    car). best_run.json alone is not enough: champion tests ran on caelid_v2 with 0 full finishes."""
+    run_dir = Path(run_dir)
+    if read_json(run_dir / "best.json").get("champion_ms"):
+        return True
+    try:
+        with open(run_dir / "events.jsonl", "rb") as f:
+            for line in f:
+                if b'"k": "lap"' in line[:20] and b'"ms": null' not in line and b'"mid": 0' in line \
+                        and b'"pool": 1' not in line:
+                    return True
+    except OSError:
+        pass
+    return False
+
+
 def freeze_guard(run_dir, seconds=180):
     """Trainer only: a thread that notices when the main loop stops calling watchdog() for `seconds`. It writes all
     stacks to hang.txt, marks status.json "froze" (the dashboard restarts the run), stops the child processes and
@@ -144,7 +171,7 @@ def freeze_guard(run_dir, seconds=180):
 # --- surface vocabulary: material / gameplay ids -> fixed one-hot slots, shared by ALL runs -------------------
 N_SURF = 16                                   # slots per vocabulary; slot 16 = "other" (any id beyond the first 16)
 VOCAB_FILE = cfgmod.ROOT / "runs" / "_materials.json"
-_VOCAB = {"material": {}, "gameplay": {}, "m": None}
+_VOCAB = {"material": {}, "gameplay": {}, "camera": {}, "m": None}   # camera: IQN v2's own (scenery ids)
 
 
 def _vocab_load():
@@ -155,7 +182,7 @@ def _vocab_load():
     if m == _VOCAB["m"]:
         return
     d = read_json(VOCAB_FILE)
-    for kind in ("material", "gameplay"):
+    for kind in ("material", "gameplay", "camera"):
         _VOCAB[kind] = {int(k): int(v) for k, v in (d.get(kind) or {}).items()}
     _VOCAB["m"] = m
 
@@ -192,6 +219,7 @@ def surface_slot(kind, sid):
         d = read_json(VOCAB_FILE)
         d.setdefault("material", {})
         d.setdefault("gameplay", {})
+        d.setdefault(kind, {})
         cur = {int(k): int(v) for k, v in d[kind].items()}
         if sid not in cur:
             cur[sid] = len(cur) if len(cur) < N_SURF else N_SURF
@@ -242,8 +270,50 @@ def say(msg):
     print(time.strftime("%H:%M:%S ") + msg, flush=True)
 
 
+class file_lock:
+    """Cross-process lock next to a file (<file>.lock, O_EXCL; stale after 10 s). Gives up after ~2 s and runs
+    unlocked rather than stalling a car."""
+
+    def __init__(self, path):
+        self.lock, self.fd = f"{path}.lock", None
+
+    def __enter__(self):
+        for _ in range(200):
+            try:
+                self.fd = os.open(self.lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - os.path.getmtime(self.lock) > 10:
+                        os.unlink(self.lock)
+                except OSError:
+                    pass
+                time.sleep(0.01)
+            except OSError:
+                return self
+        return self
+
+    def __exit__(self, *exc):
+        if self.fd is not None:
+            os.close(self.fd)
+            try:
+                os.unlink(self.lock)
+            except OSError:
+                pass
+        return False
+
+
+SECRET_PARTS = ("webhook", "token", "key", "secret")
+
+
+def redact(cfg):
+    """Copy of a config safe to write into run files (events.jsonl start event): any setting whose name contains
+    webhook / token / key / secret becomes "***" (empty ones stay empty)."""
+    return {k: ("***" if v and any(p in str(k).lower() for p in SECRET_PARTS) else v) for k, v in cfg.items()}
+
+
 def write_json(path, obj):
-    tmp = f"{path}.tmp"
+    tmp = f"{path}.{os.getpid()}.tmp"                 # per process: cars writing the same file never share a temp
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(obj, f)
@@ -344,7 +414,7 @@ def make_line(xyz):
 
 
 def save_npy(path, arr):
-    tmp = f"{path}.tmp"
+    tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "wb") as f:
         np.save(f, arr)
     os.replace(tmp, path)
@@ -507,7 +577,7 @@ def own_line_update(cfg, run_dir, log=None, rolled=False, test_ms=None):
     return False
 
 
-AI_SECTION_MAX_X = 2.0   # an AI section drive slower than 2x your PB's section time is no target (Shemesh: 84 s pace)
+AI_SECTION_MAX_X = 1.3   # an AI section drive slower than 1.3x your PB's section time is no target (Shemesh: 84 s)
 
 
 def section_route(run_dir, k, pb=None):

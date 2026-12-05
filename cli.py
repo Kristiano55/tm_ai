@@ -388,6 +388,67 @@ def diagnose(cfg, map_path, pb="", minutes=4.0):
     say("Diagnose finished: " + " | ".join(verdict))
 
 
+def ab_metrics(events, marks):
+    """Per time mark (seconds after the run's start event): best finished full lap or champion test (s) and the
+    furthest progress of a lap from the start (m). Laps from mid-track start points don't count."""
+    t0 = next((e["t"] for e in events if e.get("k") == "start"), events[0]["t"] if events else 0.0)
+    out = []
+    for mk in marks:
+        best, far, close = None, 0.0, None
+        for e in events:
+            if e.get("t", 0.0) - t0 > mk:
+                continue
+            k = e.get("k")
+            if k == "lap" and not e.get("mid"):
+                far = max(far, float((e.get("ast") or {}).get("s", 0.0)))
+                d = (e.get("ast") or {}).get("dfin")
+                if d is not None:
+                    close = float(d) if close is None else min(close, float(d))
+            if (k == "lap" and not e.get("mid") or k == "test") and e.get("ms"):
+                best = e["ms"] if best is None else min(best, e["ms"])
+        out.append({"at_s": mk, "best_s": None if best is None else round(best / 1000.0, 3), "furthest_m": round(far, 1),
+                    "closest_m": None if close is None else round(close, 1)})
+    return out
+
+
+def ab(cfg, maps, minutes):
+    """A/B: a fresh IQN run and a fresh IQN v2 run per map, one after the other, same PC and same training time.
+    maps = "path" or "path|pb file" each. Report -> runs/_ab/ab_<time>.json + a table."""
+    ddir = cfgmod.ROOT / "runs" / "_ab"
+    ddir.mkdir(parents=True, exist_ok=True)
+    secs = float(minutes) * 60.0
+    marks = [round(secs / 4), round(secs / 2), round(secs)]
+    rep = {"t": time.time(), "minutes": minutes, "cars": cfg["envs"], "marks_s": marks, "maps": {}}
+    for i, m in enumerate(maps):
+        path, _, pb = m.partition("|")
+        base = dict(cfg, map=path, pb_file=pb, pb_seconds=0.0, run_type="map", time_limit_min=0, stop_at_pb=False,
+                    resume=True)
+        rep["maps"][path] = {}
+        for algo in ("iqn", "iqn2"):
+            name = f"ab_{algo}_{i}"
+            say(f"A/B: {algo} on {path} for {minutes:g} min ...")
+            rd, _ = run_trial(base, name, {"algo": algo}, secs, ddir, f"config_{name}.json")
+            ev = []
+            try:
+                with open(rd / "events.jsonl", encoding="utf-8") as f:
+                    ev = [json.loads(x) for x in f if x.strip()]
+            except OSError:
+                pass
+            rep["maps"][path][algo] = ab_metrics(ev, marks)
+    out = ddir / f"ab_{time.strftime('%Y%m%d_%H%M%S')}.json"
+    write_json(out, rep)
+    print("\n" + "=" * 90)
+    print(f"{'map':34s}{'algo':6s}" + "".join(f"{'@' + str(round(mk / 60, 1)) + ' min: best / closest to finish':>40s}"
+                                              for mk in marks[-2:]))
+    for path, r in rep["maps"].items():
+        for algo, ms in r.items():
+            cells = "".join(f"{(str(x['best_s']) + ' s' if x['best_s'] else 'no finish') + ' / ' + str(x['closest_m']) + ' m':>40s}"
+                            for x in ms[-2:])
+            print(f"{Path(path).name[:33]:34s}{algo:6s}{cells}")
+    print(f"Report: {out}")
+    say("A/B finished: " + str(out))
+
+
 def pack_cli(argv):
     """publish / verify / benchmark / export / import / hub: brain packs and the public hub (hub.py, packs.py)."""
     import hub
@@ -444,10 +505,12 @@ def _main():
         pack_cli(sys.argv[1:])
         raise SystemExit(0)
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["selftest", "train", "drive", "bench", "transfer", "diagnose", "check"])
+    ap.add_argument("cmd", choices=["selftest", "train", "drive", "bench", "transfer", "diagnose", "check", "ab"])
     ap.add_argument("diag_map", nargs="?", default=None, help="diagnose / check: map path (default: the configured map)")
     ap.add_argument("--min", type=float, default=4.0, help="diagnose: minutes per trial")
     ap.add_argument("--pb", default="", help="transfer: optional PB file of that map (for a target line)")
+    ap.add_argument("--maps", default="", help="ab: comma-separated map paths (path|pb file to add a PB file)")
+    ap.add_argument("--minutes", type=float, default=120.0, help="ab: training minutes per algorithm and map")
     ap.add_argument("--map")
     ap.add_argument("--run")
     ap.add_argument("--envs", type=int)
@@ -465,6 +528,12 @@ def _main():
         cfg["resume"] = False
     if a.cmd == "check":
         raise SystemExit(1 if check(cfg, a.diag_map or a.map or cfg["map"], a.pb) else 0)
+    if a.cmd == "ab":
+        maps = [m.strip() for m in (a.maps or cfg["map"]).split(",") if m.strip()]
+        if not maps:
+            raise SystemExit("ab needs --maps <path>[,<path> ...]")
+        ab(cfg, maps, a.minutes)
+        raise SystemExit(0)
     if a.cmd == "diagnose":
         diagnose(cfg, a.diag_map or a.map or cfg["map"], a.pb, a.min)
         raise SystemExit(0)
@@ -484,9 +553,9 @@ def _main():
                       f"  {r['name']:30s} no champion yet", f" {r['steps']:,} steps")
             print("Continue one with --run NAME (or pick it in the dashboard), or start fresh with --new.")
             raise SystemExit(2)
-    if cfg["run_type"] == "base" and cfg["algo"] == "iqn":
+    if cfg["run_type"] == "base" and cfg["algo"] in ("iqn", "iqn2"):
         raise SystemExit("Base runs are PPO only: set the algorithm to PPO.")
-    if cfg["algo"] == "iqn" and a.cmd in ("train", "drive"):
+    if cfg["algo"] in ("iqn", "iqn2") and a.cmd in ("train", "drive"):
         if cfg.get("analog_steer"):
             say("Analog steering is PPO-only: IQN drives with steering levels (setting: Steering levels (IQN)).")
         import iqn

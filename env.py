@@ -31,7 +31,7 @@ class SectionTracker:
     when the AI gets through on that route (or on a periodic retry). Writes sections.json (read by the cars:
     difficulty input + target mode) and rebuilds the guide on every switch."""
 
-    WINDOW, MIN_N, FAIL, RETRY_S, TRY_N = 200, 50, 0.7, 600.0, 50
+    WINDOW, MIN_N, FAIL, RETRY_S, TRY_N = 200, 100, 0.7, 600.0, 50   # MIN_N: laps reaching a section before fallback
     # hysteresis (a section used to flip PB <-> AI every ~30 s): after a switch the target is kept >= HOLD_S, and
     # the rate must cross with a margin: to AI above FAIL + MARGIN, back to PB at <= 0.5 - MARGIN / WR_N laps on PB
     HOLD_S, MARGIN, WR_N, LOG_S = 600.0, 0.1, 5, 600.0
@@ -51,6 +51,8 @@ class SectionTracker:
         self.since = list(d.get("since", [0.0] * n))
         self.retry = list(d.get("retry", [self.RETRY_S] * n))
         self.wr = [0] * n
+        self.full = (list(d.get("full", [])) + [0] * n)[:n]    # FULL laps (from the start) that reached each section
+        self._fin, self._fin_t = False, 0.0                     # a full lap has been finished (no fallback before)
         self.last_write, self.last_log = 0.0, [0.0] * n
         if not self.on and "ai" in d.get("mode", []):          # fallback switched off: back to the PB/WR line
             self.write()
@@ -63,6 +65,11 @@ class SectionTracker:
         if info.get("end") in ("car restarted", "gym lost"):
             return
         cp0, j = int(info.get("cp0", 0)), int(info.get("cp", 0))
+        if not info.get("mid") and cp0 <= 0:
+            for k in range(min(j + 1, self.n)):
+                self.full[k] += 1
+            if info.get("finished"):
+                self._fin = True
         for k in range(max(cp0, 0), min(j, self.n)):
             self.out[k].append(0)
         if j < self.n and info.get("end") in FAIL_ENDS:
@@ -93,14 +100,22 @@ class SectionTracker:
         if log:
             log(k="section", sec=k, mode=mode, old=old, why=why)
 
+    def full_done(self):
+        if not self._fin and time.time() - self._fin_t > 60:
+            self._fin_t = time.time()
+            self._fin = full_lap_done(self.run_dir)
+        return self._fin
+
     def update(self, log=None):
-        """Decide switches; call every few seconds. Off while the run drives its own line."""
+        """Decide switches; call every few seconds. Off while the run drives its own line, and no fallback before the
+        first finished FULL lap."""
         changed, now = False, time.time()
         for k in range(self.n if (self.on and not own_on(self.run_dir)) else 0):
             r, m, n_out = self.rate(k), self.mode[k], len(self.out[k])
             if now - float(self.since[k] or 0.0) < self.HOLD_S:     # just switched: keep the target for now
                 continue
-            if m == "pb" and r is not None and n_out >= self.MIN_N and r > self.FAIL + self.MARGIN and self._ai_route(k):
+            if (m == "pb" and r is not None and n_out >= self.MIN_N and r > self.FAIL + self.MARGIN
+                    and self.full_done() and self._ai_route(k)):
                 self._set(k, "ai", f"{r:.0%} of the laps reaching it fail there", log)
                 changed = True
             elif m == "ai" and self.wr[k] >= self.WR_N:
@@ -134,7 +149,7 @@ class SectionTracker:
         rates = [self.rate(k) for k in range(self.n)]
         write_json(self.f, {"n": self.n, "mode": self.mode, "rate": [round(x, 3) if x is not None else None for x in rates],
                             "laps": [len(o) for o in self.out], "out": self.out, "since": self.since,
-                            "retry": self.retry, "t": time.time()})
+                            "retry": self.retry, "full": self.full, "t": time.time()})
 
 
 def n_sections(run_dir, env_route_len=None):
@@ -143,6 +158,41 @@ def n_sections(run_dir, env_route_len=None):
         return len(_cp_cuts(np.load(Path(run_dir) / "pb_trace.npy"))) - 1
     except (OSError, ValueError):
         return env_route_len
+
+
+def cam_dirs(w, h, fov):
+    """IQN v2 depth camera: (yaws, pitches) in degrees of a w x h ray grid, row by row (top row first):
+    yaw -fov/2 .. +fov/2 left to right, pitch +15 (slightly up) .. -35 (down at the road ahead)."""
+    ys = np.linspace(-fov / 2.0, fov / 2.0, int(w))
+    ps = np.linspace(15.0, -35.0, int(h))
+    return [float(y) for p in ps for y in ys], [float(p) for p in ps for y in ys]
+
+
+CAM_RANGE = 150.0
+
+
+def cut_loops(path, cell=4.0, gap=20):
+    """Drop the loops of a driven path: when it comes back within ~one grid cell of where it was more than `gap`
+    points earlier (fell back / slid back and re-climbed), everything in between is cut. A line through a fall
+    would pay falling as forward progress."""
+    out, seen = [], {}
+    for p in np.asarray(path, dtype=np.float64):
+        c = tuple(np.floor(p / cell).astype(int))
+        j = None
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    k = seen.get((c[0] + dx, c[1] + dy, c[2] + dz))
+                    if k is not None and k < len(out) and len(out) - k > gap and (j is None or k < j):
+                        j = k
+        if j is not None:
+            for q in out[j + 1:]:
+                seen.pop(tuple(np.floor(q / cell).astype(int)), None)
+            out = out[:j + 1]
+        else:
+            out.append(p)
+        seen.setdefault(c, len(out) - 1)
+    return np.asarray(out)
 
 
 class TMEnv(gym.Env):
@@ -157,6 +207,7 @@ class TMEnv(gym.Env):
     NEAR_LINE = 15.0                      # m (horizontal): closer than this the car is "on" the reference line
     FAR_LINE, FAR_TICKS = 40.0, 800       # end a lap after 8 s continuously further than 40 m off the line
     STALL_TICKS = 400                     # on the line, moving, but no progress along it: 4 s grace
+    NP_TICKS, NP_M = 400, 5.0             # "no progress": < 5 m gained along the line in 4 s ends the lap (stuck)
     _ARCS = np.array(LOOK + PREVIEW + tuple(10.0 * k for k in range(1, PATH3D + 1)))
     N_DIFF = 1                            # how often laps fail in the current section (0..1)
     WHEELS4 = ("fl", "fr", "rl", "rr")
@@ -175,13 +226,14 @@ class TMEnv(gym.Env):
         if fw:
             self.W.update({k: float(fw.get(k, 0.0)) for k in cfgmod.ALL_TERMS})
         lg = fw or {}                                 # settings only legacy terms used (VCPs, coverage stretches)
-        self.iqn = cfg.get("algo") == "iqn"          # IQN charges failure itself: no give-up penalty here
+        self.iqn = cfg.get("algo") in ("iqn", "iqn2")   # IQN charges failure itself: no give-up penalty here
+        self.iqn2 = cfg.get("algo") == "iqn2"           # IQN v2: depth camera, fixed minimal rules, frontier starts
         self.STEER = STEER_LEVELS[cfg["steer_mode"]]
         if self.iqn and int(cfg.get("_iqn_levels") or 21) != len(self.STEER):     # finer IQN steering (new runs)
             self.STEER = steer_levels(int(cfg["_iqn_levels"]), cfg["steer_mode"])
         self.slug, self.pool_car = cfg.get("_slug") or None, bool(cfg.get("_pool"))   # base / pool map tags
         self.pnorm, self.pscale = float(cfg.get("_pnorm") or 0.0), 1.0     # map-neutral progress (base runs)
-        self.cut_behind = float(cfg["cut_behind_s"])
+        self.cut_behind = 0.0 if self.iqn2 else float(cfg["cut_behind_s"])   # IQN v2: never cut laps short
         self.ghost_window = float(cfg["ghost_window_s"])
         self.vcp_every = float(lg.get("vcp_every_s", 0.0))
         self.vcp_s, self.vcp_t, self.vcp_i = np.zeros(0), np.zeros(0), 0
@@ -196,7 +248,10 @@ class TMEnv(gym.Env):
         self.tm = {"tick": 0.0, "obs": 0.0, "env": 0.0, "n": 0}        # time spent per part, this lap (profiling)
         self.groups = GROUPS_EXTRA if self.extra else GROUPS
         self.gspd = None
-        self.mid_p = float(cfg["iqn_mid_start_p" if self.iqn else "mid_start_p"]) if role == "training" else 0.0
+        self.mid_p = (float(cfg["frontier_p"] if self.iqn2 else cfg["iqn_mid_start_p"] if self.iqn else cfg["mid_start_p"])
+                      if role == "training" else 0.0)
+        self._src_acts, self._src_path, self._prefix, self._prefix_path = [], [], [], []   # IQN v2 frontier
+        self._smax, self._smax_n, self._fr_built, self._dfin = 0.0, 0, 0.0, 1e9
         self.mid_every = max(20, int(cfg["mid_start_every_s"] * 100 / cfg["ticks_per_step"]))
         self.starts, self.fails, self._ca_m, self.start_i, self.acts = [], np.zeros(0), "unset", None, []
         self.start_focus = float(cfg.get("start_focus", 0.5))
@@ -226,7 +281,13 @@ class TMEnv(gym.Env):
         fan = Lidar.fan(rays=32, fov_degrees=180, range_m=120)
         down = Lidar.directions([0, 0, 0, 0], [-4, -12, -25, -45], range_m=40)
         up = Lidar.directions([0, 0, 20, -20, 0], [10, 25, 15, 15, 45], range_m=40)
-        self.lidar = Lidar(fan.rays + down.rays + up.rays)
+        rays = fan.rays + down.rays + up.rays
+        self.cam_n = 0
+        if self.iqn2:                                 # depth camera: a grid of rays, read by a CNN (iqn.IQN2Net)
+            cam = Lidar.directions(*cam_dirs(cfg["cam_w"], cfg["cam_h"], cfg["cam_fov"]), range_m=CAM_RANGE)
+            self.cam_n = len(cam.rays)
+            rays = rays + cam.rays
+        self.lidar = Lidar(rays)
         self.ray_range = np.array([r.range_m for r in self.lidar.rays], dtype=np.float32)
         self._connect()
 
@@ -252,9 +313,18 @@ class TMEnv(gym.Env):
         self.action_space = action_space(self.nvec, self.analog)
         self.priv = not self.iqn                     # privileged inputs for PPO's value net (after the lidar)
         self.pb_ms = float(cfg.get("pb_seconds") or 0) * 1000.0
-        self.observation_space = spaces.Box(-10.0, 10.0, (self.N_BASE + len(self.lidar.rays)
+        # IQN v2 layout: [floats (N_BASE + 41 lidar)] [camera distances (cam_n)] [camera surfaces (cam_n)]
+        self.n_float = self.N_BASE + len(self.lidar.rays) - self.cam_n
+        self.observation_space = spaces.Box(-10.0, 10.0, (self.N_BASE + len(self.lidar.rays) + self.cam_n
                                                           + (N_PRIV if self.priv else 0),), np.float32)
         self._last_obs = np.zeros(self.observation_space.shape, np.float32)
+
+    def _paid_dp(self, dp):
+        """Progress paid this step: a skipped stretch at <= 10 m per step; a backward jump costs once, at most 10 m
+        (IQN v2: in full, so falling back down the track is as bad as the metres it loses)."""
+        if dp >= 0:
+            return min(dp, 10.0)
+        return dp if self.iqn2 else max(dp, -10.0)
 
     # --- mid-track starts (curriculum) ----------------------------------------------------------
     def _global_progress(self, pos, taken):
@@ -272,17 +342,25 @@ class TMEnv(gym.Env):
         if not self.run_dir or self.mid_p <= 0:
             return
         f = self.run_dir / "champion_actions.json"
+        if self.iqn2 and not f.exists():        # IQN v2: before a champion, start along the furthest drive so far
+            f = self.run_dir / "frontier_actions.json"
         try:
             m = os.path.getmtime(f)
         except OSError:
             m = None
         done = bool(self.champ_ms) or (self.run_dir / "best_run.json").exists()   # the AI has finished a lap
+        if self.iqn2 and m is not None:
+            done = True                          # the frontier drive is the start-point source, finished or not
         if not done and not self.guide:         # no PB and no finished lap yet: learn the start first
             return
+        m = (f.name, m)
         # with your PB: start points along the PB's states from the beginning, so the sections after a hard spot get
         # practice while the hard spot itself is being learned (Shemesh: 12887 laps, none past CP1)
         if (m, self.own) == self._ca_m:          # rebuild on a new champion lap or an own-line switch
             return
+        if (self.iqn2 and f.name == "frontier_actions.json" and self.starts and self._ca_m != "unset"
+                and self._ca_m[0][0] == f.name and time.time() - self._fr_built < self.FR_REBUILD_S):
+            return                               # the frontier moves often early on: replaying it costs time
         self._ca_m = (m, self.own)
         acts = read_json(f).get("acts") or [] if m else []
         old = [st["snap"] for st in self.starts]
@@ -298,19 +376,26 @@ class TMEnv(gym.Env):
                 acts = []
             self.g.reset(seed=0)
             pa = np.zeros(8)
-            pb_only = (self.iqn or not done) and self.guide   # IQN / no finish yet: start on the PB route only
+            pb_only = (self.iqn or not done) and self.guide and not self.iqn2   # IQN / no finish: PB route only
             if pb_only:
                 acts = []
             else:
                 limit //= (2 if self.guide else 1)
-            for i, (steer, mode) in enumerate(acts[:-self.mid_every // 2]):
+            src = acts[:-self.mid_every // 2]
+            every = self.mid_every
+            if self.iqn2 and len(src) > every * limit:        # long drives: spread the snapshots over all of it
+                every = int(np.ceil(len(src) / limit))
+            self._src_acts, self._src_path = [tuple(a) for a in acts], [list(self.g.reset(seed=0).vehicle.position)]
+            for i, (steer, mode) in enumerate(src):
                 t = self.g.step(self.ticks, steer=int(steer), accelerate=int(mode) in GAS, brake=int(mode) in BRAKE)
                 pa = np.concatenate([[steer / 127.0], MODE_VEC[int(mode)], pa[:4]])
+                if self.iqn2:
+                    self._src_path.append(list(t.vehicle.position))
                 if t.finished:
                     break
-                if (i + 1) % self.mid_every == 0 and len(self.starts) < limit:
+                if (i + 1) % every == 0 and len(self.starts) < limit:
                     self.starts.append({"snap": self.g.snapshot(), "taken": int(t.race.checkpoints_taken),
-                                        "speed": float(t.vehicle.speed), "pa": pa.copy(),
+                                        "speed": float(t.vehicle.speed), "pa": pa.copy(), "n": i + 1,
                                         "pos": np.asarray(t.vehicle.position, dtype=np.float64)})
             if self.guide:                      # plus start points along your PB (its states, not its inputs)
                 pb = self.run_dir / "pb_trace.json"
@@ -319,9 +404,10 @@ class TMEnv(gym.Env):
                     self._starts_from_record(rec, limit)
             self.fails = np.zeros(len(self.starts))
             self._starts_line = "unset"
+            self._fr_built = time.time()
             mk = self.run_dir / "starts_logged.json"          # log once per rebuild, not once per car
             seen = read_json(mk)
-            if self.starts and (self.role != "training" or "m" not in seen or seen["m"] != m):
+            if self.starts and (self.role != "training" or "m" not in seen or seen["m"] != list(m)):
                 if self.role == "training":
                     write_json(mk, {"m": m})
                 say(f"[{self.role}] {len(self.starts)} mid-track start points built "
@@ -422,11 +508,30 @@ class TMEnv(gym.Env):
             self.tloss = np.zeros(n)
         parts = [w / w.sum() for w in (self.fails, self.tloss) if len(w) == n and w.sum() > 0]
         focus = np.mean(parts, axis=0) if parts else np.full(n, 1.0 / n)
+        rate = self._start_rates()
+        if rate is not None and rate.sum() > 0:     # half of the focus goes to the sections that keep failing
+            focus = 0.5 * focus + 0.5 * rate / rate.sum()
         p = (1.0 - f) / n + f * focus
         i = int(self.np_random.choice(n, p=p / p.sum()))
         self.fails *= 0.995
         self.tloss *= 0.995
         return i
+
+    def _start_rates(self):
+        """Per start point: (failure rate)^2 of the worst section between it and the next start point (sections.json,
+        shared by all cars). caelid_3: the hard spot right after CP9 failed 99 % of laps, but its start point (2.8 s
+        before CP9) only got its share through the per-car blame counts, diluted by the time-loss part."""
+        r, n = self.sec_rate, len(self.starts)
+        if not r or not n:
+            return None
+        order = sorted(range(n), key=lambda i: (self.starts[i].get("s", 0.0), self.starts[i]["taken"]))
+        w = np.zeros(n)
+        for a, i in enumerate(order):
+            k0 = int(self.starts[i]["taken"])
+            k1 = int(self.starts[order[a + 1]]["taken"]) if a + 1 < n else len(r) - 1
+            ks = range(max(0, k0), min(len(r) - 1, max(k0, k1)) + 1)
+            w[i] = max((float(r[k]) for k in ks), default=0.0) ** 2
+        return w
 
     def _track_loss(self, s, phi):
         """Time lost to the ghost between consecutive start points (per start point, smoothed): where to start more."""
@@ -835,6 +940,10 @@ class TMEnv(gym.Env):
         f += list(self._surface(t))                                  # what the wheels are on, what is ahead, ice
         hit, dist = self._lid
         f += list(np.minimum(dist, self.ray_range) / self.ray_range)
+        if self.cam_n:                                               # camera surfaces: vocab slot, 0 = no hit
+            c0 = len(hit) - self.cam_n
+            ch, cm = hit[c0:], self._lid_mat[c0:]
+            f += self._cam_surf(ch, cm)
         if self.priv:
             f += self._privileged(s)
         self._last_obs = np.clip(np.nan_to_num(np.asarray(f, dtype=np.float32)), -10, 10)
@@ -866,11 +975,13 @@ class TMEnv(gym.Env):
         self.mem = [[0.0, 0.0, 0.0]] * self.N_HIST
         self.pa_old = np.zeros(12)
         self.sbuf, self.pbuf, self.nbuf, self.far, self.stall = [], [], [], 0, 0
+        self.np_n = max(2, self.NP_TICKS // self.ticks)       # steps in the no-progress window (4 s)
         self.limit = self._limit_ticks()
         if self.pnorm > 0:                     # every map's full lap pays like a pnorm-metre lap (clipped 0.2..5 so
             length = self.dense[2][-1] if self.dense is not None else self.lap_len   # driving always beats waiting)
             self.pscale = float(np.clip(self.pnorm / max(length, 1.0), 0.2, 5.0))
         self.start_i, self.acts = None, []
+        self._prefix, self._prefix_path = [], []
         self.rsum, self.rsteps = {}, 0
         self.cov_spd = {}
         self._seg_k, self._seg_phi = None, 0.0
@@ -882,6 +993,9 @@ class TMEnv(gym.Env):
                 st = self.starts[i]
                 t = self.g.restore(st["snap"])
                 self.start_i, self.taken, self.prev_speed, self.pa = i, st["taken"], st["speed"], st["pa"].copy()
+                if self.iqn2 and st.get("n"):          # what led here: the frontier drive's first n steps
+                    self._prefix = list(self._src_acts[:st["n"]])
+                    self._prefix_path = list(self._src_path[:st["n"]])
             except Exception:                   # snapshot lost: fall back to a normal start
                 self.starts, self.fails, self._ca_m = [], np.zeros(0), None
                 t = self.g.reset(seed=0)
@@ -894,12 +1008,17 @@ class TMEnv(gym.Env):
         pos = np.asarray(t.vehicle.position, dtype=np.float64)
         tick = int(t.race.race_tick) if self.start_i is not None else 0
         self._tick = tick
+        if self.iqn2 and self.start_i is not None:     # IQN v2: a start point's lap gets the full limit from there
+            self.limit = tick + self.max_ticks
         self.di = 0
         self._s = self._global_progress(pos, self.taken) if self.start_i is not None else self._progress(pos, 0)
         self.phi = self._phi(self._s, tick)
         self.cov_s0 = self.cov_max = float(self._s)
         self.vcp_i = int(np.searchsorted(self.vcp_s, self._s, side="right"))
         self.hist = [[*pos, tick, self.taken]]
+        self.s4 = [float(self._s)]              # paid progress over the last 4 s (window starts at the spawn / start point)
+        self._smax, self._smax_n = float(self._s), 0
+        self._dfin = float(np.linalg.norm(pos - self.route[-1]))
         self.cp0, self.sec_wr, self._wr_max = self.taken, [], 0.0
         self.seg0 = 0 if self.start_i is None else None     # section segments only from a checkpoint crossing
         self._read_sections()
@@ -931,13 +1050,17 @@ class TMEnv(gym.Env):
         s = self._progress(pos, taken)
         speed = float(t.vehicle.speed)
         dp = s - self._s                      # _s = progress already paid; a skipped stretch is paid at
-        dp = min(dp, 10.0) if dp >= 0 else max(dp, -10.0)   # <= 10 m per step, a backward jump costs once
+        dp = self._paid_dp(dp)
         r, phi, kn, ck = RW.step_terms(self, r, t, pos, s, dp, speed, steer, mode, taken, tick)   # all per-step terms
         if self.starts and self.prof is not None and self.mid_p > 0:
             self._track_loss(s, phi)
         tf = self.tf
         self.prev_speed = speed
         self._s = self._s + dp if s >= self._s else s
+        self._dfin = min(self._dfin, float(np.linalg.norm(pos - self.route[-1])))
+        if self.iqn2 and self._s > self._smax:
+            self._smax, self._smax_n = float(self._s), len(self.acts)
+        self.s4 = (self.s4 + [float(self._s)])[-(self.np_n + 1):]
         if self.extra and _f(t.runtime, "wall_hit_this_step"):
             self.hits += 1
         a = self.ast
@@ -992,10 +1115,15 @@ class TMEnv(gym.Env):
             # cut the mini-race short); the car keeps paying the time cost every step. Standing still is still stuck.
             stall_cut = self.stall >= self.STALL_TICKS and not self.iqn
             no_progress = full and (moved < 3.0 or stall_cut)   # distance actually driven
+            # moving, but < 5 m further along the line in 4 s (lost next to the track, bouncing off walls): give up,
+            # for every algorithm (caelid_3: 377 laps drove on like that for ~15 s to the lap limit after CP9). The
+            # window starts at the spawn / start point, so it never fires in the first 4 s of a lap.
+            lost = len(self.s4) > self.np_n and tick > 300 and self.s4[-1] - self.s4[0] < self.NP_M
             self.far = self.far + self.ticks if self.off_line > self.FAR_LINE else 0
-            if self.slow >= 200 or no_progress:                                 # stuck
+            if self.slow >= 200 or no_progress or lost:                         # stuck
                 terminated, end = True, "stuck"
-                self.why = "slow" if self.slow >= 200 else ("no move" if moved < 3.0 else "stall")
+                self.why = ("slow" if self.slow >= 200 else "no move" if full and moved < 3.0
+                            else "stall" if no_progress else "no progress")
                 r["end"] = -(W["w_stuck"] + give_up)
             elif self.far >= self.FAR_TICKS and not self.iqn:                  # lost, far off the line (PPO)
                 terminated, end = True, "far off line"
@@ -1006,6 +1134,7 @@ class TMEnv(gym.Env):
                 truncated, end = True, "behind ghost"                            # hopeless lap: save the time
             elif tick >= self.limit:
                 truncated, end = True, "timeout"
+                self.why = "lap limit"
         for k, v in r.items():
             if v or k in self.rsum:                  # terms whose weight is 0 never show up in the breakdown
                 self.rsum[k] = self.rsum.get(k, 0.0) + v
@@ -1013,6 +1142,11 @@ class TMEnv(gym.Env):
         reward = float(sum(r.values()))
         if terminated or truncated:
             self._blame(s, end not in ("finished",))
+            if self.iqn2 and self.role == "training" and self.run_dir is not None:
+                try:
+                    self._offer_frontier()
+                except Exception:                              # file trouble must never stop training
+                    pass
         info = {"finished": bool(t.finished), "race_ms": int(t.race.race_time_ms),
                 "cp": taken, "tick": tick, "end": end, "mid": self.start_i is not None, "cp0": self.cp0,
                 "secs_wr": list(self.sec_wr), "map": self.slug, "pool": 1 if self.pool_car else 0,
@@ -1034,11 +1168,71 @@ class TMEnv(gym.Env):
                            # how the lap ended: stuck rule (slow < 1.5 m/s 2 s / no move < 3 m in 2 s / stall on the
                            # line), speed at the end, wall hits this lap, metres off the line
                            "why": self.why, "v_end": round(speed, 1), "hits": int(self.hits),
-                           "off": round(float(self.off_line), 1)}
+                           "off": round(float(self.off_line), 1),
+                           # metres gained along the line in the last 4 s (no-progress rule: < 5 ends the lap)
+                           "dp4": round(float(self.s4[-1] - self.s4[0]), 1),
+                           # closest straight-line distance to the finish this lap (line-independent: A/B)
+                           "dfin": round(self._dfin, 1)}
             if self.cov_on:
                 info["cov"] = self._cov_info(length, bool(t.finished))
             info["tm"], self.tm = self.tm, {"tick": 0.0, "obs": 0.0, "env": 0.0, "n": 0}
         return obs, float(reward), terminated, truncated, info
+
+    # --- IQN v2 frontier (furthest drive so far) -----------------------------------------------------------
+    FR_MIN_GAIN = 5.0          # m: a lap must beat the frontier by this much to replace it
+    FR_REBUILD_S = 120.0       # s: start points from a moved frontier are rebuilt at most this often per car
+
+    def _frontier_s(self, d):
+        """The stored frontier's progress on the CURRENT line (it was measured on whatever line was in use then)."""
+        if not d:
+            return -1e9
+        if d.get("line") != str(self._line_m) and d.get("end") is not None:
+            return float(self._global_progress(np.asarray(d["end"], dtype=np.float64), int(d.get("taken", 0))))
+        return float(d.get("s", -1e9))
+
+    def _offer_frontier(self):
+        """A lap that got further than any before: its actions (with the start point's prefix, so they replay from
+        the start) become frontier_actions.json = the start-point source before a champion exists. Maps without a
+        PB file and with fewer than 2 checkpoints also take their line from it (rebuilt when it grows >= 20 m).
+        Compare-and-write under a lock: several cars may end record laps at once."""
+        if self.start_i is not None and not self._prefix:     # a start point we can't replay from the start
+            return
+        f = self.run_dir / "frontier_actions.json"
+        with file_lock(f):
+            if self._smax <= self._frontier_s(read_json(f)) + self.FR_MIN_GAIN:
+                return
+            n = self._smax_n
+            acts = [[int(a), int(b)] for a, b in self._prefix + self.acts[:n]]
+            path = [list(p) for p in self._prefix_path] + [h[:3] for h in self.hist[:n + 1]]
+            end, taken = [float(x) for x in self.hist[n][:3]], int(self.hist[n][4])
+            rec = {"s": round(self._smax, 2), "acts": acts, "ticks": self.ticks, "line": str(self._line_m),
+                   "end": end, "taken": taken, "t": time.time()}
+            write_json(f, rec)
+            if self.has_pb or len(self.route) - 2 >= 2 or len(path) < 3:
+                return
+            meta_f, line_f = self.run_dir / "centerline.json", self.run_dir / "centerline.npy"
+            meta = read_json(meta_f)
+            if line_f.exists() and not meta.get("frontier"):         # a line from a finish / PB: keep it
+                return
+            if line_f.exists() and self._smax < float(meta.get("s", 0.0)) + 20.0:
+                return
+            line = make_line(cut_loops(np.asarray(path, dtype=np.float64)))
+            # beyond the frontier the line goes on straight through the route points still ahead to the finish, so
+            # progress past the furthest point keeps paying (a line ending at the frontier would cap it there)
+            fin = self.route[-1]
+            d_end = float(np.linalg.norm(line[-1] - fin))
+            ahead = [p for p in self.route[1:] if float(np.linalg.norm(p - fin)) < d_end - 1.0]
+            if ahead:
+                line = np.vstack([line] + [np.asarray(p, dtype=np.float64)[None] for p in ahead])
+            save_npy(line_f, line)
+            self._load_line()                                          # re-measure the frontier on the new line
+            s_new = float(self._global_progress(np.asarray(end), taken))
+            write_json(f, dict(rec, s=round(s_new, 2), line=str(self._line_m)))
+            write_json(meta_f, {"frontier": True, "s": round(s_new, 2), "t": time.time()})
+
+    def _cam_surf(self, hit, mat):
+        """Camera surface channel: slot in the camera's own vocabulary (scenery ids never fill the wheels' slots)."""
+        return [(surface_slot("camera", m) + 1) / (N_SURF + 1.0) if h else 0.0 for h, m in zip(hit, mat)]
 
     # --- coverage (novelty -> speed focus) ---------------------------------------------------------------
     def _known(self, s):

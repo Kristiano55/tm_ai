@@ -162,8 +162,9 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   resume resets VecNormalize's return stats (logged). The negative-driving warning names the 3 biggest costs.
 - **Lap action stats** (`info["ast"]`, lap events `ast`): share per throttle mode, mean |steer|/127, full-lock share,
   mean speed, furthest progress m, and how the lap ended: `why` (stuck rule: "slow" < 1.5 m/s for 2 s / "no move"
-  < 3 m in 2 s / "stall" on the line without progress / "far"), `v_end`, `hits` (wall hits this lap), `off` (m off the
-  line). `diag_metrics` (check / diagnose) summarises them for the stuck laps (`stuck_rules`, `stuck_v_end`,
+  < 3 m in 2 s / "stall" on the line without progress / "no progress" < 5 m along the line in 4 s / "far"; timeouts:
+  "lap limit"), `v_end`, `hits` (wall hits this lap), `off` (m off the line), `dp4` (m gained along the line in the
+  last 4 s). `diag_metrics` (check / diagnose) summarises them for the stuck laps (`stuck_rules`, `stuck_v_end`,
   `stuck_with_wall_hit`).
 - **`python tm_ai.py check [map] [--pb file]`** (~3 min, real game): PASS / FAIL per line -> `runs/_check/check.json`
   (exit 1 if anything failed): car accelerates, forward speed, up vector, lidar hits, route/checkpoints (+ dropped start
@@ -210,6 +211,9 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   (`PER_BETA`), per-sample quantile loss weighted. Logged at learner start.
 - **Mid-start focus** (`start_focus` 0.5): `_pick_start` p = (1 - f)/n + f x mean(normalised fails, normalised
   `tloss`); `tloss` = smoothed seconds lost to the ghost between consecutive start points (`_track_loss`, per car).
+  With sections.json rates, half of the focus goes to `_start_rates`: per start (failure rate)^2 of the worst section
+  between it and the next start point (sorted by `s`). caelid_3 (section 9 = CP9 -> finish failing 99 %, its start
+  2.8 s before CP9): that start's share 29 % -> 39 % of mid-starts (test `starts_focus_failing_section`).
 - **Privileged critic inputs** (PPO, `N_PRIV` = 6, AFTER the lidar): ghost time left, PB time left, m to next CP, m to
   finish, ghost gap, section failure rate. Actor sees 0 (`MaskedMlpExtractor`), so first actions stay identical.
 - **Self-imitation** (`sil_weight` 0.1): top-20 finished full laps per map (obs f16, action, RAW reward) in
@@ -249,11 +253,17 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     <= 10 m per step when the car rejoins further on, a backward jump costs once (-10 m max).
   - **IQN lap cuts:** the stall rule (on the line, moving, no progress for 4 s) and "far off line" do NOT end IQN laps
     (they cut mini-races short); the car keeps paying the time cost each step. Standing still / < 3 m driven in 2 s
-    still ends the lap "stuck" for both algorithms.
+    still ends the lap "stuck" for both algorithms, and so does "no progress" (below).
   - **Stuck rule:** "<2 m along the line in 2 s" only if the car was within 15 m of the line the whole 2 s, and then
     only after 4 more seconds (`STALL_TICKS`) if the car still moves (line over a gap/wall it can't take); otherwise
     stuck = < 3 m actually driven in 2 s (sum of movements). Speed < 1.5 m/s for 2 s as before. "far off line" ends a
     lap after 8 s continuously > 40 m off. `StuckWatch` logs a hint when >80% of the last 200 laps end stuck at one spot.
+  - **No progress** (`NP_TICKS` 400, `NP_M` 5, all algorithms, training + tests): paid line progress `_s` gains < 5 m
+    over the last 4 s -> lap ends "stuck", why "no progress", same give-up cost as stuck (IQN: end code 2 = time cost
+    for the rest of the mini-race). The window `s4` starts at the spawn / start point, so never in a lap's first 4 s
+    (also after mid-track starts, whose race tick is already high). caelid_3: 377 timeouts after CP9 drove on ~36 m
+    off the line at ~19 m/s with ~7 wall hits (none of the other rules fired) for ~15 s each, up to 70 s from a
+    start point.
   - Laps are cut only against the AI's **own champion** pace (`champ_trace`), never before a champion exists.
   - A dense positive "while driving" reward is required for PPO; dashboard warns when it goes negative.
 - **Reward simplification (reward_v 5):** Settings / DEFAULTS only have the minimal set (`config.WEIGHTS`): progress
@@ -279,6 +289,30 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   `cov_passes`). `novel` = progress x (w_novel x (1 - known) - w_known x wks x known); `focus` = ghost x w_focus x known.
 - **Reward presets:** dashboard buttons "Linesight preset" and "Reset to minimal" fill the weights. Zero-weight terms
   are left out of the reward breakdown.
+- **Dashboard sections table:** target "AI route (faster)" (build_guide chose the AI's faster section, centerline.json
+  `guide`) vs "AI route (fallback: N% fail)" vs "PB/WR" vs "its own line"; column "Fail rate (of laps reaching it)"
+  ("of the last N laps reaching it", window 200); "reached by practice starts only" when no lap from the start line
+  got there (sections.json `full` counts); bottom row "Best case (sum of AI bests)" vs the PB total.
+- **Dashboard views (Kris-approved exception to the freeze; view only, never config or training; state in localStorage
+  `tmai.*` via `vst()`):**
+  - Map "Where laps end": zoom (wheel / + / −, up to x60), drag to pan, double-click / Reset view, "full laps only",
+    "Clear dots" (hides lap ends up to now by event time `ends[i][4]`; "Show all" undoes). Start (green square), CPs
+    (blue, "CP1".."CPn") and finish (red square) from `map_marks()` (pb_trace, else champ_trace / best_trace: counter
+    increments before the last row = CPs, first row = start, last row = finish; start == finish -> one half-green
+    half-red "Start / Finish"); hover shows the name (`hoverPts` + `#tip`).
+  - Lap chart: x-zoom on the lap axis (wheel / + / −), drag to scroll, double-click / Reset view, filter (all full laps /
+    no-random laps / champion tests), Clear dots / Show all, hover = lap number, time (3 decimals), how it ended. The
+    server sends the last 2000 finished full laps `[n, s, greedy, t]` (+ tests with `t`). Header: champion · PB · gap.
+  - Training log: last 200 lines (`_tail`), red = warning / hint / STARTING FROM SCRATCH / out of memory / no finish /
+    rolling back / error, green = NEW CHAMPION, purple = section switches; "warnings only"; auto-scroll pauses while
+    scrolled up ("Jump to latest").
+  - Low CPU: refresh every 5 s by default (header picker 2/5/10/30 s, page-only), polling stops while the page is
+    hidden (`visibilitychange`), cards redraw only when their data changed (`changed()`), at most 2000 laps / 1500
+    lap ends drawn. 20k-lap fake run, 60 s: visible server 0.4 -> 0.3 %, browser 2.1 -> 0.5 %; hidden 0.5 -> 0.0 %,
+    2.3 -> 0.1 %.
+  - Own window: `start_dashboard.bat` runs `dashboard.py --window` -> pywebview (WebView2; optional in
+    requirements.txt, Windows only) else the browser. Closing the window never stops training; the server keeps
+    running (and guarding training) until Ctrl+C.
 - **Lap-time chart markers:** G = ghost rebuilt (event k=target), S = section target switched (k=section); dashboard
   `targets` (lap number when it happened).
 - **Own line once close to the PB** (`own_line_s` 2.0, 0 = never; PPO + IQN, runs with a `pb_file`): the target line,
@@ -295,15 +329,21 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   there (no bootstrap): anything after the mini-race was worth 0, so IQN only optimised the next minirace_s (caelid:
   every section at PB pace, never trading "CP a bit later" for more exit speed). Now such a sample uses its full k
   steps and bootstraps from the target net at its final state with a FULL mini-race left (`trunc`, `left2`), so value
-  continues past the mini-race, discounted by gamma (0.999/step = ~50 s at 50 ms, -> 1 = whole lap after 2.5M steps;
-  logged at start). Failed races unchanged (time cost for the rest of the mini-race). `minirace_s` 1..15. Fake fork
+  continues past the mini-race, discounted by gamma (0.999/step = ~50 s at 50 ms; logged at start). The GAMMA ramp
+  0.999 -> 1 is capped by `iqn_gamma_max` (0.999, `gamma_at`): caelid_3's mean predicted value climbed 7 -> 125 and
+  value loss 9 -> 51 while laps got worse once gamma neared 1. No target bug found: lap limit = not terminal
+  (`end_code` 0, bootstrapped), stuck / off-zone = 2, target net soft update 0.02 every 4 updates, action picked and
+  valued by the target net (no double-Q), n-step part in `nstep_target`. 125 is about the true rest-of-lap return
+  (~0.19 reward/step x ~1000-1400 steps / 2), so the values themselves are not wrong; with gamma 1 there is no
+  discount to damp the max-operator bias over ~1400-step laps; the cap limits that (rerun to confirm). Failed races unchanged (time cost for the rest of the mini-race). `minirace_s` 1..15. Fake fork
   test (`TICKGYM_FAKE_FORK=1`: tight branch 0.2 s sooner to z=500 but 30 % slower after): last third of 3 min, 61 %
   fast-exit laps vs 48 % with the old target. Lateral offset: progress paid and lap rules are identical with the line
   0 / 15 / 20 / 25 m to the side (no change needed).
 - **Section fallback** (`SectionTracker`, PPO + IQN, only with a `pb_file`): per checkpoint section, outcome of
   every lap that reaches it (fail = stuck / off-zone / far off line / behind ghost / timeout), window 200. >70%
-  failing (>=50 laps) and a REAL AI route exists (`common.section_route`: sec_best_<k> that starts at CP k and ends on
-  CP k+1, or a finished lap with the PB's checkpoint count, and <= `AI_SECTION_MAX_X` (2) x the PB's section time;
+  failing (>= `MIN_N` 100 laps reaching it), only after the run's first finished FULL lap (`full_done`), and a REAL AI
+  route exists (`common.section_route`: sec_best_<k> that starts at CP k and ends on
+  CP k+1, or a finished lap with the PB's checkpoint count, and <= `AI_SECTION_MAX_X` (1.3) x the PB's section time;
   an 84 s "AI route" once gave a 84 s target pace) -> mode "ai"; `build_guide` applies the same rule, else the PB: `build_guide` uses the AI's
   fastest route there (line + ghost + VCPs). Back to "pb" when 3 laps drive the whole section within 15 m of the PB
   route (`secs_wr` in lap info), or a periodic "try" (after 10 min, doubling to 1 h; 50 laps, <=50% fail = keep).
@@ -322,8 +362,15 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   practice), the champion lap joins once it exists (PPO). IQN uses
   `iqn_mid_start_p` (0.2) and, with a `pb_file`, starts only along the PB/WR states (to learn the WR route's cut); built BEFORE
   `g.reset()` in `reset()` (an earlier bug made laps start at the finish).
-- **Champion tests only after the first finished full lap** of the run (`tests_ready()`: best_run.json / champion;
-  base: per map, the tester skips pool maps never finished; IQN too). Dashboard: "Champion tests start after ...".
+- **Champion tests only after the first finished FULL lap** of the run: `common.full_lap_done` = a champion exists or
+  events.jsonl has a finished lap with mid 0 (not pool); best_run.json alone no longer counts (caelid_v2: tests from
+  17:53 with 0 full finishes). PPO `finished_once`, IQN `C["full"]`, dashboard `tests_can_run` use the same rule;
+  base: per map, the tester skips pool maps never finished. Dashboard: "... after the first finished full lap".
+- **Lap limit vs lap time:** a champion test ending "timeout" never counts as a bad test (no rollback), logged once per
+  tester process. `rewards.lap_limit_warning` (training start, PPO + IQN) and the dashboard banner (`_lap_limit_warn`,
+  computed without torch) warn when max_lap_seconds < 1.3 x max(champion, PB). `_reward_warnings` at start:
+  w_finish 0, or break-even speed (20 x w_time / w_progress) > 20 m/s.
+- **hang.txt:** idle testers (PPO + IQN, waiting on their queue) call `watchdog_off()` first: no false hang dumps.
 - **Wall-hit penalty** (`_hit_penalty`): w_hit x min(1, speed lost / 10 m/s) x ramp factor. `HitRamp` (setting
   `w_hit_ramp`, default on): finish rate of the last 100 full laps < 30 % -> 25 %, linear to 100 % at 60 %; once 60 %
   is reached (>= 20 laps) it stays 100 % (`reached`). Per run folder (per map in base runs); event k=hit_ramp on
@@ -340,6 +387,38 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   shows IQN settings only when IQN is chosen. Defaults = recommended PPO setup: minimal rewards, 8 cars, 50 ms,
   mid-starts 0.25 (after the first finish), best-of-3 tests.
 - **Kris rejected:** input bruteforce / TAS polishing ("pure AI learning is best");  random switching of steering layouts mid-training.
+
+## IQN v2 (`algo: "iqn2"`, new runs only; plan: docs/plans/iqn_v2.md)
+Catch-up with real-game AIs (Linesight-style) on skill maps. `iqn` and PPO are untouched; iqn2 reuses CarPool,
+SharedReplay, learner/tester processes, mini-races, PER and the schedules of iqn.py (`env.iqn` is True for both,
+`env.iqn2` only for v2).
+- **Depth camera:** `cam_w` x `cam_h` (32 x 8) ray grid, yaw +-`cam_fov`/2 (120), pitch +15..-35, 150 m
+  (`env.cam_dirs`), appended to the lidar (one scan). Obs = [floats `n_float` = N_BASE + 41 lidar][camera
+  distance/150][camera surface = (vocab slot + 1)/17, 0 = no hit].
+- **IQN2Net** (iqn.py): CNN 16-32-64 (stride 1/2/2) on the 2-channel image + normalised floats (+ time left) ->
+  512 MLP -> dueling IQN heads. `make_net(spec)`; spec `cfg["_net"]` = {arch, cam, n_float}, saved in iqn.json
+  `net` (drive uses it). Only the float inputs are normalised (`norm_part`). Default replay 500k (if iqn_buffer is
+  at its default).
+- **Actions:** `iqn2_actions` "keys12" = steer [-127, 0, 127] x gas/coast/brake/gas+brake (`steer_levels(3)`);
+  "analog" = 21 x 4.
+- **Fixed rules:** `iqn2_rules` (no section fallback, no own line, no behind-ghost cuts); `freeze_iqn2_rewards`
+  writes rewards.json preset "iqn2" (minimal weights, ghost 0, wall hit 0, legacy 0) for a new run; backward
+  progress is paid in full (`TMEnv._paid_dp`, iqn: capped at -10 m).
+- **Frontier:** a training lap that gets further than `frontier_actions.json` (s, acts incl. the start point's
+  prefix, ticks) replaces it. Start points (`frontier_p` 0.5 of laps) come from champion_actions.json, else the
+  frontier drive, also before any finish; spacing widens to fit the snapshot limit; a start point's lap gets the
+  full max_lap_seconds from there. No PB file and < 2 checkpoints: the line = the frontier drive, continued
+  straight through the route points ahead (centerline.json `frontier: true`, rebuilt every +20 m; the first
+  finished champion test replaces it).
+- **Not done (rulings):** recovery starts after falls, random shake of start states (no shake code exists yet).
+- **Speed line:** laps/hour added to the 5-min profiling line (iqn + iqn2; `laps_h` in prof events).
+- **A/B:** `python tm_ai.py ab --maps a[,b|pb.txt] --minutes 120`: fresh `ab_iqn_<i>` / `ab_iqn2_<i>` runs per
+  map via `run_trial`; best time + furthest full-start progress at 1/4, 1/2, 1 of the time ->
+  `runs/_ab/ab_<time>.json` + table.
+- Tests: `python tests/test_iqn2.py` (unit + 1-min fake training + A/B end to end, ~5 min; also the caelid_3 fixes:
+  no-progress end, timeout not terminal, gamma cap, secret redaction, section start focus).
+- **Secrets:** the start event in events.jsonl stores `common.redact(cfg)`: settings named *webhook* / *token* / *key* /
+  *secret* -> "***" (runs started before this still hold them in plain text).
 
 ## Speed
 - Profiling every 5 min (`TMAI_PROF_S`): per car step TICK / inputs / rewards / waiting-for-action ms, learner
@@ -393,7 +472,7 @@ TMAI_IQN_WARMUP=3000 ...                                   # shorter IQN warm-up
 The fake car drives straight along z for 1000 m (2 checkpoints); finishing ~13.3 s at 30 ms is optimal.
 Fake map names `fake:<length>:<surface>` (asphalt 80 m/s / dirt 50 / grass 45, own material ids) for base tests.
 `TICKGYM_FAKE_MS=5` makes each fake step take ~5 ms (random, like a busy TICK) for speed tests;
-`TMAI_BENCH_S` / `TMAI_BENCH_CARS` shorten the benchmark. `TICKGYM_FAKE_DETOUR=1` adds a 620 m side loop at z=200 (just doable inside the 8 s far-off limit at full gas);
+`TMAI_BENCH_S` / `TMAI_BENCH_CARS` shorten the benchmark. `TICKGYM_FAKE_DETOUR=1` adds a 620 m side loop at z=200 (just doable inside the 8 s far-off limit at full gas; it drifts 60 m along z so "no progress" doesn't end it);
 `TICKGYM_FAKE_DETOUR=<file>` only while that file exists. Section fallback test: trace `pb.txt` ("0 accel 1") with
 `prepare_guide` WITHOUT the detour (straight "WR" line), then train with the detour, then delete the file.
 `TICKGYM_FAKE_CORNER=1`: z 400..460 caps speed at 35 m/s unless gas AND brake are held (60). The fake brake now

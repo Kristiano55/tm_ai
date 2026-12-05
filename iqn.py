@@ -46,6 +46,35 @@ def sched(points, x):
 LR = [(0, 1e-3), (3e6, 5e-5), (15e6, 1e-5)]
 BOLTZ = [(0, 0.15), (3e6, 0.03)]
 GAMMA = [(0, 0.999), (2.5e6, 1.0)]
+
+
+def gamma_at(cfg, steps):
+    """Discount per step: the GAMMA ramp, capped at iqn_gamma_max (0.999: never 1, see CLAUDE.md IQN notes)."""
+    return min(sched(GAMMA, steps), float(cfg.get("iqn_gamma_max", 0.999)))
+
+
+def end_code(info):
+    """Replay end code of a finished episode: 0 = goes on (lap limit / car restarted: NOT terminal, bootstrapped),
+    1 = finished, 2 = failed (stuck / no progress / off-zone: the time cost for the rest of the mini-race)."""
+    if info.get("TimeLimit.truncated", False):
+        return 0
+    return 1 if info.get("finished") else 2
+
+
+def nstep_target(r, k, end, c, tau, gamma, H):
+    """n-step return part of the IQN target (numpy, per sample). r [B, N_STEP] rewards, k real steps, end codes,
+    c time cost per step, tau steps left in the sample's mini-race. A mini-race ending inside the k steps (tau <= k,
+    end 0) takes its full k steps and bootstraps with a FULL mini-race left. Returns R, bootstrap mask, the
+    bootstrap discount gamma^k, and the time left at the bootstrap state."""
+    trunc = (end == 0) & (tau <= k)
+    m = np.where(trunc, k, np.minimum(k, tau))
+    disc = gamma ** np.arange(r.shape[1])
+    mask = np.arange(r.shape[1])[None, :] < m[:, None]
+    R = (r * disc * mask).sum(1)
+    R = R - np.where(end == 2, c * np.maximum(tau - m, 0), 0.0)   # a failed race keeps paying the time cost
+    boot = end == 0
+    left2 = np.where(trunc, H, np.maximum(tau - k, 0))
+    return R, boot, gamma ** k * boot, left2
 TAU_B = 0.01
 
 
@@ -70,6 +99,47 @@ class IQNNet(nn.Module):
 
     def q(self, x, k=K_Q):
         return self(x, torch.rand(x.shape[0], k, device=x.device)).mean(1)
+
+    def norm_part(self, x):
+        """The inputs the running normaliser sees (all of them here)."""
+        return x
+
+
+class IQN2Net(IQNNet):
+    """IQN v2: the depth camera (2 channels: distance, surface; cam_h x cam_w) goes through a small CNN, the float
+    inputs (+ time left, the last column) through the normaliser; both meet in a 512-wide body, then the same
+    dueling IQN heads. Input layout = TMEnv iqn2 obs + time left: [floats n_float][cam dist][cam surface][tau]."""
+
+    def __init__(self, n_in, n_act, cam, n_float, hid=512):
+        super().__init__(n_float + 1, n_act, hid)
+        self.cw, self.ch = int(cam[0]), int(cam[1])
+        self.nf, self.nc = int(n_float), self.cw * self.ch
+        assert n_in == self.nf + 2 * self.nc + 1, (n_in, self.nf, self.nc)
+        self.conv = nn.Sequential(nn.Conv2d(2, 16, 3, 1, 1), nn.LeakyReLU(), nn.Conv2d(16, 32, 3, 2, 1), nn.LeakyReLU(),
+                                  nn.Conv2d(32, 64, 3, 2, 1), nn.LeakyReLU(), nn.Flatten())
+        with torch.no_grad():
+            nconv = self.conv(torch.zeros(1, 2, self.ch, self.cw)).shape[1]
+        self.body = nn.Sequential(nn.Linear(self.nf + 1 + nconv, hid), nn.LeakyReLU(), nn.Linear(hid, hid),
+                                  nn.LeakyReLU())
+
+    def norm_part(self, x):
+        return torch.cat([x[:, :self.nf], x[:, -1:]], 1)
+
+    def forward(self, x, taus):
+        b, n = taus.shape
+        img = x[:, self.nf:self.nf + 2 * self.nc].reshape(b, 2, self.ch, self.cw)
+        h = self.body(torch.cat([self.norm(self.norm_part(x)), self.conv(img)], 1))
+        e = F.leaky_relu(self.phi(torch.cos(taus.unsqueeze(-1) * self.ipi)))
+        z = (h.unsqueeze(1) * e).reshape(b * n, -1)
+        a, v = self.adv(z), self.val(z)
+        return (v + a - a.mean(1, keepdim=True)).view(b, n, -1)
+
+
+def make_net(spec, n_in, n_act):
+    """The run's network: IQN2Net for spec {"arch": "iqn2", "cam": [w, h], "n_float": n}, else the classic IQNNet."""
+    if spec and spec.get("arch") == "iqn2":
+        return IQN2Net(n_in, n_act, spec["cam"], spec["n_float"])
+    return IQNNet(n_in, n_act)
 
 
 class Replay:
@@ -111,6 +181,8 @@ def layout_cfg(cfg, run_dir, quiet=False):
     """Steering levels + throttle modes of this IQN run. IQN checkpoints don't convert, so an existing run keeps its
     saved layout (iqn.json; older ones: 21 levels x 3 modes) and iqn_steer_levels / iqn_gas_brake apply to new runs."""
     want = (int(cfg.get("iqn_steer_levels", 21)), 4 if cfg.get("iqn_gas_brake") else 3)
+    if cfg.get("algo") == "iqn2":                     # IQN v2: Linesight's 12 keyboard actions, or 21 levels x 4
+        want = (3, 4) if cfg.get("iqn2_actions", "keys12") == "keys12" else (21, 4)
     meta = T.read_json(Path(run_dir) / "iqn.json")
     have = None
     if cfg.get("resume", True) and meta.get("n_act") and ((Path(run_dir) / "latest.pt").exists()
@@ -122,11 +194,51 @@ def layout_cfg(cfg, run_dir, quiet=False):
         T.say(f"IQN: this run keeps its layout ({lv} steering levels, {nm} throttle modes); the IQN steering levels / "
               "gas+brake settings only apply to new IQN runs (IQN checkpoints can't be converted).")
     NM[0] = nm
+    net = meta.get("net") or {}
+    if have and net.get("arch") == "iqn2":            # an IQN v2 run keeps its camera (checkpoints don't convert)
+        cam = (int(net["cam"][0]), int(net["cam"][1]), float(net.get("fov", cfg.get("cam_fov", 120.0))))
+        if cam != (cfg.get("cam_w"), cfg.get("cam_h"), cfg.get("cam_fov")) and not quiet:
+            T.say(f"IQN v2: this run keeps its camera ({cam[0]} x {cam[1]}, {cam[2]:g} deg); camera settings only "
+                  "apply to new IQN v2 runs.")
+        cfg = dict(cfg, cam_w=cam[0], cam_h=cam[1], cam_fov=cam[2])
     per, greedy = bool(cfg.get("iqn_per", True)), float(cfg.get("iqn_greedy_share", 0.2))
     if have:                                          # an existing run keeps its replay sampling (older runs: uniform)
         per = bool(meta.get("per", False))           # ... and its lap mix (older runs: no greedy laps)
         greedy = float(meta.get("greedy", 0.0))
     return dict(cfg, _iqn_levels=lv, _iqn_modes=nm, _iqn_per=per, _iqn_greedy=greedy)
+
+
+def algo_conflict(cfg, run_dir):
+    """IQN and IQN v2 networks don't convert: a run folder with a model keeps the algorithm it was trained with.
+    Returns the reason to refuse, or None."""
+    rd = Path(run_dir)
+    if not any((rd / f).exists() for f in ("latest.pt", "latest.prev.pt", "champion.pt", "latest.zip", "champion.zip")):
+        return None
+    v2 = (T.read_json(rd / "iqn.json").get("net") or {}).get("arch") == "iqn2"
+    if cfg.get("algo") == "iqn2" and not v2:
+        return (f"Run '{rd.name}' was trained with {'PPO' if (rd / 'latest.zip').exists() or (rd / 'champion.zip').exists() else 'IQN'}: "
+                "IQN v2 needs a NEW run (new run name). Nothing was changed.")
+    if cfg.get("algo") == "iqn" and v2:
+        return f"Run '{rd.name}' is an IQN v2 run: set the algorithm to IQN v2 or use a new run name. Nothing was changed."
+    return None
+
+
+def iqn2_rules(cfg):
+    """IQN v2 keeps the target still: no section fallback, no own-line switching, no laps cut behind the ghost."""
+    return dict(cfg, sec_fallback=False, own_line_s=0.0, cut_behind_s=0.0)
+
+
+def freeze_iqn2_rewards(run_dir):
+    """A new IQN v2 run freezes the minimal rewards (progress, time, checkpoint, finish, give-up cost) in its
+    rewards.json: no ghost, no wall-hit penalty, no legacy terms; Settings changes never move them. Existing
+    rewards.json files are kept."""
+    f = Path(run_dir) / "rewards.json"
+    if f.exists():
+        return
+    w = {k: 0.0 for k in cfgmod.ALL_TERMS}
+    w.update({k: float(v[0]) for k, v in cfgmod.WEIGHTS.items()})
+    w.update(ghost_weight=0.0, w_hit=0.0)
+    T.write_json(f, {"preset": "iqn2", "weights": w, "t": time.time()})
 
 
 def per_sample(p, cum, b, beta, rng):
@@ -199,9 +311,11 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None):
             f.write(json.dumps(kw) + "\n")
 
     env = None
-    net = IQNNet(n_in, n_act)
+    net = make_net(cfg.get("_net"), n_in, n_act)
     best, bad, tests = T.read_json(best_file), 0, 0
+    to_warned = False                                 # 'test hit the lap limit' is said once
     while True:
+        T.watchdog_off()                                 # waiting for the next test is not a hang (hang.txt)
         msg = inbox.get()
         if msg is None:
             break
@@ -241,6 +355,11 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None):
                 T.atomic_save(run_dir / "champion.pt", lambda p: torch.save(msg["sd"], p))
                 T.InputText.write(str(run_dir / "champion.txt"), rec.actions)
                 T.save_npy(run_dir / "champ_trace.npy", np.asarray(tr["hist"], dtype=np.float64))
+            elif not fin and info.get("end") == "timeout":    # the lap limit is too short, not a bad driver
+                if not to_warned:
+                    to_warned = True
+                    T.say(f"Champion test hit the lap time limit (max_lap_seconds {cfg['max_lap_seconds']} s): not counted "
+                          "for rollback. Raise 'Max lap (s)' to at least 1.3 x the champion / PB time.")
             elif champ is not None and (not fin or ms > champ + cfg["rollback_margin_s"] * 1000):
                 bad += 1
                 if cfg["iqn_rollback"] and bad >= cfg["rollback_after"] and (run_dir / "champion.pt").exists():
@@ -256,7 +375,7 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None):
             line_ms = T.read_json(line_meta).get("ms") or best.get("first_test_ms")
             refresh = (not env.guide and not T.own_on(run_dir) and cfg["line_refresh_s"] and promoted and line_ms
                        and ms <= line_ms - cfg["line_refresh_s"] * 1000)
-            if fin and (not line_file.exists() or refresh):
+            if fin and (not line_file.exists() or refresh or T.read_json(line_meta).get("frontier")):
                 T.save_npy(line_file, T.make_line(np.asarray(tr["hist"])[:, :3]))
                 for f in ("profile.json", "profile.npy"):
                     (run_dir / f).unlink(missing_ok=True)
@@ -390,13 +509,13 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
         torch.set_num_threads(2)
         n_in = dim + 1
         try:
-            net, tgt = IQNNet(n_in, n_act).to(dev), IQNNet(n_in, n_act).to(dev)
+            net, tgt = make_net(cfg.get("_net"), n_in, n_act).to(dev), make_net(cfg.get("_net"), n_in, n_act).to(dev)
         except Exception as e:                           # GPU out of memory / busy: learn on the CPU
             if dev == "cpu":
                 raise
             T.say(f"IQN: could not put the network on the GPU ({type(e).__name__}: {str(e)[:100]}); learning on the CPU")
             dev = "cpu"
-            net, tgt = IQNNet(n_in, n_act), IQNNet(n_in, n_act)
+            net, tgt = make_net(cfg.get("_net"), n_in, n_act), make_net(cfg.get("_net"), n_in, n_act)
         opt = torch.optim.Adam(net.parameters(), lr=1e-3, eps=1e-4)
         ckpt = run_dir / "latest.pt"
         meta = T.read_json(run_dir / "iqn.json")
@@ -448,7 +567,8 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
         T.write_json(run_dir / "iqn.json", {"n_in": n_in, "n_act": n_act, "levels": int(cfg.get("_iqn_levels") or 21),
                                             "modes": int(cfg.get("_iqn_modes") or 3),
                                             "per": bool(cfg.get("_iqn_per", False)),
-                                            "greedy": float(cfg.get("_iqn_greedy", 0.0))})
+                                            "greedy": float(cfg.get("_iqn_greedy", 0.0)),
+                                            **({"net": cfg["_net"]} if cfg.get("_net") else {})})
         ctr[0], ctr[1], ctr[2] = steps0, max(0, steps0 - WARMUP) * cfg["iqn_reuse"], 0
         buf = SharedReplay(cfg["iqn_buffer"], dim, names=rnames)
         wnp = np.frombuffer(wbuf, dtype=np.float32)
@@ -492,7 +612,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                 time.sleep(0.002)                         # ahead of the target: wait for more driving
                 continue
             b0 = time.perf_counter()
-            gamma = sched(GAMMA, steps)
+            gamma = gamma_at(cfg, steps)
             idx = isw = None
             if per:                                                     # prioritized replay: P(i) ~ p_i (= |TD|^alpha)
                 nb = buf.n
@@ -507,15 +627,8 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
             # (exit speed, the next section) was worth 0, so IQN only ever optimised the next minirace_s seconds.
             # Now such a sample takes its full k steps and bootstraps from the target net's value of the final state
             # with a FULL mini-race left: the value continues past the mini-race, discounted by gamma.
-            trunc = (end == 0) & (tau <= k)
-            m = np.where(trunc, k, np.minimum(k, tau))
-            disc = gamma ** np.arange(N_STEP)
-            mask = np.arange(N_STEP)[None, :] < m[:, None]
-            R = (r * disc * mask).sum(1)
             # a failed race keeps paying the time cost for the rest of its mini-race (giving up never pays)
-            R -= np.where(end == 2, c * np.maximum(tau - m, 0), 0.0)
-            boot = end == 0
-            left2 = np.where(trunc, H, np.maximum(tau - k, 0))
+            R, boot, gk, left2 = nstep_target(r, k, end, c, tau, gamma, H)
             x = torch.from_numpy(np.concatenate([o, (tau / H)[:, None]], 1).astype(np.float32)).to(dev)
             x2 = torch.from_numpy(np.concatenate([o2, (left2 / H)[:, None]], 1).astype(np.float32)).to(dev)
             for g in opt.param_groups:
@@ -525,7 +638,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                 a2 = zt.mean(1).argmax(1)
                 z2 = zt.gather(2, a2[:, None, None].expand(-1, N_Q, 1)).squeeze(2)
                 tgt_z = (torch.from_numpy(R.astype(np.float32)).to(dev)[:, None]
-                         + torch.from_numpy((gamma ** k * boot).astype(np.float32)).to(dev)[:, None] * z2)
+                         + torch.from_numpy(gk.astype(np.float32)).to(dev)[:, None] * z2)
             taus = torch.rand(BATCH, N_Q, device=dev)
             z = net(x, taus).gather(2, torch.from_numpy(ac).to(dev)[:, None, None].expand(-1, N_Q, 1)).squeeze(2)
             td = tgt_z[:, None, :] - z[:, :, None]
@@ -541,7 +654,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                 buf.p[idx] = pn.astype(np.float32)
                 buf.pm[0] = max(float(buf.pm[0]), float(pn.max()))
             if norm_on and ctr[2] % NORM_EVERY == 0:                   # input statistics from replay samples
-                net.norm.update(x)
+                net.norm.update(net.norm_part(x))
                 tgt.norm.load_state_dict(net.norm.state_dict())
             ctr[1] += BATCH
             ctr[2] += 1
@@ -568,6 +681,12 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
 # --- training (driving loop) ----------------------------------------------------------------------------
 def train(cfg):
     run_dir = cfgmod.run_dir(cfg)
+    why = algo_conflict(cfg, run_dir) if cfg.get("resume", True) else None
+    if why:
+        raise SystemExit(why)
+    if cfg["algo"] == "iqn2":
+        cfg = iqn2_rules(cfg)
+        freeze_iqn2_rewards(run_dir)
     (run_dir / "STOP").unlink(missing_ok=True)
     (run_dir / "ROLLBACK").unlink(missing_ok=True)
     (run_dir / "starts_logged.json").unlink(missing_ok=True)   # mid-start log: once per rebuild
@@ -598,9 +717,20 @@ def train(cfg):
     T.say(f"IQN: {cfg['_iqn_levels']} steering levels x {cfg['_iqn_modes']} throttle modes"
           + (" (gas+brake on)" if cfg["_iqn_modes"] == 4 else ""))
     T.reward_notice(run_dir)
+    if T.lap_limit_warning(cfg, run_dir):
+        T.say("Warning: " + T.lap_limit_warning(cfg, run_dir))
     pool = T.CarPool(cfg, run_dir, n_env)                     # cars in their own processes, not in lock-step
     dim, nvec = pool.dim, pool.nvec
     n_act = int(nvec[0] * nvec[1])
+    if cfg["algo"] == "iqn2":                             # depth camera + CNN (layout: see TMEnv / IQN2Net)
+        cam_n = cfg["cam_w"] * cfg["cam_h"]
+        cfg["_net"] = {"arch": "iqn2", "cam": [cfg["cam_w"], cfg["cam_h"]], "fov": float(cfg["cam_fov"]),
+                       "n_float": dim - 2 * cam_n}
+        if cfg["iqn_buffer"] == cfgmod.DEFAULTS["iqn_buffer"]:
+            cfg["iqn_buffer"] = 500000                    # bigger memory by default (RAM: ~2.4 GB with the camera)
+        T.say(f"IQN v2: replay memory {cfg['iqn_buffer']:,} experiences, ~{cfg['iqn_buffer'] * dim * 4 / 1e9:.1f} GB RAM")
+        T.say(f"IQN v2: depth camera {cfg['cam_w']} x {cfg['cam_h']} rays ({cfg['cam_fov']:g} deg, CNN), "
+              f"{dim - 2 * cam_n} other inputs, {n_act} actions")
     n_in = dim + 1
     H = max(N_STEP + 1, int(round(cfg["minirace_s"] * 100 / cfg["ticks_per_step"])))      # mini-race, in steps
     time_cost = float((T.run_rewards(run_dir) or cfg).get("w_time", cfg["w_time"])) * cfg["ticks_per_step"] / 5.0
@@ -608,7 +738,7 @@ def train(cfg):
 
     ctx = mp.get_context("spawn")
     buf = SharedReplay(cfg["iqn_buffer"], dim)
-    act = IQNNet(n_in, n_act)
+    act = make_net(cfg.get("_net"), n_in, n_act)
     rlock, wlock = ctx.Lock(), ctx.Lock()
     ctr, stats = ctx.RawArray("q", 4), ctx.RawArray("d", 4)
     wbuf = ctx.RawArray("f", flat_size(act))
@@ -657,7 +787,7 @@ def train(cfg):
 
     rng = np.random.default_rng()
     pend = [[] for _ in range(n_env)]          # n-step windows per car: (obs, action, reward)
-    C = {"laps": 0, "since": 0}
+    C = {"laps": 0, "since": 0, "full": T.full_lap_done(run_dir)}
     rb, rb_steps = {}, 0
     stuckw = T.StuckWatch()
     tracker = T.SectionTracker(run_dir, cfg, T.n_sections(run_dir, pool.n_seg))
@@ -672,8 +802,7 @@ def train(cfg):
         pend[i].append((o, int(a), float(rew)))
         if done:
             last = info.get("terminal_observation", nobs)
-            trunc = bool(info.get("TimeLimit.truncated", False))
-            end = 0 if trunc else (1 if info.get("finished") else 2)
+            end = end_code(info)                              # lap limit = not terminal (bootstrapped)
             for j in range(len(pend[i])):                     # flush every window to the episode end
                 w = pend[i][j:j + N_STEP]
                 ends_here = j + N_STEP >= len(pend[i])
@@ -683,6 +812,8 @@ def train(cfg):
             C["laps"] += 1
             C["since"] += 1
             fin = bool(info.get("finished"))
+            if fin and not info.get("mid"):
+                C["full"] = True                              # champion tests start after the first FULL finish
             g = bool(greedy_lap[i])
             log(k="lap", ms=int(info["race_ms"]) if fin else None, cp=int(info.get("cp", 0)),
                 end=info.get("end", ""), mid=1 if info.get("mid") else 0, x=info.get("x"), z=info.get("z"),
@@ -766,15 +897,16 @@ def train(cfg):
 
     cur_obs, cur_act = list(pool.first_obs), [0] * n_env
     reason = "stopped"
-    log(k="start", cfg=cfg)
+    log(k="start", cfg=T.redact(cfg))                   # no webhook / token in events.jsonl
     status("running")
     T.say(f"Training started: IQN, {n_env} cars (each drives on its own, no waiting), mini-race "
           f"{cfg['minirace_s']:.0f} s, reuse x{cfg['iqn_reuse']}, learner on {device.upper()} in its own process.")
-    g0, dt = sched(GAMMA, int(ctr[0])), cfg["ticks_per_step"] / 100.0
+    g0, dt = gamma_at(cfg, int(ctr[0])), cfg["ticks_per_step"] / 100.0
     hz = dt / max(1.0 - g0, 1e-9)
     T.say(f"IQN horizon: mini-race {cfg['minirace_s']:g} s (time-left input), then the value of the next mini-race "
           f"(bootstrapped at its end); discount {g0:.4f} per step = ~{hz:.0f} s now"
-          + (", -> whole lap (gamma 1)" if g0 < 1.0 else " (whole lap)") + f" by {GAMMA[-1][0] / 1e6:g}M steps.")
+          + (f", -> {gamma_at(cfg, 1e12):g} by {GAMMA[-1][0] / 1e6:g}M steps" if g0 < gamma_at(cfg, 1e12) else "")
+          + f" (iqn_gamma_max {float(cfg.get('iqn_gamma_max', 0.999)):g}).")
     a0 = policy(np.stack(cur_obs), int(ctr[0]))
     for i in range(n_env):
         cur_act[i] = int(a0[i])
@@ -783,6 +915,7 @@ def train(cfg):
     T.freeze_guard(run_dir)
     mt = {"act": 0.0, "collect": 0.0, "wait": 0.0}
     ctr_p, st_p, ts_p = np.array(ctr[:]), np.array(stats[:]), np.array(tstat[:])
+    laps_p = 0
     try:
         while True:
             T.watchdog()
@@ -812,7 +945,7 @@ def train(cfg):
             mt["act"] += w3 - w2
 
             # --- tests, logging, profiling, stop ---
-            if C["since"] >= cfg["test_every_laps"] and not busy.value and (run_dir / "best_run.json").exists():
+            if C["since"] >= cfg["test_every_laps"] and not busy.value and C["full"]:
                 busy.value = 1
                 C["since"] = 0
                 inbox.put({"sd": {k: v.clone() for k, v in act.state_dict().items()}, "lap_n": C["laps"]})
@@ -837,6 +970,8 @@ def train(cfg):
                 rec = T.prof_summary(car, wall, main={k: v for k, v in mt.items()}, learner=lrn, tester=tst,
                                      ticks=cfg["ticks_per_step"])
                 rec["cars"] = n_env
+                rec["laps_h"] = round((C["laps"] - laps_p) * 3600.0 / wall)
+                laps_p = C["laps"]
                 log(**rec)
                 T.say(T.prof_line(rec))
                 if g_share > 0:
@@ -907,6 +1042,8 @@ def drive(cfg):
     """Play champion for IQN: the same best-of-N lap the champion test kept (same weights + same seed)."""
     run_dir = cfgmod.run_dir(cfg)
     cfg = layout_cfg(cfg, run_dir, quiet=True)
+    if cfg["algo"] == "iqn2":
+        cfg = iqn2_rules(cfg)
     env = T.TMEnv(cfg, run_dir, shorten=False, role="play")
     res = T.replay_champion(cfg, run_dir, env)            # exact: the test's own lap
     if res is not None:
@@ -915,7 +1052,7 @@ def drive(cfg):
         return
     T.say("No recorded champion lap (champion_actions.json): driving the champion network instead.")
     meta = T.read_json(run_dir / "iqn.json")
-    net = IQNNet(meta["n_in"], meta["n_act"])
+    net = make_net(meta.get("net"), meta["n_in"], meta["n_act"])
     load_net(net, torch.load(run_dir / "champion.pt", map_location="cpu"))
     sd = T.read_json(run_dir / "best.json").get("champion_seed")
     rng = np.random.default_rng(sd)

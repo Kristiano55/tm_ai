@@ -26,7 +26,13 @@ DEFAULTS = {
     "steer_mode": "progressive",   # "progressive" (fine near centre, coarse at the edges) or "uniform" (10% steps)
     "cut_behind_s": 5.0,
     "ghost_window_s": 2.0,
-    "algo": "ppo",             # "ppo" or "iqn" (Linesight-style: replay buffer, distributional Q, mini-races)
+    "algo": "ppo",             # "ppo", "iqn" (Linesight-style: replay buffer, distributional Q, mini-races) or
+                               # "iqn2" (IQN + depth camera + CNN, keyboard actions, fixed minimal rewards, frontier starts)
+    "cam_w": 32,               # IQN v2: depth camera width (rays across)
+    "cam_h": 8,                # IQN v2: depth camera height (rays up/down)
+    "cam_fov": 120.0,          # IQN v2: camera field of view left-right, degrees
+    "iqn2_actions": "keys12",  # IQN v2: "keys12" (no steer / full left / full right x 4 throttle) or "analog" (21 x 4)
+    "frontier_p": 0.5,         # IQN v2: share of training laps that start just before the furthest point reached
     "minirace_s": 7.0,         # IQN: the AI maximises progress over the next N seconds (Linesight: 7)
     "iqn_reuse": 16,           # IQN: how often each experience is learned from on average
     "iqn_buffer": 300000,      # IQN: replay memory size (experiences)
@@ -67,6 +73,7 @@ DEFAULTS = {
     "iqn_steer_levels": 21,    # IQN: 21 / 31 / 41 steering levels (new IQN runs only)
     "own_line_s": 2.0,         # with a PB file: once the champion is within N s of the PB, follow its own line (0 = never)
     "obs_norm": True,          # PPO + IQN: inputs normalised by running mean/std (clipped +-5), saved with the run
+    "iqn_gamma_max": 0.999,    # IQN: discount per step never above this (0.999 = ~50 s horizon at 50 ms; 1 = whole lap)
     "iqn_greedy_share": 0.2,   # IQN: share of training laps driven without random actions (new IQN runs; old: 0)
     "iqn_per": True,           # IQN: prioritized replay (alpha 0.6, beta 0.4 -> 1); new IQN runs only
     "start_focus": 0.5,        # mid-track starts: share picked by where laps fail / lose time (rest uniform)
@@ -210,6 +217,7 @@ def coerce(cfg):
     out["own_line_s"] = max(0.0, out["own_line_s"])
     out["iqn_greedy_share"] = min(max(out["iqn_greedy_share"], 0.0), 1.0)
     out["minirace_s"] = min(max(out["minirace_s"], 1.0), 15.0)
+    out["iqn_gamma_max"] = min(max(out["iqn_gamma_max"], 0.99), 1.0)
     out["start_focus"] = min(max(out["start_focus"], 0.0), 1.0)
     pool = []
     for e in out["map_pool"] if isinstance(out["map_pool"], list) else []:
@@ -233,7 +241,13 @@ def coerce(cfg):
     out["lidar_every"] = min(max(1, out["lidar_every"]), 5)
     if out["iqn_device"] not in ("auto", "cpu", "cuda"):
         out["iqn_device"] = "auto"
-    if out["algo"] not in ("ppo", "iqn"):
+    out["cam_w"] = min(max(4, out["cam_w"]), 64)
+    out["cam_h"] = min(max(2, out["cam_h"]), 24)
+    out["cam_fov"] = min(max(30.0, out["cam_fov"]), 180.0)
+    if out["iqn2_actions"] not in ("keys12", "analog"):
+        out["iqn2_actions"] = "keys12"
+    out["frontier_p"] = min(max(out["frontier_p"], 0.0), 0.9)
+    if out["algo"] not in ("ppo", "iqn", "iqn2"):
         out["algo"] = "ppo"
     if out["steer_mode"] not in ("progressive", "uniform"):
         out["steer_mode"] = DEFAULTS["steer_mode"]
