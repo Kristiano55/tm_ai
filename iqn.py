@@ -121,8 +121,15 @@ class IQN2Net(IQNNet):
     inputs (+ time left, the last column) through the normaliser; both meet in a 512-wide body, then the same
     dueling IQN heads. Input layout = TMEnv iqn2 obs + time left: [floats n_float][cam dist][cam surface][tau]."""
 
-    def __init__(self, n_in, n_act, cam, n_float, hid=512):
+    def __init__(self, n_in, n_act, cam, n_float, hid=512, head="flat", modes=4):
         super().__init__(n_float + 1, n_act, hid)
+        self.head, self.nm = head, int(modes)
+        if head == "factored":                        # steering + throttle advantages shared across the 84 actions
+            self.ns = n_act // self.nm
+            assert self.ns * self.nm == n_act, (n_act, self.nm)
+            self.adv_s, self.adv_m = nn.Linear(hid, self.ns), nn.Linear(hid, self.nm)
+            nn.init.zeros_(self.adv[2].weight)        # the per-action part starts at 0: it only learns what the
+            nn.init.zeros_(self.adv[2].bias)          # steering + throttle sum can't express
         self.cw, self.ch = int(cam[0]), int(cam[1])
         self.nf, self.nc = int(n_float), self.cw * self.ch
         assert n_in == self.nf + 2 * self.nc + 1, (n_in, self.nf, self.nc)
@@ -142,14 +149,23 @@ class IQN2Net(IQNNet):
         h = self.body(torch.cat([self.norm(self.norm_part(x)), self.conv(img)], 1))
         e = F.leaky_relu(self.phi(torch.cos(taus.unsqueeze(-1) * self.ipi)))
         z = (h.unsqueeze(1) * e).reshape(b * n, -1)
-        a, v = self.adv(z), self.val(z)
+        if self.head == "factored":
+            # action k = steer * modes + mode: A(k) = A_steer(steer) + A_mode(mode) + A_joint(k). Every lap step
+            # teaches its steering level and its throttle mode, not just 1 of 84 combinations.
+            ha = self.adv[1](self.adv[0](z))
+            a = (self.adv[2](ha) + self.adv_s(ha).repeat_interleave(self.nm, dim=1)
+                 + self.adv_m(ha).repeat(1, self.ns))
+        else:
+            a = self.adv(z)
+        v = self.val(z)
         return (v + a - a.mean(1, keepdim=True)).view(b, n, -1)
 
 
 def make_net(spec, n_in, n_act):
     """The run's network: IQN2Net for spec {"arch": "iqn2", "cam": [w, h], "n_float": n}, else the classic IQNNet."""
     if spec and spec.get("arch") == "iqn2":
-        return IQN2Net(n_in, n_act, spec["cam"], spec["n_float"])
+        return IQN2Net(n_in, n_act, spec["cam"], spec["n_float"], head=spec.get("head", "flat"),
+                       modes=spec.get("modes", 4))
     return IQNNet(n_in, n_act)
 
 
@@ -212,6 +228,8 @@ def layout_cfg(cfg, run_dir, quiet=False):
             T.say(f"IQN v2: this run keeps its camera ({cam[0]} x {cam[1]}, {cam[2]:g} deg); camera settings only "
                   "apply to new IQN v2 runs.")
         cfg = dict(cfg, cam_w=cam[0], cam_h=cam[1], cam_fov=cam[2])
+    head = net.get("head", "flat") if have else cfg.get("iqn2_head", "factored")   # existing runs keep their head
+    cfg = dict(cfg, _iqn_head=head)
     per, greedy = bool(cfg.get("iqn_per", True)), float(cfg.get("iqn_greedy_share", 0.2))
     if have:                                          # an existing run keeps its replay sampling (older runs: uniform)
         per = bool(meta.get("per", False))           # ... and its lap mix (older runs: no greedy laps)
@@ -734,12 +752,14 @@ def train(cfg):
     if cfg["algo"] == "iqn2":                             # depth camera + CNN (layout: see TMEnv / IQN2Net)
         cam_n = cfg["cam_w"] * cfg["cam_h"]
         cfg["_net"] = {"arch": "iqn2", "cam": [cfg["cam_w"], cfg["cam_h"]], "fov": float(cfg["cam_fov"]),
-                       "n_float": dim - 2 * cam_n}
+                       "n_float": dim - 2 * cam_n, "head": cfg.get("_iqn_head", "flat"), "modes": int(nvec[1])}
         if cfg["iqn_buffer"] == cfgmod.DEFAULTS["iqn_buffer"]:
             cfg["iqn_buffer"] = 500000                    # bigger memory by default (RAM: ~2.4 GB with the camera)
         T.say(f"IQN v2: replay memory {cfg['iqn_buffer']:,} experiences, ~{cfg['iqn_buffer'] * dim * 4 / 1e9:.1f} GB RAM")
         T.say(f"IQN v2: depth camera {cfg['cam_w']} x {cfg['cam_h']} rays ({cfg['cam_fov']:g} deg, CNN), "
-              f"{dim - 2 * cam_n} other inputs, {n_act} actions")
+              f"{dim - 2 * cam_n} other inputs, {n_act} actions"
+              + (f" (shared head: {nvec[0]} steering + {nvec[1]} throttle values)" if cfg["_net"]["head"] == "factored"
+                 else ""))
     n_in = dim + 1
     H = max(N_STEP + 1, int(round(cfg["minirace_s"] * 100 / cfg["ticks_per_step"])))      # mini-race, in steps
     time_cost = float((T.run_rewards(run_dir) or cfg).get("w_time", cfg["w_time"])) * cfg["ticks_per_step"] / 5.0

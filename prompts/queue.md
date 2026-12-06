@@ -10,6 +10,8 @@ Rule: fixes only until one real map beats its PB (see CLAUDE.md). Full list of o
 - 2026-12-06 — double-Q IQN target (`boot_z`): caelid_5 (21 steering levels x 4) values blew up 19 -> 346.
 
 ## Next
+- 2026-12-06 — shared steering + throttle action head for new IQN v2 runs (`iqn2_head` factored).
+
 0. New run caelid_6 = caelid_5's settings (21 steering levels x 4) with the double-Q target; compare its first 50 min
    with caelid_4 (finishes per 10 min, v / value loss). caelid_4 resumes with double-Q too.
 1. Rerun `config_caelid_iqn2.json` for ~40 min (new run name) and compare with caelid_3:

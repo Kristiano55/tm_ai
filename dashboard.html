@@ -264,6 +264,7 @@ const I={step:1}, F={
  cam_w:['Camera width (IQN v2)','IQN v2: depth camera rays left-right (CNN input). NEW IQN v2 runs only.','number',{min:4,max:64,...I,iqn:1}],
  cam_h:['Camera height (IQN v2)','IQN v2: depth camera rays up-down (+15 to -35 degrees). NEW IQN v2 runs only.','number',{min:2,max:24,...I,iqn:1}],
  cam_fov:['Camera field of view (IQN v2)','IQN v2: left-right angle of the depth camera, degrees.','number',{min:30,max:180,step:'any',iqn:1}],
+ iqn2_head:['Action head (IQN v2)','IQN v2: factored = the AI learns a value per steering amount and per throttle input, shared by every combination (learns 21 x 4 inputs much faster); flat = one value per combination (runs before Dec 2026). NEW IQN v2 runs only; existing runs keep theirs.','select',{iqn:1,more:1,opts:[['factored','Shared steering + throttle (default)'],['flat','One value per input']]}],
  iqn2_actions:['Inputs (IQN v2)','IQN v2: keys12 = no steer / full left / full right x gas, coast, brake, gas+brake (like Linesight); analog = 21 steering levels x 4. NEW IQN v2 runs only.','select',{iqn:1,opts:[['keys12','12 keyboard inputs (default)'],['analog','21 steering levels x 4']]}],
  frontier_p:['Frontier starts (IQN v2)','IQN v2: share of training laps that start along the furthest drive so far (also before any finish); champion tests always drive from the start.','number',{min:0,max:0.9,step:'any',iqn:1}],
  extra_obs:['Extra inputs','Turbo, grip, wall hits, ghost speed, line offset, surfaces, ice.','checkbox'],
@@ -298,7 +299,7 @@ const SECTIONS=[
  ['base','Base driver',['base_name','map_pool','pool_rotate_laps','pool_cars','progress_norm_m']],
  ['hub','Sharing (hub)',['github_user','github_token','maps_folder','hub_repo','hub_index_url','hub_benchmark_url']],
  ['note','Notifications',['discord_webhook','discord_every_min']],
- ['adv','Advanced',['algo','extra_obs','steer_mode','minirace_s','iqn_reuse','iqn_buffer','iqn_eps_full_steps','iqn_eps_mid','iqn_eps_mid_steps','iqn_eps_end','iqn_eps_end_steps','iqn_warm_run','iqn_mid_start_p','iqn_gas_brake','iqn_steer_levels','iqn_greedy_share','iqn_gamma_max','iqn_per','iqn_rollback','iqn_device','cam_w','cam_h','cam_fov','iqn2_actions','frontier_p','reward_v']],
+ ['adv','Advanced',['algo','extra_obs','steer_mode','minirace_s','iqn_reuse','iqn_buffer','iqn_eps_full_steps','iqn_eps_mid','iqn_eps_mid_steps','iqn_eps_end','iqn_eps_end_steps','iqn_warm_run','iqn_mid_start_p','iqn_gas_brake','iqn_steer_levels','iqn_greedy_share','iqn_gamma_max','iqn_per','iqn_rollback','iqn_device','cam_w','cam_h','cam_fov','iqn2_actions','iqn2_head','frontier_p','reward_v']],
 ];
 let DEF={}, BASE={}, WMETA=[], LINES={}, cfgLoaded=false, DIRTY=false, BAD=new Set();
 const meta=k=>{const f=F[k]||[k,'','text'];return {k,label:f[0],hint:f[1],type:f[2],o:f[3]||{}}};

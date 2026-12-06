@@ -31,6 +31,7 @@ DEFAULTS = {
     "cam_w": 32,               # IQN v2: depth camera width (rays across)
     "cam_h": 8,                # IQN v2: depth camera height (rays up/down)
     "cam_fov": 120.0,          # IQN v2: camera field of view left-right, degrees
+    "iqn2_head": "factored",  # IQN v2: "factored" = steering + throttle values shared across actions (new runs), "flat"
     "iqn2_actions": "keys12",  # IQN v2: "keys12" (no steer / full left / full right x 4 throttle) or "analog" (21 x 4)
     "frontier_p": 0.5,         # IQN v2: share of training laps that start just before the furthest point reached
     "minirace_s": 7.0,         # IQN: the AI maximises progress over the next N seconds (Linesight: 7)
@@ -244,6 +245,8 @@ def coerce(cfg):
     out["cam_w"] = min(max(4, out["cam_w"]), 64)
     out["cam_h"] = min(max(2, out["cam_h"]), 24)
     out["cam_fov"] = min(max(30.0, out["cam_fov"]), 180.0)
+    if out["iqn2_head"] not in ("factored", "flat"):
+        out["iqn2_head"] = "factored"
     if out["iqn2_actions"] not in ("keys12", "analog"):
         out["iqn2_actions"] = "keys12"
     out["frontier_p"] = min(max(out["frontier_p"], 0.0), 0.9)

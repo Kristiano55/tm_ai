@@ -405,6 +405,11 @@ SharedReplay, learner/tester processes, mini-races, PER and the schedules of iqn
   at its default).
 - **Actions:** `iqn2_actions` "keys12" = steer [-127, 0, 127] x gas/coast/brake/gas+brake (`steer_levels(3)`);
   "analog" = 21 x 4.
+- **Shared action head** (`iqn2_head` "factored", NEW IQN v2 runs; iqn.json `net.head`, older runs = "flat" and keep
+  it): A(k) = A_steer(k // modes) + A_mode(k % modes) + A_joint(k) on the shared advantage hidden layer, A_joint's last
+  layer zero-initialised (starts as a pure steering + throttle sum), then the usual dueling mean-subtraction. Every
+  step teaches its steering level and throttle mode instead of 1 of 84 combinations (caelid_5, flat 84 actions: no
+  finishes in 50 min). Fake 84-action runs: same lap times as flat (fake too easy to separate); old-run resume = flat.
 - **Fixed rules:** `iqn2_rules` (no section fallback, no own line, no behind-ghost cuts); `freeze_iqn2_rewards`
   writes rewards.json preset "iqn2" (minimal weights, ghost 0, wall hit 0, legacy 0) for a new run; backward
   progress is paid in full (`TMEnv._paid_dp`, iqn: capped at -10 m).

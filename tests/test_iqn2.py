@@ -612,6 +612,53 @@ def double_q_target():
     assert old > 2.0 and abs(new) < 0.1, (old, new)
 
 
+@test
+def factored_head_shares_steering_and_throttle():
+    import torch, iqn
+    spec = {"arch": "iqn2", "cam": [4, 2], "n_float": 10, "head": "factored", "modes": 4}
+    n_in = 10 + 2 * 8 + 1
+    net = iqn.make_net(spec, n_in, 84)
+    assert net.head == "factored" and net.ns == 21
+    x, taus = torch.randn(3, n_in), torch.rand(3, 8)
+    q = net(x, taus)
+    assert q.shape == (3, 8, 84)
+    # at the start the per-action part is 0: Q(steer, mode) = V + A_steer + A_mode (minus the mean)
+    a = q.view(3, 8, 21, 4)
+    d = a[:, :, :, 0] - a[:, :, :, 1]                      # throttle effect is the same for every steering level
+    assert torch.allclose(d, d[:, :, :1].expand_as(d), atol=1e-5)
+    # learning one (steer, mode) pair moves the same steering level with the other throttle modes too
+    opt = torch.optim.SGD(net.parameters(), lr=0.05)
+    before = net(x, taus).detach().mean((0, 1)).view(21, 4)
+    for _ in range(20):
+        loss = -net(x, taus)[:, :, 5 * 4 + 2].mean()          # steer level 5, mode 2
+        opt.zero_grad(); loss.backward(); opt.step()
+    after = net(x, taus).detach().mean((0, 1)).view(21, 4)
+    gain = after - before
+    assert gain[5, 0] > gain[7, 0] + 1e-3, gain[:, 0]          # same steering, other throttle: pulled up as well
+    # flat nets (runs from before) are unchanged
+    flat = iqn.make_net(dict(spec, head="flat"), n_in, 84)
+    assert flat.head == "flat" and not hasattr(flat, "adv_s")
+    assert iqn.make_net({"arch": "iqn2", "cam": [4, 2], "n_float": 10}, n_in, 84).head == "flat"
+
+
+@test
+def existing_iqn2_runs_keep_flat_head():
+    import iqn
+    rd = TMP / "runs" / "hd"
+    rd.mkdir(parents=True, exist_ok=True)
+    cfg = mkcfg(algo="iqn2", run="hd", iqn2_actions="analog")
+    assert iqn.layout_cfg(cfg, rd, quiet=True)["_iqn_head"] == "factored"          # new run: shared head
+    (rd / "latest.pt").write_bytes(b"x")
+    (rd / "iqn.json").write_text(json.dumps({"n_act": 84, "levels": 21, "modes": 4,
+                                             "net": {"arch": "iqn2", "cam": [32, 8], "n_float": 605}}))
+    assert iqn.layout_cfg(cfg, rd, quiet=True)["_iqn_head"] == "flat"              # caelid_4 / caelid_5 style run
+    (rd / "iqn.json").write_text(json.dumps({"n_act": 84, "levels": 21, "modes": 4,
+                                             "net": {"arch": "iqn2", "cam": [32, 8], "n_float": 605,
+                                                     "head": "factored"}}))
+    assert iqn.layout_cfg(dict(cfg, iqn2_head="flat"), rd, quiet=True)["_iqn_head"] == "factored"
+    assert mkcfg(iqn2_head="nonsense")["iqn2_head"] == "factored"
+
+
 if __name__ == "__main__":
     want = set(sys.argv[1:])
     bad = 0
