@@ -108,8 +108,10 @@ class IQNNet(nn.Module):
         a, v = self.adv(z), self.val(z)
         return (v + a - a.mean(1, keepdim=True)).view(b, n, -1)
 
-    def q(self, x, k=K_Q):
-        return self(x, torch.rand(x.shape[0], k, device=x.device)).mean(1)
+    def q(self, x, k=K_Q, lo=0.0):
+        """Mean over k random quantiles; lo > 0 = only the upper part of the outcome range (taus in [lo, 1]):
+        the action whose good outcomes are best (risk-seeking, used on risk laps)."""
+        return self(x, lo + (1.0 - lo) * torch.rand(x.shape[0], k, device=x.device)).mean(1)
 
     def norm_part(self, x):
         """The inputs the running normaliser sees (all of them here)."""
@@ -304,11 +306,20 @@ def random_action(n_act, rng):
     return int(rng.integers(n_act // nm)) * nm + m
 
 
-def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None):
+RISK_LO = 0.5     # risk laps act on the upper half of the predicted outcomes (taus 0.5..1)
+
+
+def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None, risk=None):
     """obs [B, dim] -> action indices; full mini-race ahead when acting. greedy[i] = pure argmax for row i (an
-    exploitation lap: no epsilon, no Boltzmann). rnd (list) gets True per row whose action was not the argmax pick."""
+    exploitation lap: no epsilon, no Boltzmann). risk[i] = row i is on a risk lap: it picks by the upper half of the
+    predicted outcomes (still with epsilon / Boltzmann). rnd (list) gets True per row whose action was not the
+    argmax pick."""
     with torch.no_grad():
-        q = net.q(torch.from_numpy(with_tau(obs, 1.0))).numpy()
+        x = torch.from_numpy(with_tau(obs, 1.0))
+        q = net.q(x).numpy()
+        ri = [i for i in range(len(obs)) if risk is not None and risk[i]]
+        if ri:
+            q[ri] = net.q(x[ri], lo=RISK_LO).numpy()
     out = q.argmax(1)
     for i in range(len(out)):
         if greedy is not None and greedy[i]:
@@ -843,18 +854,24 @@ def train(cfg):
             fin = bool(info.get("finished"))
             if fin and not info.get("mid"):
                 C["full"] = True                              # champion tests start after the first FULL finish
-            g = bool(greedy_lap[i])
+            g, rk = bool(greedy_lap[i]), bool(risk_lap[i])
             log(k="lap", ms=int(info["race_ms"]) if fin else None, cp=int(info.get("cp", 0)),
                 end=info.get("end", ""), mid=1 if info.get("mid") else 0, x=info.get("x"), z=info.get("z"),
                 **({"ast": info["ast"]} if info.get("ast") else {}), **({"greedy": 1} if g else {}),
-                rnd=int(lap_rnd[i]))
+                **({"risk": 1} if rk else {}), rnd=int(lap_rnd[i]))
             if g:
                 GS["n"] += 1
                 if fin and not info.get("mid"):
                     GS["fin"] += 1
                     GS["best"] = min(GS["best"] or 10 ** 9, int(info["race_ms"]))
+            if rk:
+                RS["n"] += 1
+                if fin and not info.get("mid"):
+                    RS["fin"] += 1
+                    RS["best"] = min(RS["best"] or 10 ** 9, int(info["race_ms"]))
             lap_rnd[i] = 0
             greedy_lap[i] = next_greedy()                    # the car's next lap
+            risk_lap[i] = (not greedy_lap[i]) and next_risk()
             for kk, vv in (info.get("rb") or {}).items():
                 rb[kk] = rb.get(kk, 0.0) + vv
             rb_steps += int(info.get("rsteps", 0))
@@ -895,10 +912,25 @@ def train(cfg):
             return True
         return False
 
+    # risk laps: a share (iqn_risk_laps) of the other laps picks by the upper half of the predicted outcomes, so the
+    # car commits to lines that are fast when they work out (a whole lap, not one random 50 ms step)
+    r_share, r_acc = float(cfg.get("iqn_risk_laps", 0.0)), [0.0]
+
+    def next_risk():
+        r_acc[0] += r_share
+        if r_acc[0] >= 1.0 - 1e-9:
+            r_acc[0] -= 1.0
+            return True
+        return False
+
     greedy_lap, lap_rnd = [next_greedy() for _ in range(n_env)], [0] * n_env
+    risk_lap = [(not g) and next_risk() for g in greedy_lap]
     GS = {"n": 0, "fin": 0, "best": None}
+    RS = {"n": 0, "fin": 0, "best": None}
     if g_share > 0:
         T.say(f"IQN: {g_share:.0%} of the training laps are exploitation laps (no random actions).")
+    if r_share > 0:
+        T.say(f"IQN: {r_share:.0%} of the other training laps are risk laps (pick by the best half of the outcomes).")
 
     def policy(obs_b, steps, ids=None):
         nonlocal ppo
@@ -919,7 +951,7 @@ def train(cfg):
         ids = list(range(len(obs_b))) if ids is None else ids
         rnd = []
         out = choose(act, obs_b, sched(EPS_PTS, steps), sched(BOLTZ, steps), rng,
-                     greedy=[greedy_lap[i] for i in ids], rnd=rnd)
+                     greedy=[greedy_lap[i] for i in ids], rnd=rnd, risk=[risk_lap[i] for i in ids])
         for i, r_ in zip(ids, rnd):
             lap_rnd[i] += int(r_)
         return out
@@ -1008,6 +1040,11 @@ def train(cfg):
                           f"{GS['fin'] / max(GS['n'], 1):.0%} finished"
                           + (f", best {GS['best'] / 1000:.3f} s" if GS["best"] else ""))
                     GS.update(n=0, fin=0, best=None)
+                if r_share > 0:
+                    T.say(f"  risk laps (best-half outcomes): {RS['n']} in the last {wall / 60:.0f} min, "
+                          f"{RS['fin'] / max(RS['n'], 1):.0%} finished"
+                          + (f", best {RS['best'] / 1000:.3f} s" if RS["best"] else ""))
+                    RS.update(n=0, fin=0, best=None)
                 tgt_r = float(cfg["iqn_reuse"])
                 if int(c[0]) > WARMUP and lrn["reuse"] < 0.8 * tgt_r:      # learner can't keep up with the cars
                     sug = max(1, int(n_env * lrn["reuse"] / tgt_r))

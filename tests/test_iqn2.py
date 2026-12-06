@@ -139,6 +139,11 @@ def train_iqn2_smoke():
     st = [e for e in ev if e["k"] == "start"][0]["cfg"]                # secrets never reach events.jsonl
     assert st["discord_webhook"] == "***" and st["github_token"] == "***", st
     assert "SECRET" not in json.dumps(ev)
+    laps = [e for e in ev if e["k"] == "lap"]                          # risk laps: about 25 % of the non-greedy laps
+    risk = [e for e in laps if e.get("risk")]
+    assert risk and not any(e.get("greedy") for e in risk), (len(risk), len(laps))
+    assert 0.1 < len(risk) / max(1, sum(not e.get("greedy") for e in laps)) < 0.45, (len(risk), len(laps))
+    assert "risk laps (best-half outcomes)" in log, log[-2000:]
 
 
 @test
@@ -657,6 +662,36 @@ def existing_iqn2_runs_keep_flat_head():
                                                      "head": "factored"}}))
     assert iqn.layout_cfg(dict(cfg, iqn2_head="flat"), rd, quiet=True)["_iqn_head"] == "factored"
     assert mkcfg(iqn2_head="nonsense")["iqn2_head"] == "factored"
+
+
+@test
+def risk_laps_pick_by_best_outcomes():
+    import torch, iqn
+    # IQNNet.q(lo) samples only taus >= lo
+    spec = {"arch": "iqn2", "cam": [4, 2], "n_float": 10}
+    net = iqn.make_net(spec, 10 + 2 * 8 + 1, 12)
+    seen = []
+    orig = type(net).forward
+    type(net).forward = lambda self, x, taus: (seen.append(taus.min().item()), orig(self, x, taus))[1]
+    try:
+        net.q(torch.randn(2, 27), lo=0.5)
+        net.q(torch.randn(2, 27))
+    finally:
+        type(net).forward = orig
+    assert seen[0] >= 0.5 and seen[1] < 0.5, seen
+
+    # action 0: safe (always 1.0); action 1: risky (0 in the bad half, 1.6 in the good half) -> mean 0.8
+    class Fake:
+        def q(self, x, k=32, lo=0.0):
+            t = lo + (1 - lo) * torch.linspace(0.01, 0.99, k)
+            z = torch.stack([torch.ones(k), torch.where(t < 0.5, 0.0, 1.6)], 1)
+            return z.mean(0).repeat(x.shape[0], 1)
+    rng = np.random.default_rng(0)
+    obs = np.zeros((3, 4), np.float32)
+    a = iqn.choose(Fake(), obs, 0.0, 0.0, rng, greedy=[False, True, False], risk=[True, False, False])
+    assert list(a) == [1, 0, 0], a                    # only the risk lap row takes the risky line
+    assert list(iqn.choose(Fake(), obs, 0.0, 0.0, rng)) == [0, 0, 0]   # champion tests / no risk: unchanged
+    assert mkcfg(iqn_risk_laps=3)["iqn_risk_laps"] == 1.0 and mkcfg()["iqn_risk_laps"] == 0.25
 
 
 if __name__ == "__main__":

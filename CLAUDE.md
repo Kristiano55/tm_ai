@@ -205,6 +205,14 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   lap. Lap events carry `greedy: 1` and `rnd` (random / Boltzmann actions this lap, 0 on greedy laps); the 5-min
   profile adds "exploitation laps: N, X % finished, best Y s"; the dashboard lap chart draws them green
   ("No-random laps", `glaps`). Champion tests unchanged.
+- **IQN risk laps** (`iqn_risk_laps` 0.25, iqn + iqn2, picked up on resume, 0 = off): that share of the NON-greedy
+  training laps (round-robin, `next_risk`) picks every action by the mean of the upper half of the predicted outcomes
+  (`net.q(lo=RISK_LO)` = taus 0.5..1; still epsilon / Boltzmann). Why: caelid_6 at 3 h explored almost nothing:
+  eps 0.01 + Boltzmann 3 % at `TAU_B` 0.01 (measured Q gap to the 2nd action median 0.038 -> Boltzmann differs from
+  argmax on 15 % of its picks) = ~1.4 % of steps off-policy, each one 50 ms; champion 47.64 vs the sum of its own best
+  sectors 44.72 (S1 4.49 from the spawn vs 5.19 in the champion). A whole lap that trusts the good outcomes commits
+  to faster lines. Lap events `risk: 1`, 5-min profile "risk laps (best-half outcomes): N, X % finished, best".
+  Champion tests unchanged (risk-neutral argmax). Test `risk_laps_pick_by_best_outcomes` + smoke share check.
 - **IQN prioritized replay** (`iqn_per`, default on, NEW IQN runs only: iqn.json `per`; runs from before keep
   uniform): replay field `p` (= (|TD| + 1e-3)^0.6, new samples get the max `pm`), stratified sampling over a cumsum
   refreshed every 10 updates (`per_sample`), IS weights (n P)^-beta / max with beta 0.4 -> 1 over 3M steps
