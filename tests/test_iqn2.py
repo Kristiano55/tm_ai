@@ -492,7 +492,9 @@ def no_progress_not_on_normal_laps_or_after_spawn():
     n, r, term, trunc, info = drive_steps(env)                       # straight, full gas: finishes
     assert info["finished"] and info["ast"]["why"] == "", info
     # frozen from the spawn: may only end after a full 4 s window
+    env.mid_p = 0.0                                                  # a start from the line, not a practice start
     env.reset()
+    assert env.start_i is None
     frozen_progress(env, 0.0)
     n, r, term, trunc, info = drive_steps(env)
     assert info["ast"]["why"] == "no progress" and n >= env.np_n, (n, env.np_n, info["ast"])
@@ -581,6 +583,33 @@ def starts_focus_failing_section():
     print(f"    hard start share: {before:.0%} without section rates -> {after:.0%} with")
     assert after > before + 0.08 and after > 0.3, (before, after)
     env.close()
+
+
+@test
+def double_q_target():
+    """caelid_5 (84 actions): the online net picks the bootstrap action, the target net values it with fresh taus."""
+    import torch, iqn
+
+    class Fixed(torch.nn.Module):                     # quantiles = fixed value per action (+ optional noise)
+        def __init__(self, vals, noise=0.0):
+            super().__init__()
+            self.vals, self.noise = torch.tensor(vals, dtype=torch.float32), noise
+
+        def forward(self, x, taus):
+            b, n = taus.shape
+            return self.vals.expand(b, n, -1) + self.noise * torch.randn(b, n, len(self.vals))
+    x2 = torch.zeros(4, 3)
+    z = iqn.boot_z(Fixed([5.0, 1.0, 0.0]), Fixed([2.0, 9.0, 0.0]), x2)
+    assert z.shape == (4, iqn.N_Q) and torch.allclose(z, torch.full_like(z, 2.0)), z   # net picks 0, tgt values it
+    # 84 actions all truly worth 0, noisy estimates: picking + valuing with the same sample is biased up, this isn't
+    torch.manual_seed(0)
+    a, b = Fixed([0.0] * 84, 3.0), Fixed([0.0] * 84, 3.0)
+    x = torch.zeros(4096, 3)
+    zt = b(x, torch.rand(4096, iqn.N_Q))
+    old = zt.gather(2, zt.mean(1).argmax(1)[:, None, None].expand(-1, iqn.N_Q, 1)).mean().item()
+    new = iqn.boot_z(a, b, x).mean().item()
+    print(f"    noise-only bootstrap value: old {old:.2f}, double-Q {new:.2f} (true 0)")
+    assert old > 2.0 and abs(new) < 0.1, (old, new)
 
 
 if __name__ == "__main__":

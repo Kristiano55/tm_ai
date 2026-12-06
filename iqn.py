@@ -75,6 +75,17 @@ def nstep_target(r, k, end, c, tau, gamma, H):
     boot = end == 0
     left2 = np.where(trunc, H, np.maximum(tau - k, 0))
     return R, boot, gamma ** k * boot, left2
+def boot_z(net, tgt, x2):
+    """Target quantiles [B, N_Q] at the bootstrap states: the ONLINE net picks the action (its own random taus), the
+    target net values it with fresh taus (double DQN). Before, the target net picked AND valued with the same 8 taus,
+    so the max over noisy estimates kept pushing values up; with 84 actions (iqn2_actions "analog") caelid_5's mean
+    value went 19 -> 346 in 30 min (value loss 16 -> 141) while it drove at ~0.1 progress/step."""
+    b = x2.shape[0]
+    a2 = net(x2, torch.rand(b, N_Q, device=x2.device)).mean(1).argmax(1)
+    zt = tgt(x2, torch.rand(b, N_Q, device=x2.device))
+    return zt.gather(2, a2[:, None, None].expand(-1, N_Q, 1)).squeeze(2)
+
+
 TAU_B = 0.01
 
 
@@ -634,9 +645,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
             for g in opt.param_groups:
                 g["lr"] = sched(LR, steps)
             with torch.no_grad():
-                zt = tgt(x2, torch.rand(BATCH, N_Q, device=dev))            # one target pass: pick + value
-                a2 = zt.mean(1).argmax(1)
-                z2 = zt.gather(2, a2[:, None, None].expand(-1, N_Q, 1)).squeeze(2)
+                z2 = boot_z(net, tgt, x2)
                 tgt_z = (torch.from_numpy(R.astype(np.float32)).to(dev)[:, None]
                          + torch.from_numpy(gk.astype(np.float32)).to(dev)[:, None] * z2)
             taus = torch.rand(BATCH, N_Q, device=dev)

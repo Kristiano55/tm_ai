@@ -332,8 +332,12 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   continues past the mini-race, discounted by gamma (0.999/step = ~50 s at 50 ms; logged at start). The GAMMA ramp
   0.999 -> 1 is capped by `iqn_gamma_max` (0.999, `gamma_at`): caelid_3's mean predicted value climbed 7 -> 125 and
   value loss 9 -> 51 while laps got worse once gamma neared 1. No target bug found: lap limit = not terminal
-  (`end_code` 0, bootstrapped), stuck / off-zone = 2, target net soft update 0.02 every 4 updates, action picked and
-  valued by the target net (no double-Q), n-step part in `nstep_target`. 125 is about the true rest-of-lap return
+  (`end_code` 0, bootstrapped), stuck / off-zone = 2, target net soft update 0.02 every 4 updates, n-step part in `nstep_target`.
+  **Double-Q target** (`boot_z`): the online net picks the bootstrap action (own random taus), the target net values it
+  with fresh taus. Before, the target net picked and valued with the SAME 8 taus: max over noisy estimates = upward
+  bias; with 84 actions (caelid_5, iqn2_actions analog) v went 19 -> 346 in 30 min, value loss 16 -> 141, no finishes
+  in 50 min (caelid_4 keys12: v 104, loss 20, 159 finishes per 10 min at the same time). Noise-only test: old 2.58,
+  new -0.02 (true 0). Costs one extra online-net forward pass per update. 125 is about the true rest-of-lap return
   (~0.19 reward/step x ~1000-1400 steps / 2), so the values themselves are not wrong; with gamma 1 there is no
   discount to damp the max-operator bias over ~1400-step laps; the cap limits that (rerun to confirm). Failed races unchanged (time cost for the rest of the mini-race). `minirace_s` 1..15. Fake fork
   test (`TICKGYM_FAKE_FORK=1`: tight branch 0.2 s sooner to z=500 but 30 % slower after): last third of 3 min, 61 %
