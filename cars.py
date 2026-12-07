@@ -39,13 +39,16 @@ def car_worker(cfg, run_dir, conn, rot=None):
         obs, _ = env.reset()
         conn.send(("ready", obs, int(env.observation_space.shape[0]), [int(x) for x in env.nvec],
                    int(env.n_seg), bool(env.analog)))
-        waited = 0.0
+        waited, spawn = 0.0, False
         while True:
             w0 = time.perf_counter()
             msg = conn.recv()
             waited = time.perf_counter() - w0
             if msg is None:
                 break
+            if isinstance(msg, dict):                  # control (no reply): {"spawn": True} = next lap from the spawn
+                spawn = bool(msg.get("spawn", spawn))
+                continue
             if isinstance(msg, tuple):                 # (action, coverage update from the main process)
                 msg, cov = msg
                 env.set_cov(cov)
@@ -63,6 +66,7 @@ def car_worker(cfg, run_dir, conn, rot=None):
                     env.close()
                     idx = (idx + rot["stride"]) % len(rot["maps"])
                     env = TMEnv(*rot["maps"][idx])
+                env.spawn_next = spawn
                 obs, _ = env.reset()
                 tm = (tm[0] + time.perf_counter() - r0,) + tm[1:]     # reset = TICK work
             conn.send(("step", obs, r, done, info, tm))
@@ -204,6 +208,13 @@ class CarPool:
             self.conns[i].send((np.asarray(action), self.cov.payload()))
             return
         self.conns[i].send(np.asarray(action))
+
+    def control(self, i, msg):
+        """Send car i a control dict (no reply), e.g. {"spawn": True}: its next lap starts at the spawn."""
+        try:
+            self.conns[i].send(msg)
+        except (OSError, BrokenPipeError, EOFError):
+            pass
 
     def poll(self, timeout=1.0):
         """Results that are back: list of (car, obs, reward, done, info)."""

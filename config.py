@@ -39,9 +39,9 @@ DEFAULTS = {
     "iqn_buffer": 300000,      # IQN: replay memory size (experiences)
     "iqn_eps_full_steps": 10000,    # IQN: fully random driving for the first N steps
     "iqn_eps_mid": 0.1,             # IQN: random-action share reached at iqn_eps_mid_steps
-    "iqn_eps_mid_steps": 100000,
+    "iqn_eps_mid_steps": 300000,    # Linesight-like (was 100k)
     "iqn_eps_end": 0.03,            # IQN: final random-action share, reached at iqn_eps_end_steps
-    "iqn_eps_end_steps": 1000000,
+    "iqn_eps_end_steps": 3000000,   # Linesight-like (was 1M)
     "iqn_mid_start_p": 0.2,         # IQN: share of laps that start along your PB/WR (after the first finish)
     "iqn_rollback": False,          # IQN: roll back to the champion after bad tests (PPO always can)
     "iqn_device": "auto",           # IQN learner: "auto" (GPU if PyTorch sees one), "cpu" or "cuda"; driving stays on CPU
@@ -77,6 +77,7 @@ DEFAULTS = {
     "iqn_gamma_max": 0.999,    # IQN: discount per step never above this (0.999 = ~50 s horizon at 50 ms; 1 = whole lap)
     "iqn_risk_laps": 0.25,     # IQN: share of the other training laps that pick by the best half of the outcomes
     "iqn_greedy_share": 0.2,   # IQN: share of training laps driven without random actions (new IQN runs; old: 0)
+    "iqn_horizon": "minirace", # IQN: "minirace" = mini-race end is terminal (Linesight) / "bootstrap"; new runs only
     "iqn_per": True,           # IQN: prioritized replay (alpha 0.6, beta 0.4 -> 1); new IQN runs only
     "start_focus": 0.5,        # mid-track starts: share picked by where laps fail / lose time (rest uniform)
     "analog_steer": True,      # PPO: steering is one analog value -127..127 instead of 21 levels (IQN keeps levels)
@@ -242,6 +243,8 @@ def coerce(cfg):
     out["pool_rotate_laps"] = max(1, out["pool_rotate_laps"])
     out["pool_cars"] = max(0, out["pool_cars"])
     out["lidar_every"] = min(max(1, out["lidar_every"]), 5)
+    if out["iqn_horizon"] not in ("minirace", "bootstrap"):
+        out["iqn_horizon"] = "minirace"
     if out["iqn_device"] not in ("auto", "cpu", "cuda"):
         out["iqn_device"] = "auto"
     out["cam_w"] = min(max(4, out["cam_w"]), 64)

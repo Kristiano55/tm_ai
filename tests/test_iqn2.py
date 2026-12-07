@@ -694,6 +694,99 @@ def risk_laps_pick_by_best_outcomes():
     assert mkcfg(iqn_risk_laps=3)["iqn_risk_laps"] == 1.0 and mkcfg()["iqn_risk_laps"] == 0.25
 
 
+# --- Linesight learning rules (iqn_horizon etc.) ------------------------------------------------------------------
+@test
+def horizon_minirace_terminal():
+    import iqn
+    r_ = np.ones((3, iqn.N_STEP), np.float32)
+    k, end, c = np.array([3, 3, 3]), np.array([0, 0, 2]), np.array([0.02, 0.02, 0.02])
+    tau, H, g = np.array([2, 50, 2]), 140, 0.999
+    # Linesight: the mini-race ends after 2 of the 3 steps -> terminal, 2 rewards, no bootstrap
+    R, boot, gk, left2 = iqn.nstep_target(r_, k, end, c, tau, g, H, "minirace")
+    assert not boot[0] and gk[0] == 0 and abs(R[0] - (1 + g)) < 1e-6, (R, boot, gk)
+    assert boot[1] and abs(gk[1] - g ** 3) < 1e-9 and left2[1] == 47 and abs(R[1] - (1 + g + g * g)) < 1e-6
+    assert not boot[2] and abs(R[2] - (1 + g)) < 1e-6                      # failed at the mini-race end: no cost left
+    # bootstrap (runs from before): the same sample takes all 3 steps and bootstraps with a full mini-race left
+    R, boot, gk, left2 = iqn.nstep_target(r_, k, end, c, tau, g, H)
+    assert boot[0] and left2[0] == H and abs(R[0] - (1 + g + g * g)) < 1e-6, (R, boot, left2)
+
+
+@test
+def nongreedy_cut():
+    import iqn
+    w = [(0, 0, 1.0, False), (1, 0, 1.0, True), (2, 0, 1.0, False)]
+    assert iqn.cut_steps(w, True) == 2 and iqn.cut_steps(w, False) == 3     # own step may be random
+    assert iqn.cut_steps(w[:1], True) == 1
+    assert iqn.cut_steps([(0, 0, 1.0, True), (1, 0, 1.0, False), (2, 0, 1.0, True)], True) == 1
+
+    class Fake:
+        def q(self, x, k=32, lo=0.0):
+            import torch
+            return torch.tensor([[1.0, 0.0, 0.5, 0.2, 0.1, 0.0]]).repeat(x.shape[0], 1)
+    iqn.NM[0] = 3
+    rng, ng, rnd = np.random.default_rng(0), [], []
+    a = iqn.choose(Fake(), np.zeros((200, 4), np.float32), 1.0, 0.0, rng, rnd=rnd, ng=ng)
+    assert ng == [bool(x != 0) for x in a] and all(rnd), "epsilon picks of the argmax still count as greedy"
+    ng = []
+    iqn.choose(Fake(), np.zeros((2, 4), np.float32), 1.0, 0.0, rng, greedy=[True, True], ng=ng)
+    assert ng == [False, False]
+
+
+@test
+def time_left_sampling():
+    import iqn
+    H, n = 140, 400000
+    np.random.seed(1)
+    old = np.random.randint(1, H + 1, 1000)
+    np.random.seed(1)
+    assert np.array_equal(iqn.sample_tau(H, 1000), old)                   # older runs: exactly as before
+    t = iqn.sample_tau(H, n, True)
+    assert t.min() >= 1 and t.max() <= H
+    f = np.bincount(t, minlength=H + 1) / n
+    span = H + iqn.OS_MAX - (-iqn.OS_LONG + iqn.OS_MAX)                      # 180 equally likely draws
+    assert abs(f[H] - 11 / span) < 0.004, f[H]                             # a full mini-race ahead: 11 / 180
+    assert abs(f[H - 10] - 2 / span) < 0.002 and abs(f[H - 60] - 1 / span) < 0.002, (f[H - 10], f[H - 60])
+
+
+@test
+def linesight_rules_new_runs_only():
+    import iqn
+    rd = TMP / "runs" / "ls"
+    rd.mkdir(parents=True, exist_ok=True)
+    for algo in ("iqn", "iqn2"):
+        c = iqn.layout_cfg(mkcfg(algo=algo, run="ls"), rd, quiet=True)
+        assert (c["_iqn_horizon"], c["_iqn_cut"], c["_iqn_tleft"], c["_iqn_spawn_greedy"]) == (
+            "minirace", True, "linesight", True), c
+        assert iqn.gamma_at(c, 10 ** 9) == 1.0 and iqn.gamma_at(c, 0) == 0.999      # gamma max not used
+    c = iqn.layout_cfg(mkcfg(algo="iqn", run="ls", iqn_horizon="bootstrap"), rd, quiet=True)
+    assert c["_iqn_horizon"] == "bootstrap" and iqn.gamma_at(c, 10 ** 9) == 0.999
+    (rd / "latest.pt").write_bytes(b"x")                                     # caelid_6-style run: keeps everything
+    (rd / "iqn.json").write_text(json.dumps({"n_act": 123, "levels": 41, "modes": 3, "per": True, "greedy": 0.2}))
+    c = iqn.layout_cfg(mkcfg(algo="iqn", run="ls"), rd, quiet=True)
+    assert (c["_iqn_horizon"], c["_iqn_cut"], c["_iqn_tleft"], c["_iqn_spawn_greedy"]) == (
+        "bootstrap", False, "uniform", False), c
+    assert iqn.gamma_at(c, 10 ** 9) == 0.999
+    assert mkcfg(iqn_horizon="x")["iqn_horizon"] == "minirace" and cfgmod.DEFAULTS["iqn_horizon"] == "minirace"
+    assert (cfgmod.DEFAULTS["iqn_eps_mid_steps"], cfgmod.DEFAULTS["iqn_eps_end_steps"]) == (300000, 3000000)
+
+
+@test
+def greedy_laps_start_at_spawn():
+    env, cfg = env_for("iqn2", run="sp", max_lap_seconds=5)
+    drive_lap(env)
+    env.mid_p = 1.0
+    env.np_random = np.random.default_rng(0)
+    env.reset()
+    assert env.starts and env.start_i is not None
+    env.spawn_next = True                                 # the car process sets this for an exploitation lap
+    env.reset()
+    assert env.start_i is None, "exploitation lap must start at the spawn"
+    env.spawn_next = False
+    env.reset()
+    assert env.start_i is not None
+    env.close()
+
+
 if __name__ == "__main__":
     want = set(sys.argv[1:])
     bad = 0

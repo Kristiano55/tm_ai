@@ -49,8 +49,34 @@ GAMMA = [(0, 0.999), (2.5e6, 1.0)]
 
 
 def gamma_at(cfg, steps):
-    """Discount per step: the GAMMA ramp, capped at iqn_gamma_max (0.999: never 1, see CLAUDE.md IQN notes)."""
+    """Discount per step: the GAMMA ramp, capped at iqn_gamma_max (0.999: never 1, see CLAUDE.md IQN notes). With the
+    Linesight horizon ("minirace": nothing after the mini-race counts) the ramp reaches 1 like Linesight's."""
+    if cfg.get("_iqn_horizon") == "minirace":
+        return sched(GAMMA, steps)
     return min(sched(GAMMA, steps), float(cfg.get("iqn_gamma_max", 0.999)))
+
+
+OS_LONG, OS_MAX = 40, 5      # Linesight oversample_long_term_steps / oversample_maximum_term_steps
+
+
+def sample_tau(H, b, linesight=False):
+    """Steps left in each sample's mini-race (1..H). Uniform for older runs; Linesight: elapsed =
+    clip(|randint(-40 + 5, H + 5)| - 5, 0), which oversamples a (nearly) full mini-race ahead, the case the car acts in."""
+    if not linesight:
+        return np.random.randint(1, H + 1, b)
+    el = np.clip(np.abs(np.random.randint(-OS_LONG + OS_MAX, H + OS_MAX, b)) - OS_MAX, 0, H - 1)
+    return H - el
+
+
+def cut_steps(w, cut):
+    """Steps of an n-step window w [(obs, action, reward, greedy), ...] to use: with `cut` (Linesight's
+    discard_non_greedy_actions_in_nsteps) the return stops before the first random / Boltzmann action after the
+    sample's own step, and bootstraps from that state instead."""
+    if cut:
+        for j in range(1, len(w)):
+            if not w[j][3]:
+                return j
+    return len(w)
 
 
 def end_code(info):
@@ -61,11 +87,19 @@ def end_code(info):
     return 1 if info.get("finished") else 2
 
 
-def nstep_target(r, k, end, c, tau, gamma, H):
+def nstep_target(r, k, end, c, tau, gamma, H, horizon="bootstrap"):
     """n-step return part of the IQN target (numpy, per sample). r [B, N_STEP] rewards, k real steps, end codes,
-    c time cost per step, tau steps left in the sample's mini-race. A mini-race ending inside the k steps (tau <= k,
-    end 0) takes its full k steps and bootstraps with a FULL mini-race left. Returns R, bootstrap mask, the
-    bootstrap discount gamma^k, and the time left at the bootstrap state."""
+    c time cost per step, tau steps left in the sample's mini-race. horizon "bootstrap": a mini-race ending inside
+    the k steps (tau <= k, end 0) takes its full k steps and bootstraps with a FULL mini-race left. horizon
+    "minirace" (Linesight): the end of the mini-race is terminal, the return stops there, no bootstrap. Returns R,
+    bootstrap mask, the bootstrap discount gamma^k, and the time left at the bootstrap state."""
+    if horizon == "minirace":
+        m = np.minimum(k, tau)
+        disc = gamma ** np.arange(r.shape[1])
+        R = (r * disc * (np.arange(r.shape[1])[None, :] < m[:, None])).sum(1)
+        R = R - np.where(end == 2, c * np.maximum(tau - m, 0), 0.0)
+        boot = (end == 0) & (tau > k)
+        return R, boot, gamma ** k * boot, np.maximum(tau - k, 0)
     trunc = (end == 0) & (tau <= k)
     m = np.where(trunc, k, np.minimum(k, tau))
     disc = gamma ** np.arange(r.shape[1])
@@ -233,10 +267,18 @@ def layout_cfg(cfg, run_dir, quiet=False):
     head = net.get("head", "flat") if have else cfg.get("iqn2_head", "factored")   # existing runs keep their head
     cfg = dict(cfg, _iqn_head=head)
     per, greedy = bool(cfg.get("iqn_per", True)), float(cfg.get("iqn_greedy_share", 0.2))
+    # Linesight learning rules (new runs): mini-race end terminal, n-step cut at random actions, time-left
+    # oversampling, exploitation laps from the spawn
+    hz = cfg.get("iqn_horizon", "minirace")
+    lin = dict(horizon=hz if hz in ("minirace", "bootstrap") else "minirace", cut=True, tleft="linesight",
+               spawn_greedy=True)
     if have:                                          # an existing run keeps its replay sampling (older runs: uniform)
         per = bool(meta.get("per", False))           # ... and its lap mix (older runs: no greedy laps)
         greedy = float(meta.get("greedy", 0.0))
-    return dict(cfg, _iqn_levels=lv, _iqn_modes=nm, _iqn_per=per, _iqn_greedy=greedy)
+        lin = dict(horizon=meta.get("horizon", "bootstrap"), cut=bool(meta.get("cut", False)),
+                   tleft=meta.get("tleft", "uniform"), spawn_greedy=bool(meta.get("spawn_greedy", False)))
+    return dict(cfg, _iqn_levels=lv, _iqn_modes=nm, _iqn_per=per, _iqn_greedy=greedy, _iqn_horizon=lin["horizon"],
+                _iqn_cut=lin["cut"], _iqn_tleft=lin["tleft"], _iqn_spawn_greedy=lin["spawn_greedy"])
 
 
 def algo_conflict(cfg, run_dir):
@@ -309,11 +351,11 @@ def random_action(n_act, rng):
 RISK_LO = 0.5     # risk laps act on the upper half of the predicted outcomes (taus 0.5..1)
 
 
-def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None, risk=None):
+def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None, risk=None, ng=None):
     """obs [B, dim] -> action indices; full mini-race ahead when acting. greedy[i] = pure argmax for row i (an
     exploitation lap: no epsilon, no Boltzmann). risk[i] = row i is on a risk lap: it picks by the upper half of the
     predicted outcomes (still with epsilon / Boltzmann). rnd (list) gets True per row whose action was not the
-    argmax pick."""
+    argmax pick. ng (list) gets True per row whose action differs from the argmax (n-step cut)."""
     with torch.no_grad():
         x = torch.from_numpy(with_tau(obs, 1.0))
         q = net.q(x).numpy()
@@ -321,10 +363,13 @@ def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None, ris
         if ri:
             q[ri] = net.q(x[ri], lo=RISK_LO).numpy()
     out = q.argmax(1)
+    best = out.copy()
     for i in range(len(out)):
         if greedy is not None and greedy[i]:
             if rnd is not None:
                 rnd.append(False)
+            if ng is not None:
+                ng.append(False)
             continue
         u = rng.random()
         if u < eps:
@@ -333,6 +378,8 @@ def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None, ris
             out[i] = int(np.argmax(q[i] + TAU_B * rng.gumbel(size=q.shape[1])))
         if rnd is not None:
             rnd.append(u < eps + beps)
+        if ng is not None:
+            ng.append(bool(out[i] != best[i]))
     return out
 
 
@@ -608,6 +655,10 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                                             "modes": int(cfg.get("_iqn_modes") or 3),
                                             "per": bool(cfg.get("_iqn_per", False)),
                                             "greedy": float(cfg.get("_iqn_greedy", 0.0)),
+                                            "horizon": cfg.get("_iqn_horizon", "bootstrap"),
+                                            "cut": bool(cfg.get("_iqn_cut", False)),
+                                            "tleft": cfg.get("_iqn_tleft", "uniform"),
+                                            "spawn_greedy": bool(cfg.get("_iqn_spawn_greedy", False)),
                                             **({"net": cfg["_net"]} if cfg.get("_net") else {})})
         ctr[0], ctr[1], ctr[2] = steps0, max(0, steps0 - WARMUP) * cfg["iqn_reuse"], 0
         buf = SharedReplay(cfg["iqn_buffer"], dim, names=rnames)
@@ -631,6 +682,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
         per, cum, norm_on = bool(cfg.get("_iqn_per")), None, bool(cfg.get("obs_norm", True))
         T.say("IQN: prioritized replay " + ("on (alpha 0.6, beta 0.4 -> 1)" if per else "off (uniform sampling)")
               + ", input normalisation " + ("on" if norm_on else "off"))
+        horizon, tl_ls = cfg.get("_iqn_horizon", "bootstrap"), cfg.get("_iqn_tleft") == "linesight"
         while not stop_evt.is_set():
             now = time.time()
             if now - last_chk > 2.0:
@@ -662,13 +714,12 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                 isw = torch.from_numpy(w).to(dev)
             with rlock:
                 o, ac, r, k, o2, end, c = buf.sample(BATCH, idx)
-            tau = np.random.randint(1, H + 1, BATCH)                  # time left in this sample's mini-race
-            # a mini-race that ends inside these k steps used to stop there (no bootstrap): whatever came after it
-            # (exit speed, the next section) was worth 0, so IQN only ever optimised the next minirace_s seconds.
-            # Now such a sample takes its full k steps and bootstraps from the target net's value of the final state
-            # with a FULL mini-race left: the value continues past the mini-race, discounted by gamma.
+            tau = sample_tau(H, BATCH, tl_ls)                          # time left in this sample's mini-race
+            # horizon "minirace" (Linesight, new runs): a mini-race that ends inside these k steps stops there (no
+            # bootstrap), nothing after it counts. "bootstrap" (runs from before): such a sample takes its full k
+            # steps and bootstraps from the target net's value of the final state with a FULL mini-race left.
             # a failed race keeps paying the time cost for the rest of its mini-race (giving up never pays)
-            R, boot, gk, left2 = nstep_target(r, k, end, c, tau, gamma, H)
+            R, boot, gk, left2 = nstep_target(r, k, end, c, tau, gamma, H, horizon)
             x = torch.from_numpy(np.concatenate([o, (tau / H)[:, None]], 1).astype(np.float32)).to(dev)
             x2 = torch.from_numpy(np.concatenate([o2, (left2 / H)[:, None]], 1).astype(np.float32)).to(dev)
             for g in opt.param_groups:
@@ -826,7 +877,9 @@ def train(cfg):
     start_tester()
 
     rng = np.random.default_rng()
-    pend = [[] for _ in range(n_env)]          # n-step windows per car: (obs, action, reward)
+    pend = [[] for _ in range(n_env)]          # n-step windows per car: (obs, action, reward, greedy action)
+    cut = bool(cfg.get("_iqn_cut"))             # n-step return stops before a random action (new runs)
+    cur_ng = [False] * n_env                    # True = car i's current action is not the argmax pick
     C = {"laps": 0, "since": 0, "full": T.full_lap_done(run_dir)}
     rb, rb_steps = {}, 0
     stuckw = T.StuckWatch()
@@ -839,12 +892,16 @@ def train(cfg):
         if info.get("end") == "car restarted":              # hung car replaced: drop its unfinished window
             pend[i] = []
             return
-        pend[i].append((o, int(a), float(rew)))
+        pend[i].append((o, int(a), float(rew), not cur_ng[i]))
         if done:
             last = info.get("terminal_observation", nobs)
             end = end_code(info)                              # lap limit = not terminal (bootstrapped)
             for j in range(len(pend[i])):                     # flush every window to the episode end
                 w = pend[i][j:j + N_STEP]
+                kk = cut_steps(w, cut)
+                if kk < len(w):                               # a random action inside: bootstrap before it
+                    rows.append((w[0][0], w[0][1], [x[2] for x in w[:kk]], kk, pend[i][j + kk][0], 0, time_cost))
+                    continue
                 ends_here = j + N_STEP >= len(pend[i])
                 o2 = last if ends_here else pend[i][j + N_STEP][0]
                 rows.append((w[0][0], w[0][1], [x[2] for x in w], len(w), o2, end if ends_here else 0, time_cost))
@@ -870,7 +927,11 @@ def train(cfg):
                     RS["fin"] += 1
                     RS["best"] = min(RS["best"] or 10 ** 9, int(info["race_ms"]))
             lap_rnd[i] = 0
-            greedy_lap[i] = next_greedy()                    # the car's next lap
+            if spawn_g:                                      # decided a lap ahead: the car has already reset
+                greedy_lap[i], next_g[i] = next_g[i], next_greedy()
+                pool.control(i, {"spawn": next_g[i]})
+            else:
+                greedy_lap[i] = next_greedy()                # the car's next lap
             risk_lap[i] = (not greedy_lap[i]) and next_risk()
             for kk, vv in (info.get("rb") or {}).items():
                 rb[kk] = rb.get(kk, 0.0) + vv
@@ -880,7 +941,8 @@ def train(cfg):
             ramp.add(info)
         elif len(pend[i]) > N_STEP:
             w = pend[i][:N_STEP]
-            rows.append((w[0][0], w[0][1], [x[2] for x in w], N_STEP, pend[i][N_STEP][0], 0, time_cost))
+            kk = cut_steps(w, cut)
+            rows.append((w[0][0], w[0][1], [x[2] for x in w[:kk]], kk, pend[i][kk][0], 0, time_cost))
             pend[i].pop(0)
 
     # optional warm start: the first ~50k steps are driven by a PPO run's champion
@@ -925,6 +987,13 @@ def train(cfg):
 
     greedy_lap, lap_rnd = [next_greedy() for _ in range(n_env)], [0] * n_env
     risk_lap = [(not g) and next_risk() for g in greedy_lap]
+    # exploitation laps start from the spawn like champion tests (new runs): the car resets by itself when a lap
+    # ends, so its NEXT lap is decided one lap ahead and sent to it ({"spawn": True} = no mid-track start)
+    spawn_g, next_g = bool(cfg.get("_iqn_spawn_greedy")) and g_share > 0, [False] * n_env
+    if spawn_g:
+        next_g = [next_greedy() for _ in range(n_env)]
+        for i in range(n_env):
+            pool.control(i, {"spawn": next_g[i]})
     GS = {"n": 0, "fin": 0, "best": None}
     RS = {"n": 0, "fin": 0, "best": None}
     if g_share > 0:
@@ -949,11 +1018,12 @@ def train(cfg):
                 pa[rnd] = np.stack([rng.integers(nvec[0], size=rnd.sum()), rng.integers(nvec[1], size=rnd.sum())], 1)
                 return pa[:, 0] * nvec[1] + pa[:, 1]
         ids = list(range(len(obs_b))) if ids is None else ids
-        rnd = []
+        rnd, ng = [], []
         out = choose(act, obs_b, sched(EPS_PTS, steps), sched(BOLTZ, steps), rng,
-                     greedy=[greedy_lap[i] for i in ids], rnd=rnd, risk=[risk_lap[i] for i in ids])
-        for i, r_ in zip(ids, rnd):
+                     greedy=[greedy_lap[i] for i in ids], rnd=rnd, risk=[risk_lap[i] for i in ids], ng=ng)
+        for i, r_, n_ in zip(ids, rnd, ng):
             lap_rnd[i] += int(r_)
+            cur_ng[i] = n_
         return out
 
     cur_obs, cur_act = list(pool.first_obs), [0] * n_env
@@ -964,10 +1034,20 @@ def train(cfg):
           f"{cfg['minirace_s']:.0f} s, reuse x{cfg['iqn_reuse']}, learner on {device.upper()} in its own process.")
     g0, dt = gamma_at(cfg, int(ctr[0])), cfg["ticks_per_step"] / 100.0
     hz = dt / max(1.0 - g0, 1e-9)
-    T.say(f"IQN horizon: mini-race {cfg['minirace_s']:g} s (time-left input), then the value of the next mini-race "
-          f"(bootstrapped at its end); discount {g0:.4f} per step = ~{hz:.0f} s now"
-          + (f", -> {gamma_at(cfg, 1e12):g} by {GAMMA[-1][0] / 1e6:g}M steps" if g0 < gamma_at(cfg, 1e12) else "")
-          + f" (iqn_gamma_max {float(cfg.get('iqn_gamma_max', 0.999)):g}).")
+    if cfg.get("_iqn_horizon") == "minirace":
+        T.say(f"IQN horizon: mini-race {cfg['minirace_s']:g} s (time-left input); its end is terminal, nothing after "
+              f"it counts (Linesight); discount {g0:.4f} per step"
+              + (f" -> 1 by {GAMMA[-1][0] / 1e6:g}M steps" if g0 < 1.0 else "")
+              + f" (iqn_gamma_max {float(cfg.get('iqn_gamma_max', 0.999)):g} is not used with this horizon).")
+    else:
+        T.say(f"IQN horizon: mini-race {cfg['minirace_s']:g} s (time-left input), then the value of the next mini-race "
+              f"(bootstrapped at its end); discount {g0:.4f} per step = ~{hz:.0f} s now"
+              + (f", -> {gamma_at(cfg, 1e12):g} by {GAMMA[-1][0] / 1e6:g}M steps" if g0 < gamma_at(cfg, 1e12) else "")
+              + f" (iqn_gamma_max {float(cfg.get('iqn_gamma_max', 0.999)):g}).")
+    T.say("IQN learning rules: " + ", ".join(
+        [f"horizon {cfg.get('_iqn_horizon')}", "n-step cut at random actions " + ("on" if cut else "off"),
+         f"time-left sampling {cfg.get('_iqn_tleft')}",
+         "exploitation laps from the spawn " + ("on" if spawn_g else "off")]) + " (kept in iqn.json per run).")
     a0 = policy(np.stack(cur_obs), int(ctr[0]))
     for i in range(n_env):
         cur_act[i] = int(a0[i])

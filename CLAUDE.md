@@ -351,6 +351,29 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   test (`TICKGYM_FAKE_FORK=1`: tight branch 0.2 s sooner to z=500 but 30 % slower after): last third of 3 min, 61 %
   fast-exit laps vs 48 % with the old target. Lateral offset: progress paid and lap rules are identical with the line
   0 / 15 / 20 / 25 m to the side (no change needed).
+- **IQN horizon = Linesight's (new IQN + IQN v2 runs, 2026-12-07):** the best caelid result (run `caelid`, 45.187 s,
+  IQN v1) was trained BEFORE the "bootstrap past the mini-race" change (e395986, Nov 21); every run after it needed
+  iqn_gamma_max + double-Q and stalled at 47.4+. Linesight (github.com/Linesight-RL/linesight,
+  trackmania_rl/buffer_utilities.py `buffer_collate_function`) treats the end of the mini-race as TERMINAL. Setting
+  `iqn_horizon` ("minirace" default / "bootstrap"; dashboard Advanced > More "Mini-race end (IQN)"): with "minirace"
+  `nstep_target` stops at tau (no bootstrap when tau <= k) and `gamma_at` ignores iqn_gamma_max (ramp 0.999 -> 1, logged
+  at start). Double-Q target kept. New runs also get, all stored in iqn.json (`horizon`, `cut`, `tleft`,
+  `spawn_greedy`; missing = old behaviour, so caelid_6 etc. resume byte-identically: same first actions + targets):
+  - **n-step cut at non-greedy actions** (Linesight discard_non_greedy_actions_in_nsteps): `choose(ng=...)` flags every
+    action that is not the argmax; `collect` builds a sample with `cut_steps` = steps before the first non-greedy
+    action after the sample's own step, bootstrapping from that state (end 0). Done at collection time, so the shared
+    replay layout is unchanged.
+  - **time-left oversampling** (`sample_tau`): elapsed = clip(|randint(-40+5, H+5)| - 5, 0) (Linesight
+    oversample_long_term_steps 40 / maximum_term_steps 5): a full mini-race ahead 11/180, the next 30 steps 2/180.
+  - **exploitation laps from the spawn**: the car resets by itself, so the main process decides each car's NEXT lap
+    one lap ahead and sends `CarPool.control(i, {"spawn": bool})` (dict message, no reply) -> `env.spawn_next` skips the
+    mid-track start. Fake run: 17 greedy laps, 0 mid-starts.
+  - Exploration DEFAULTS (new configs only; saved config.json values are kept): iqn_eps_mid 0.1 at 300k steps,
+    iqn_eps_end 0.03 at 3M (was 100k / 1M).
+  Fake fork test (TICKGYM_FAKE_FORK=1, 3 min, 2 cars, fast exit = finish < 15 s): minirace 43 % fast-exit laps in the
+  last third, best test 13.75 s (wide branch); bootstrap 11 %, best test 16.2 s (tight branch). Tests in
+  tests/test_iqn2.py: horizon_minirace_terminal, nongreedy_cut, time_left_sampling, linesight_rules_new_runs_only,
+  greedy_laps_start_at_spawn.
 - **Section fallback** (`SectionTracker`, PPO + IQN, only with a `pb_file`): per checkpoint section, outcome of
   every lap that reaches it (fail = stuck / off-zone / far off line / behind ghost / timeout), window 200. >70%
   failing (>= `MIN_N` 100 laps reaching it), only after the run's first finished FULL lap (`full_done`), and a REAL AI

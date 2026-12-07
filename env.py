@@ -253,6 +253,7 @@ class TMEnv(gym.Env):
         self._src_acts, self._src_path, self._prefix, self._prefix_path = [], [], [], []   # IQN v2 frontier
         self._smax, self._smax_n, self._fr_built, self._dfin = 0.0, 0, 0.0, 1e9
         self.mid_every = max(20, int(cfg["mid_start_every_s"] * 100 / cfg["ticks_per_step"]))
+        self.spawn_next = False                 # set by the car process: next lap starts at the spawn (IQN greedy lap)
         self.starts, self.fails, self._ca_m, self.start_i, self.acts = [], np.zeros(0), "unset", None, []
         self.start_focus = float(cfg.get("start_focus", 0.5))
         self.tloss, self._seg_k, self._seg_phi = np.zeros(0), None, 0.0
@@ -987,7 +988,7 @@ class TMEnv(gym.Env):
         self._seg_k, self._seg_phi = None, 0.0
         self.why, self.hits = "", 0
         self.ast = np.zeros(9)      # this lap: steps per throttle mode (4), sum |steer|/127, full-lock steps, speed, n, max m
-        if self.starts and self.np_random.random() < self.mid_p:
+        if self.starts and not self.spawn_next and self.np_random.random() < self.mid_p:
             try:
                 i = self._pick_start()
                 st = self.starts[i]
