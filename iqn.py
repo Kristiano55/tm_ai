@@ -161,9 +161,13 @@ class IQNNet(nn.Module):
         a, v = self.advantage(z), self.val(z)
         return (v + a - a.mean(1, keepdim=True)).view(b, n, -1)
 
-    def q(self, x, k=K_Q, lo=0.0):
+    def q(self, x, k=K_Q, lo=0.0, grid=False):
         """Mean over k random quantiles; lo > 0 = only the upper part of the outcome range (taus in [lo, 1]):
-        the action whose good outcomes are best (risk-seeking, used on risk laps)."""
+        the action whose good outcomes are best (risk-seeking, used on risk laps). grid=True: the k fixed
+        midpoints of [lo, 1] instead (same for every row, no randomness: cheaper and repeatable for driving)."""
+        if grid:
+            t = lo + (1.0 - lo) * (torch.arange(k, device=x.device, dtype=torch.float32) + 0.5) / k
+            return self(x, t.unsqueeze(0).expand(x.shape[0], k)).mean(1)
         return self(x, lo + (1.0 - lo) * torch.rand(x.shape[0], k, device=x.device)).mean(1)
 
     def norm_part(self, x):
@@ -369,19 +373,32 @@ def random_action(n_act, rng):
 
 
 RISK_LO = 0.5     # risk laps act on the upper half of the predicted outcomes (taus 0.5..1)
+ACT_GRID = 8      # driving picks: 8 fixed outcome levels (iqn_act_taus "grid8"); "random32" = old 32 random
 
 
-def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None, risk=None, ng=None):
+def act_tau_mode(cfg):
+    """Outcome levels used to pick actions: "grid8" (default) or "random32" (the old 32 random levels)."""
+    return "random32" if cfg.get("iqn_act_taus", "grid8") == "random32" else "grid8"
+
+
+def _act_q(net, x, lo, tau_mode):
+    if tau_mode == "random32":
+        return net.q(x, lo=lo)
+    return net.q(x, k=ACT_GRID, lo=lo, grid=True)
+
+
+def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None, risk=None, ng=None, tau_mode="random32"):
     """obs [B, dim] -> action indices; full mini-race ahead when acting. greedy[i] = pure argmax for row i (an
     exploitation lap: no epsilon, no Boltzmann). risk[i] = row i is on a risk lap: it picks by the upper half of the
     predicted outcomes (still with epsilon / Boltzmann). rnd (list) gets True per row whose action was not the
-    argmax pick. ng (list) gets True per row whose action differs from the argmax (n-step cut)."""
+    argmax pick. ng (list) gets True per row whose action differs from the argmax (n-step cut). tau_mode: see
+    act_tau_mode (pass the run's mode from cfg)."""
     with torch.no_grad():
         x = torch.from_numpy(with_tau(obs, 1.0))
-        q = net.q(x).numpy()
+        q = _act_q(net, x, 0.0, tau_mode).numpy()
         ri = [i for i in range(len(obs)) if risk is not None and risk[i]]
         if ri:
-            q[ri] = net.q(x[ri], lo=RISK_LO).numpy()
+            q[ri] = _act_q(net, x[ri], RISK_LO, tau_mode).numpy()
     out = q.argmax(1)
     best = out.copy()
     for i in range(len(out)):
@@ -438,7 +455,8 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None):
                 obs, _ = env.reset()
                 done, info = False, {}
                 while not done:
-                    a = choose(net, obs[None], 0.0 if sd is None else 0.02, 0.0, rng)[0]
+                    a = choose(net, obs[None], 0.0 if sd is None else 0.02, 0.0, rng,
+                               tau_mode=act_tau_mode(cfg))[0]
                     obs, _, term, trunc, info = env.step(act_index(a))
                     done = term or trunc
                 tr = {"info": info, "seed": sd, "hist": list(env.hist), "acts": list(env.acts), "rec": env.g.export()}
@@ -886,6 +904,9 @@ def train(cfg):
     if cfg.get("sil_weight", 0) or cfg.get("aux_weight", 0):
         T.say("IQN: self-imitation, the value-net-only inputs and the aux heads are PPO features; IQN skips them.")
     cfg = layout_cfg(cfg, run_dir)
+    tau_mode = act_tau_mode(cfg)
+    T.say("IQN: actions picked from 8 fixed outcome levels (iqn_act_taus grid8)" if tau_mode == "grid8"
+          else "IQN: actions picked from 32 random outcome levels (random32)")
     T.say(f"IQN: {cfg['_iqn_levels']} steering levels x {cfg['_iqn_modes']} throttle modes"
           + (" (gas+brake on)" if cfg["_iqn_modes"] == 4 else ""))
     freeze_iqn_rewards(cfg, run_dir)                          # new IQN v1 runs: Linesight rewards in rewards.json
@@ -908,8 +929,8 @@ def train(cfg):
         cfg["_net"] = cfg["_iqn_net"]
         T.say("IQN network: 512 wide, shared steering + throttle head (new runs; this run keeps it)"
               if cfg["_net"]["head"] == "factored" else "IQN network: 512 wide (new runs; this run keeps it)")
-        if int(cfg["_net"].get("hid", 256)) > 256:
-            torch.set_num_threads(2)                          # driving copy of a wide net: 8 cars x 32 quantiles
+        if int(cfg["_net"].get("hid", 256)) > 256 and tau_mode == "random32":
+            torch.set_num_threads(2)                          # driving copy of a wide net: 8 cars x 32 random quantiles
     elif cfg["algo"] == "iqn":
         T.say("IQN network: classic 256 (this run keeps its network)")
     if cfg["algo"] == "iqn2":                             # depth camera + CNN (layout: see TMEnv / IQN2Net)
@@ -1121,7 +1142,8 @@ def train(cfg):
         ids = list(range(len(obs_b))) if ids is None else ids
         rnd, ng = [], []
         out = choose(act, obs_b, sched(EPS_PTS, steps), sched(BOLTZ, steps), rng,
-                     greedy=[greedy_lap[i] for i in ids], rnd=rnd, risk=[risk_lap[i] for i in ids], ng=ng)
+                     greedy=[greedy_lap[i] for i in ids], rnd=rnd, risk=[risk_lap[i] for i in ids], ng=ng,
+                     tau_mode=tau_mode)
         for i, r_, n_ in zip(ids, rnd, ng):
             lap_rnd[i] += int(r_)
             cur_ng[i] = n_
@@ -1308,7 +1330,7 @@ def drive(cfg):
     obs, _ = env.reset()
     done, info = False, {}
     while not done:
-        a = choose(net, obs[None], 0.0 if sd is None else 0.02, 0.0, rng)[0]
+        a = choose(net, obs[None], 0.0 if sd is None else 0.02, 0.0, rng, tau_mode=act_tau_mode(cfg))[0]
         obs, _, term, trunc, info = env.step(act_index(a))
         done = term or trunc
     res = {"t": time.time(), "finished": bool(info["finished"]), "end": info["end"], "ms": None, "file": None}
