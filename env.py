@@ -228,6 +228,7 @@ class TMEnv(gym.Env):
         lg = fw or {}                                 # settings only legacy terms used (VCPs, coverage stretches)
         self.iqn = cfg.get("algo") in ("iqn", "iqn2")   # IQN charges failure itself: no give-up penalty here
         self.iqn2 = cfg.get("algo") == "iqn2"           # IQN v2: depth camera, fixed minimal rules, frontier starts
+        self.ghost_in = bool(cfg.get("_ghost_in", True))   # IQN v1 new runs: False = ghost entries of the obs are 0
         self.STEER = STEER_LEVELS[cfg["steer_mode"]]
         if self.iqn and int(cfg.get("_iqn_levels") or 21) != len(self.STEER):     # finer IQN steering (new runs)
             self.STEER = steer_levels(int(cfg["_iqn_levels"]), cfg["steer_mode"])
@@ -918,7 +919,7 @@ class TMEnv(gym.Env):
                 float(rdir == 1) - float(rdir == 2), float(_f(ef, "engine") == 1), _f(ef, "no_brakes"),
                 _f(ef, "no_steering"), _f(ef, "no_grip"), _f(ef, "fragile"), _f(ef, "slow_motion", 1.0) - 1.0,
                 _f(ef, "cruise_speed") / 100.0]
-        if self.prof is not None and self.gspd is not None:                              # the ghost's pace here and ahead
+        if self.ghost_in and self.prof is not None and self.gspd is not None:            # the ghost's pace here and ahead
             ps = self.prof[0]
             g0, g1, g2 = (float(np.interp(s + d, ps, self.gspd)) for d in (0.0, 25.0, 60.0))
             out += [float(np.clip(self.phi / 5.0, -2.0, 2.0)), g0 / 100.0, g1 / 100.0, g2 / 100.0,
