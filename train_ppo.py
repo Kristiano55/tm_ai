@@ -324,7 +324,7 @@ def ppo_test_worker(cfg, run_dir, inbox, busy, maps=None):
             promoted = rolled = reverted = drop_env = False
             n_fin = sum(1 for x in tries if x["info"]["finished"])
             better = bool(fin and (champ is None or ms < champ))
-            refused = better and not promote_ok(n_fin, len(tries), mcfg)
+            refused = better and champ is not None and not promote_ok(n_fin, len(tries), mcfg)   # the first champion always counts
             if fin:
                 best.setdefault("first_test_ms", ms)
             if better and not refused:

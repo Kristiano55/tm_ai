@@ -496,7 +496,7 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None):
             champ = best.get("champion_ms")
             promoted = rolled = reverted = drop_env = False
             better = bool(fin and (champ is None or ms < champ))
-            refused = better and not T.promote_ok(n_fin, len(tries), cfg)
+            refused = better and champ is not None and not T.promote_ok(n_fin, len(tries), cfg)   # the first champion always counts
             if fin:
                 best.setdefault("first_test_ms", ms)
             if better and not refused:

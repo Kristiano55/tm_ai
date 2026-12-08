@@ -406,6 +406,29 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   - `ObsNorm._on` caches `active` (set by update() and `_load_from_state_dict`): no GPU sync per forward.
   - `iqn_amp` (default OFF): autocast fp16 + GradScaler in `learn_step` (losses in fp32). Measured on the GTX 1650:
     fp16 matmul 5x slower than fp32 (10.5 vs 2.0 ms), learner 35 -> 6 updates/s. Only for RTX cards.
+- **Run safety (2026-12-08, after caelid_8: the 45.066 champion's own line made EVERY saved net crash after CP3, full-lap
+  finishes 93 % -> 0 % in 2 min, 50 min unnoticed; same nets finish on the PB line):**
+  - **Checked target switches** (`target_check`, on, PPO + IQN testers): before a promotion rebuilds line/ghost,
+    `common.target_promote_begin` -> `save_good_target` copies the proven target files to `target_good/`; after it
+    `target_check.json` {champ_ms, tests, fails}. Next tests: 2 non-finishes in the first 3 -> `restore_target`
+    (files back, `target_block.json` = that champion's line is never rebuilt again until a new champion; champion
+    weights/time/txt stay), else "New target line proven". Event k=target what=reverted. Test tests/test_target_check.py.
+  - **Repeatable champions** (`promote_min_finish` 0.5): a faster test is promoted only if that share of its tries
+    finished (the FIRST champion always counts); log "(only 2/8 tries finished: not promoted)". `line_try`: line /
+    ghost / champ_trace from the no-random try when it finished within 0.3 s of the best try; champion_ms,
+    champion_actions, champion.txt, seed from the best try. best.json is written before the line rebuild (labels).
+  - **Collapse guard** (`collapse_guard`, on; guard.py `CollapseGuard`, main process, PPO + IQN; PPO skips pool laps and
+    base runs): full laps (IQN: exploitation laps when any), 5-min rolling finish rate (>= 20 laps); healthy once
+    >= 60 %; then < 25 % for 5 min -> `restore_target` + `ROLLBACK` file, at most once per hour (`collapse.json`),
+    must be healthy again before the next action. Log "Collapse guard: ... rolling back ...", event k=collapse.
+  - **No ghost inputs for new IQN v1 runs** (`iqn_ghost_inputs` false): the 5 ghost extras (phi/5, ghost pace here /
+    +25 m / +60 m, speed - pace) are 0 (`cfg["_ghost_in"]`, iqn.json `ghost_in`; missing = on, existing runs keep them).
+  - **GPU check** (gpuinfo.py, nvidia-smi, 60 s cache, never raises): warning at IQN/PPO start when other programs use
+    >= 20 % of the GPU (caelid_8: Trackmania.exe ~45 %, learner 38 -> 25 updates/s); the 5-min line adds a warning
+    while a Trackmania process is on the GPU. "Learner is the limit" warning (at most every 30 min) advises lower
+    Reuse / closing GPU programs, never fewer cars.
+  - **Fragility gauge** (view only): `choose(gaps=...)` -> 5-min line "Action gaps (best vs 2nd): median, 10 % below".
+    caelid_8's champion: gaps 0.0001-0.0015 on half its steps.
 - **Section fallback** (`SectionTracker`, PPO + IQN, only with a `pb_file`): per checkpoint section, outcome of
   every lap that reaches it (fail = stuck / off-zone / far off line / behind ghost / timeout), window 200. >70%
   failing (>= `MIN_N` 100 laps reaching it), only after the run's first finished FULL lap (`full_done`), and a REAL AI
