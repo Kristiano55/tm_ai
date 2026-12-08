@@ -819,7 +819,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
         T.say("IQN: prioritized replay " + ("on (alpha 0.6, beta 0.4 -> 1)" if per else "off (uniform sampling)")
               + ", input normalisation " + ("on" if norm_on else "off"))
         horizon, tl_ls = cfg.get("_iqn_horizon", "bootstrap"), cfg.get("_iqn_tleft") == "linesight"
-        amp = str(dev).startswith("cuda") and bool(cfg.get("iqn_amp", True))
+        amp = str(dev).startswith("cuda") and bool(cfg.get("iqn_amp", False))   # GTX 1650: fp16 is 5x slower
         st = {"ctr": ctr, "cum": None, "acc": torch.zeros(2, device=dev), "n": 0, "busy": 0.0,
               "pars": (list(tgt.parameters()), list(net.parameters())),
               "scaler": torch.amp.GradScaler("cuda") if amp else None}

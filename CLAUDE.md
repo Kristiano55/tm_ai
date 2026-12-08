@@ -397,6 +397,15 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     the device and read by `flush_stats` every PUBLISH_EVERY updates, `_foreach` soft update). Same math: 
     `python tests/bench_learner.py` checks 5 updates against 437df17's loop (0 difference) and prints updates/s
     (GTX 1650, hid 512: ~34 -> ~44/s). Next win: `ObsNorm.forward`'s `float(self.active)` syncs the GPU each forward.
+- **IQN speed (2026-12-08, plan v2 after caelid_8: main driving process saturated at 0.66 ms network time per step,
+  cars waited 3.8 ms; learner 99% busy at 38 updates/s):**
+  - `iqn_act_taus` ("grid8" default / "random32"): `choose(tau_mode=...)` -> `IQNNet.q(grid=True)` = mean over the 8
+    fixed midpoints of [lo, 1] (risk laps lo 0.5) instead of 32 random taus: ~3x cheaper (wide net batch 8: 6.2 ->
+    2.1 ms single thread), deterministic picks; applies to driving, tests, drive, also on resume. The learner keeps
+    random taus. Wide driving copy uses 2 threads only with random32. Test: `python tests/test_iqn_act.py`.
+  - `ObsNorm._on` caches `active` (set by update() and `_load_from_state_dict`): no GPU sync per forward.
+  - `iqn_amp` (default OFF): autocast fp16 + GradScaler in `learn_step` (losses in fp32). Measured on the GTX 1650:
+    fp16 matmul 5x slower than fp32 (10.5 vs 2.0 ms), learner 35 -> 6 updates/s. Only for RTX cards.
 - **Section fallback** (`SectionTracker`, PPO + IQN, only with a `pb_file`): per checkpoint section, outcome of
   every lap that reaches it (fail = stuck / off-zone / far off line / behind ghost / timeout), window 200. >70%
   failing (>= `MIN_N` 100 laps reaching it), only after the run's first finished FULL lap (`full_done`), and a REAL AI
