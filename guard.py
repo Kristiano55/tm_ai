@@ -6,9 +6,9 @@ count (not mid-track starts, not pool laps, not "car restarted" / "gym lost"). I
 window holds exploitation laps, only those count; PPO passes None (all full laps).
 
 Rules (time-based, wall clock):
-- rate = finished / counted laps in the last 10 min; judged only with >= 20 laps in that window.
+- rate = finished / counted laps in the last 5 min; judged only with >= 20 laps in that window.
 - healthy: rate >= 60 % once (time remembered, peak kept for the log line).
-- collapse: after healthy, rate < 25 % continuously for 10 min. The 10 min start where the rolling rate first drops
+- collapse: after healthy, rate < 25 % continuously for 5 min. The 5 min start where the rolling rate first drops
   below 25 %, so the detection lags the drop by up to the window length (about 6 min for 70 % -> 0 %).
 - action (at most one per 60 min, kept in run_dir/collapse.json): restore the last good target line through
   common.restore_target (skipped when that function is missing), then ask for a rollback to the champion with the
@@ -21,11 +21,11 @@ from pathlib import Path
 
 import common
 
-WINDOW_S = 600.0        # rolling window for the finish rate
+WINDOW_S = 300.0        # rolling window for the finish rate (5 min: caelid_8 would trip ~8 min after the drop)
 MIN_LAPS = 20           # laps needed in the window before the rate counts
 HEALTHY_RATE = 0.60
 COLLAPSE_RATE = 0.25
-COLLAPSE_HOLD_S = 600.0  # low rate must hold this long
+COLLAPSE_HOLD_S = 300.0  # low rate must hold this long
 COOLDOWN_S = 3600.0      # at most one action per hour
 END_SKIP = ("car restarted", "gym lost")
 
@@ -90,10 +90,10 @@ class CollapseGuard:
         self.healthy, self.low_since = False, None      # must be healthy again before another action
         if self.last_action is not None and t - self.last_action < COOLDOWN_S:
             self.log(k="collapse_guard", what="cooldown", frm=from_pct, to=to_pct)
-            common.say(f"Collapse guard: finish rate {from_pct}% -> {to_pct}% for 10 min, but the last action was "
+            common.say(f"Collapse guard: finish rate {from_pct}% -> {to_pct}% for {int(COLLAPSE_HOLD_S // 60)} min, but the last action was "
                        f"{int((t - self.last_action) / 60)} min ago (one per hour): no action.")
             return None
-        why = f"finish rate {from_pct}% -> {to_pct}% for 10 min"
+        why = f"finish rate {from_pct}% -> {to_pct}% for {int(COLLAPSE_HOLD_S // 60)} min"
         restore = getattr(common, "restore_target", None)
         restored = False
         if restore is not None:

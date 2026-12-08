@@ -517,8 +517,9 @@ def _make_callback(cfg, run_dir, tracker=None, maps=None, notice=None):
                         end=info.get("end", ""), mid=1 if info.get("mid") else 0, x=info.get("x"), z=info.get("z"),
                         **({"ast": info["ast"]} if info.get("ast") else {}),
                         **({"map": info["map"]} if info.get("map") else {}), **({"pool": 1} if pool_lap else {}))
-                    self.guard.add(info, time.time())
-                    self.guard.check(time.time())
+                    if not pool_lap and cfg.get("run_type") != "base":   # one map, its own laps only
+                        self.guard.add(info, time.time())
+                        self.guard.check(time.time())
                     if not pool_lap:                     # pool cars of a map run: no effect on this map's stats
                         self.laps += 1
                         self.since += 1
