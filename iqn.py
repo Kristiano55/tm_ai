@@ -124,7 +124,11 @@ TAU_B = 0.01
 
 
 class IQNNet(nn.Module):
-    def __init__(self, n_in, n_act, hid=256):
+    """Classic IQN (dueling, flat advantage head) with the defaults. head "factored": the advantage of action
+    k = steer * modes + mode is A_steer(steer) + A_mode(mode) + A_joint(k) on the shared hidden layer (A_joint's last
+    layer starts at 0), so every step teaches its steering level and its throttle mode."""
+
+    def __init__(self, n_in, n_act, hid=256, head="flat", modes=4):
         super().__init__()
         self.body = nn.Sequential(nn.Linear(n_in, hid), nn.LeakyReLU(), nn.Linear(hid, hid), nn.LeakyReLU())
         self.phi = nn.Linear(EMB, hid)
@@ -133,13 +137,28 @@ class IQNNet(nn.Module):
         self.register_buffer("ipi", torch.arange(1, EMB + 1, dtype=torch.float32) * math.pi)
         from ppo_ext import ObsNorm
         self.norm = ObsNorm(n_in)                     # running input mean/std (pass-through until the first update)
+        self.head, self.nm = head, int(modes)
+        if head == "factored":                        # steering + throttle advantages shared across the actions
+            self.ns = n_act // self.nm
+            assert self.ns * self.nm == n_act, (n_act, self.nm)
+            self.adv_s, self.adv_m = nn.Linear(hid, self.ns), nn.Linear(hid, self.nm)
+            nn.init.zeros_(self.adv[2].weight)        # the per-action part starts at 0: it only learns what the
+            nn.init.zeros_(self.adv[2].bias)          # steering + throttle sum can't express
+
+    def advantage(self, z):
+        """A(k) for the flat head: adv(z). Factored: A_steer + A_mode + A_joint (see the class doc)."""
+        if self.head == "factored":
+            ha = self.adv[1](self.adv[0](z))
+            return (self.adv[2](ha) + self.adv_s(ha).repeat_interleave(self.nm, dim=1)
+                    + self.adv_m(ha).repeat(1, self.ns))
+        return self.adv(z)
 
     def forward(self, x, taus):                       # x [B, n_in], taus [B, N] -> quantiles [B, N, A]
         b, n = taus.shape
         h = self.body(self.norm(x))
         e = F.leaky_relu(self.phi(torch.cos(taus.unsqueeze(-1) * self.ipi)))
         z = (h.unsqueeze(1) * e).reshape(b * n, -1)
-        a, v = self.adv(z), self.val(z)
+        a, v = self.advantage(z), self.val(z)
         return (v + a - a.mean(1, keepdim=True)).view(b, n, -1)
 
     def q(self, x, k=K_Q, lo=0.0):
@@ -158,14 +177,7 @@ class IQN2Net(IQNNet):
     dueling IQN heads. Input layout = TMEnv iqn2 obs + time left: [floats n_float][cam dist][cam surface][tau]."""
 
     def __init__(self, n_in, n_act, cam, n_float, hid=512, head="flat", modes=4):
-        super().__init__(n_float + 1, n_act, hid)
-        self.head, self.nm = head, int(modes)
-        if head == "factored":                        # steering + throttle advantages shared across the 84 actions
-            self.ns = n_act // self.nm
-            assert self.ns * self.nm == n_act, (n_act, self.nm)
-            self.adv_s, self.adv_m = nn.Linear(hid, self.ns), nn.Linear(hid, self.nm)
-            nn.init.zeros_(self.adv[2].weight)        # the per-action part starts at 0: it only learns what the
-            nn.init.zeros_(self.adv[2].bias)          # steering + throttle sum can't express
+        super().__init__(n_float + 1, n_act, hid, head=head, modes=modes)
         self.cw, self.ch = int(cam[0]), int(cam[1])
         self.nf, self.nc = int(n_float), self.cw * self.ch
         assert n_in == self.nf + 2 * self.nc + 1, (n_in, self.nf, self.nc)
@@ -185,23 +197,20 @@ class IQN2Net(IQNNet):
         h = self.body(torch.cat([self.norm(self.norm_part(x)), self.conv(img)], 1))
         e = F.leaky_relu(self.phi(torch.cos(taus.unsqueeze(-1) * self.ipi)))
         z = (h.unsqueeze(1) * e).reshape(b * n, -1)
-        if self.head == "factored":
-            # action k = steer * modes + mode: A(k) = A_steer(steer) + A_mode(mode) + A_joint(k). Every lap step
-            # teaches its steering level and its throttle mode, not just 1 of 84 combinations.
-            ha = self.adv[1](self.adv[0](z))
-            a = (self.adv[2](ha) + self.adv_s(ha).repeat_interleave(self.nm, dim=1)
-                 + self.adv_m(ha).repeat(1, self.ns))
-        else:
-            a = self.adv(z)
+        a = self.advantage(z)                         # factored: every lap step teaches its steering + throttle
         v = self.val(z)
         return (v + a - a.mean(1, keepdim=True)).view(b, n, -1)
 
 
 def make_net(spec, n_in, n_act):
-    """The run's network: IQN2Net for spec {"arch": "iqn2", "cam": [w, h], "n_float": n}, else the classic IQNNet."""
+    """The run's network: IQN2Net for spec {"arch": "iqn2", "cam": [w, h], "n_float": n}, IQNNet(hid, head, modes) for
+    {"arch": "mlp", "hid": H, "head": "flat" | "factored", "modes": M}, else the classic IQNNet (256, flat)."""
     if spec and spec.get("arch") == "iqn2":
         return IQN2Net(n_in, n_act, spec["cam"], spec["n_float"], head=spec.get("head", "flat"),
                        modes=spec.get("modes", 4))
+    if spec and spec.get("arch") == "mlp":           # IQN v1 (new runs: 512 wide, shared head; see layout_cfg)
+        return IQNNet(n_in, n_act, hid=int(spec.get("hid", 256)), head=spec.get("head", "flat"),
+                      modes=int(spec.get("modes", 4)))
     return IQNNet(n_in, n_act)
 
 
@@ -265,7 +274,14 @@ def layout_cfg(cfg, run_dir, quiet=False):
                   "apply to new IQN v2 runs.")
         cfg = dict(cfg, cam_w=cam[0], cam_h=cam[1], cam_fov=cam[2])
     head = net.get("head", "flat") if have else cfg.get("iqn2_head", "factored")   # existing runs keep their head
-    cfg = dict(cfg, _iqn_head=head)
+    # IQN v1 network: new runs 512 wide with the shared head ("wide", default) or the classic 256 ("classic");
+    # existing runs keep theirs (iqn.json net, older runs: None = classic)
+    if have:
+        v1_net = net if net.get("arch") == "mlp" else None
+    else:
+        v1_net = ({"arch": "mlp", "hid": 512, "head": "factored", "modes": nm}
+                  if cfg.get("iqn_net", "wide") == "wide" else None)
+    cfg = dict(cfg, _iqn_head=head, _iqn_net=v1_net)
     per, greedy = bool(cfg.get("iqn_per", True)), float(cfg.get("iqn_greedy_share", 0.2))
     # Linesight learning rules (new runs): mini-race end terminal, n-step cut at random actions, time-left
     # oversampling, exploitation laps from the spawn
@@ -811,6 +827,12 @@ def train(cfg):
     pool = T.CarPool(cfg, run_dir, n_env)                     # cars in their own processes, not in lock-step
     dim, nvec = pool.dim, pool.nvec
     n_act = int(nvec[0] * nvec[1])
+    if cfg["algo"] == "iqn" and cfg.get("_iqn_net") is not None:
+        cfg["_net"] = cfg["_iqn_net"]
+        T.say("IQN network: 512 wide, shared steering + throttle head (new runs; this run keeps it)"
+              if cfg["_net"]["head"] == "factored" else "IQN network: 512 wide (new runs; this run keeps it)")
+    elif cfg["algo"] == "iqn":
+        T.say("IQN network: classic 256 (this run keeps its network)")
     if cfg["algo"] == "iqn2":                             # depth camera + CNN (layout: see TMEnv / IQN2Net)
         cam_n = cfg["cam_w"] * cfg["cam_h"]
         cfg["_net"] = {"arch": "iqn2", "cam": [cfg["cam_w"], cfg["cam_h"]], "fov": float(cfg["cam_fov"]),
