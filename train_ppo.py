@@ -24,6 +24,7 @@ from common import _f, _cp_cuts, _wp_kind, _vocab_load, _VOCAB, _hang_file, _HAN
 from rewards import *  # noqa: F401,F403
 from env import *  # noqa: F401,F403
 from cars import *  # noqa: F401,F403
+from guard import CollapseGuard
 
 
 def run_episode(env, model, seed=None):
@@ -407,6 +408,7 @@ def _make_callback(cfg, run_dir, tracker=None, maps=None, notice=None):
             self.finished_once = full_lap_done(run_dir)
             freeze_guard(run_dir, seconds=max(180.0, 2.0 * time_budget(cfg) + 60.0))
             self.ptm, self.last_prof, self.prof_steps = np.zeros(5), time.time(), self.model.num_timesteps
+            self.guard = CollapseGuard(run_dir, cfg, log)     # collapse guard (guard.py): main process only
             log(k="start", cfg=redact(cfg), **({"notice": notice} if notice else {}))
             self.status("running")
             say("Training started: %d cars, %s steering, CPU." % (cfg["envs"], cfg["steer_mode"]))
@@ -515,6 +517,8 @@ def _make_callback(cfg, run_dir, tracker=None, maps=None, notice=None):
                         end=info.get("end", ""), mid=1 if info.get("mid") else 0, x=info.get("x"), z=info.get("z"),
                         **({"ast": info["ast"]} if info.get("ast") else {}),
                         **({"map": info["map"]} if info.get("map") else {}), **({"pool": 1} if pool_lap else {}))
+                    self.guard.add(info, time.time())
+                    self.guard.check(time.time())
                     if not pool_lap:                     # pool cars of a map run: no effect on this map's stats
                         self.laps += 1
                         self.since += 1
