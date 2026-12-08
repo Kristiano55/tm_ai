@@ -18,7 +18,7 @@ nav button.on{color:var(--tx);border-color:var(--blue)}
 .acts{display:flex;gap:8px;flex-wrap:wrap}
 button{font:inherit;border:0;border-radius:var(--r);padding:8px 14px;color:var(--tx);background:#2a2f37;cursor:pointer}
 button:hover:not(:disabled){background:#343a44}button.p{background:var(--blue);color:#fff}button.p:hover:not(:disabled){background:#4a97f0}
-button.sm{padding:4px 10px;font-size:var(--f-s)}button.link{background:none;color:#6fb1ff;padding:0;font-size:var(--f-s)}button:disabled{opacity:.4;cursor:default}
+button.sm{padding:4px 10px;font-size:var(--f-s)}button.link{background:none;color:#6fb1ff;padding:0;font-size:var(--f-s)}button:disabled{opacity:.4;cursor:default}a.sm{display:inline-block;padding:4px 10px;font-size:var(--f-s);border:1px solid var(--line);border-radius:5px;color:#6fb1ff;text-decoration:none}.mono{font-family:Consolas,'Cascadia Mono',monospace;font-size:12px;line-height:1.35;white-space:pre;overflow:auto}
 main{padding:14px 18px 24px;display:grid;gap:var(--gap)}
 .grp{display:grid;gap:var(--gap)}.gh{margin:6px 0 -4px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);font-weight:600}
 .row{display:grid;gap:var(--gap)}.r2{grid-template-columns:2fr 1.2fr}.r3{grid-template-columns:1.3fr 1fr 1fr}.r11{grid-template-columns:1fr 1fr}
@@ -168,6 +168,20 @@ tr.tot td{border-top:1px solid #3a414c;font-weight:600}
     <button id="bBench">Benchmark cars</button>
     <button id="bDiag" title="Short A/B PPO trials on this map (steering levels vs analog, gas+brake on/off, then novelty) to find what stops learning. About 22 minutes, no training.">Diagnose PPO</button></div></div>
   </section>
+
+  <section class="grp" aria-label="Best inputs"><div class="gh">Best inputs</div>
+  <div class="card" data-c="inputs" id="inpCard"><div class="ch"><h3>Best inputs <small>TICK input files of the fastest saved lap and of the champion · load them in TICK to watch · view only</small></h3></div>
+    <div class="inp" style="margin-bottom:12px">
+      <div class="flex"><span><b>Fastest lap</b> <span class="mid" id="inpBT" style="font-size:16px">–</span> <span class="mut" id="inpBM"></span></span>
+        <span class="acts"><button type="button" class="sm" id="inpBC">Copy</button><a class="sm" id="inpBD" href="#" download>Download .txt</a><button type="button" class="sm" id="inpBX">Expand</button></span></div>
+      <textarea id="inpBTx" class="mono" readonly rows="4" spellcheck="false" aria-label="Fastest lap inputs" style="margin-top:6px"></textarea>
+    </div>
+    <div class="inp">
+      <div class="flex"><span><b>Champion</b> <span class="mid" id="inpCT" style="font-size:16px">–</span> <span class="mut" id="inpCM"></span></span>
+        <span class="acts"><button type="button" class="sm" id="inpCC">Copy</button><a class="sm" id="inpCD" href="#" download>Download .txt</a><button type="button" class="sm" id="inpCX">Expand</button></span></div>
+      <textarea id="inpCTx" class="mono" readonly rows="4" spellcheck="false" aria-label="Champion inputs" style="margin-top:6px"></textarea>
+    </div>
+  </div></section>
 
   <section class="grp" aria-label="Log"><div class="gh">Log</div>
   <div class="card" data-c="log"><div class="ch"><h3>Training log <small>last 200 lines · <span class="lw">warnings</span> · <span class="lg2">new champions</span> · <span class="ls">section switches</span></small></h3>
@@ -653,7 +667,7 @@ function movAvg(p,k){ const o=[];let s=0;for(let i=0;i<p.length;i++){s+=p[i][1];
 let S_LAST=null;
 function hitTxt(s){ const h=s&&s.hit_ramp; if(!h||!s.config.w_hit) return '';
   return `Wall-hit penalty at <b>${Math.round(h.factor*100)}%</b> ${h.on===false?'(ramp off)':h.reached?'(reached 60% finished: stays at 100%)':`(finish rate ${Math.round(h.rate*100)}% of the last 100 laps; 100% from 60%)`}<br>` }
-function render(s){ S_LAST=s;
+function render(s){ S_LAST=s; renderInputs(s);
   const c=s.config; LINES=s.linesight||LINES;
   if(!cfgLoaded){ DEF=s.defaults||Object.assign({},c);   /* never empty: an empty DEF would save an empty config */ WMETA=s.weights||[]; BASE=c; fillForm(c); cfgLoaded=true }
   if(changed('rb',s.rb)) drawRb(s.rb||{});
@@ -705,6 +719,44 @@ function render(s){ S_LAST=s;
 /* --- low-CPU polling: every N s (this page only, default 5), paused while the window is hidden; cards redraw only
    when their data changed (or the view / size changed) --- */
 let POLL=null, BUSY=false;
+/* Best inputs card: the two TICK input files, text fetched only when the card is open (or Copy is pressed), view only */
+const INP={key:null,txt:{}}, INPW={best:{p:'inpB',f:'best_run.txt'},champion:{p:'inpC',f:'champion.txt'}};
+async function copyText(t){
+  try{ await navigator.clipboard.writeText(t); return true }catch(e){}
+  const ta=document.createElement('textarea'); ta.value=t; ta.setAttribute('readonly',''); ta.style.position='fixed'; ta.style.opacity='0';
+  document.body.appendChild(ta); ta.select(); let ok=false; try{ ok=document.execCommand('copy') }catch(e){} ta.remove(); return ok }
+function inpKey(s){ const ic=s.inputs; return s.config.run+'|'+ic.best_ms+'|'+ic.champ_ms }
+async function loadInp(s,w){
+  const k=inpKey(s); if(INP.key!==k){ INP.key=k; INP.txt={} }
+  if(INP.txt[w]!==undefined) return INP.txt[w];
+  let t=null; try{ const r=await fetch('/api/inputs?run='+encodeURIComponent(s.config.run)+'&which='+w); if(r.ok) t=await r.text() }catch(e){}
+  if(INP.key===k) INP.txt[w]=t;
+  return t;
+}
+function paintInp(s,w){
+  const p=INPW[w].p, ic=s.inputs, has=w==='best'?ic.has_best:ic.has_champ, t=INP.key===inpKey(s)?INP.txt[w]:undefined;
+  const ta=$(p+'Tx'); ta.value=!has?'(no file saved for this run yet)':(t===undefined?'loading …':(t===null?'could not be loaded':t));
+  const dl=$(p+'D'); dl.href='/api/inputs?run='+encodeURIComponent(s.config.run)+'&which='+w; dl.setAttribute('download',INPW[w].f);
+  $(p+'C').disabled=!has; $(p+'D').classList.toggle('hide',!has);
+}
+function renderInputs(s){
+  const card=$('inpCard'); if(!card) return; const ic=s.inputs;
+  card.classList.toggle('hide',!ic); if(!ic) return;
+  $('inpBT').textContent=ic.best_ms==null?'–':ms(ic.best_ms); $('inpBM').textContent=ic.has_best?INPW.best.f:'no lap saved yet';
+  $('inpCT').textContent=ic.champ_ms==null?'–':ms(ic.champ_ms); $('inpCM').textContent=ic.has_champ?INPW.champion.f:'no champion file yet';
+  if(card.classList.contains('closed')) return;                          // lazy: nothing fetched while collapsed
+  for(const w of ['best','champion']){ paintInp(s,w); if(INP.txt[w]===undefined && (w==='best'?ic.has_best:ic.has_champ)) loadInp(s,w).then(()=>{ if(S_LAST) paintInp(S_LAST,w) }) }
+}
+async function inpCopy(w,btn){
+  const s=S_LAST; if(!s||!s.inputs) return;
+  const t=await loadInp(s,w); if(S_LAST) paintInp(S_LAST,w);
+  if(t==null){ btn.textContent='No file'; setTimeout(()=>btn.textContent='Copy',1500); return }
+  btn.textContent=(await copyText(t))?'Copied':'Copy failed'; setTimeout(()=>btn.textContent='Copy',1500);
+}
+for(const w of ['best','champion']){ const p=INPW[w].p;
+  $(p+'C').onclick=e=>inpCopy(w,e.currentTarget);
+  $(p+'X').onclick=e=>{ const ta=$(p+'Tx'); ta.rows=ta.rows===4?24:4; e.currentTarget.textContent=ta.rows===4?'Expand':'Collapse' } }
+
 async function tick(){ if(BUSY) return; BUSY=true; try{ render(await (await fetch('/api/state')).json()) }catch(e){} BUSY=false }
 function pollEvery(){ return Number(vst('poll','5'))||5 }
 function startPoll(){ stopPoll(); if(document.hidden) return; tick(); POLL=setInterval(tick,pollEvery()*1000) }

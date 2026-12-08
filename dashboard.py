@@ -14,6 +14,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import config as cfgmod
@@ -423,6 +424,10 @@ def build_state():
         "weights": [{"k": k, "default": d, "label": l, "hint": h} for k, (d, l, h) in cfgmod.WEIGHTS.items()],
         "defaults": {**cfgmod.DEFAULTS, "github_token": ""},
         "best_run": read_json(rd / "best_run.json") or None,
+        # the two TICK input files of the "Best inputs" card (text is fetched lazily from /api/inputs)
+        "inputs": None if cfg["run_type"] == "base" else {
+            "best_ms": (read_json(rd / "best_run.json") or {}).get("ms"), "champ_ms": best.get("champion_ms"),
+            "has_best": (rd / INPUT_FILES["best"]).is_file(), "has_champ": (rd / INPUT_FILES["champion"]).is_file()},
         "last_play": read_json(rd / "play_result.json") or None,
         "prof": S.prof, "bench": read_json(rd / "bench.json") or None,
         "sections": safe(section_rows, rd),
@@ -571,6 +576,29 @@ def frozen_guard():
             pass
 
 
+INPUT_FILES = {"best": "best_run.txt", "champion": "champion.txt"}     # the only files /api/inputs serves
+
+
+def input_text(run, which):
+    """(code, body): the TICK input text of the fastest saved lap or the champion, from one run folder only."""
+    if which not in INPUT_FILES:
+        return 400, "which must be best or champion"
+    if run:
+        rd = cfgmod.find_run(run)                    # runs/<folder> by run name (never a path from the page)
+    else:
+        cfg = cfgmod.load()
+        rd = None if cfg["run_type"] == "base" else cfgmod.run_dir(cfg)
+    if rd is None or not Path(rd).is_dir():
+        return 404, "no such run (or a base run: no inputs here)"
+    rd = Path(rd).resolve()
+    if rd.parent != (ROOT / "runs").resolve():
+        return 404, "no such run"
+    f = rd / INPUT_FILES[which]
+    if not f.is_file():
+        return 404, f"no {INPUT_FILES[which]} yet"
+    return 200, f.read_bytes()
+
+
 def champion_path(cfg):
     rd = cfgmod.run_dir(cfg)
     if cfg["run_type"] == "base":
@@ -653,6 +681,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, json.dumps(build_state()))
         elif self.path.startswith("/api/hub"):
             self.send(200, json.dumps(hub_state("refresh=1" in self.path)))
+        elif self.path.startswith("/api/inputs"):
+            q = parse_qs(urlsplit(self.path).query)
+            code, body = input_text((q.get("run") or [""])[0], (q.get("which") or [""])[0])
+            if code == 200:
+                self.send(200, body, "text/plain")
+            else:
+                self.send(code, json.dumps({"message": body}))
         else:
             self.send(404, "{}")
 

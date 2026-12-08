@@ -262,6 +262,7 @@ class TMEnv(gym.Env):
         self.own = own_on(self.run_dir) if self.has_pb else False
         self.guide = self.has_pb and not self.own   # the PB is the target (until the run drives its own line)
         self.cprof, self._cprof_key = None, None
+        self.pbprof, self._pbprof_key = None, None     # PB pace on the current line (start points' time loss, PB runs)
         self.cp_arc, self.off_line, self.far, self.pbuf, self.nbuf = None, 0.0, 0, [], []
         self.hit_factor, self._ramp_m = 1.0, None
         self.stall, self.cp0, self.seg0, self.sec_wr, self._wr_max = 0, 0, None, [], 0.0
@@ -692,6 +693,30 @@ class TMEnv(gym.Env):
         except (OSError, ValueError, IndexError):
             pass
 
+    def _load_pbprof(self):
+        """Your PB's pace on the current line (runs with a PB only). Start points are judged by it, not by the
+        champion: where the champion is slow vs the PB, practice starts there."""
+        if not self.has_pb or self.dense is None:
+            return
+        f = self.run_dir / "pb_trace.npy"
+        try:
+            key = (os.path.getmtime(f), self._line_m)
+        except OSError:
+            return
+        if key == self._pbprof_key:
+            return
+        try:
+            pr = trace_to_profile(self.dense, np.load(f))
+            self.pbprof, self._pbprof_key = (pr[:, 0], pr[:, 1]), key
+        except (OSError, ValueError, IndexError):
+            pass
+
+    def _loss_phi(self, s, tick, phi):
+        """The pace start points are judged by: seconds ahead of the PB when the run has one, else the ghost (phi)."""
+        if self.pbprof is None:
+            return phi
+        return float((np.interp(s, self.pbprof[0], self.pbprof[1]) - tick) / 100.0)
+
     def _make_vcps(self):
         """Virtual checkpoints every few seconds of the ghost's (your PB's) pace: where it was at 4 s, 8 s, ..."""
         self.vcp_s, self.vcp_t = np.zeros(0), np.zeros(0)
@@ -961,6 +986,7 @@ class TMEnv(gym.Env):
         self._load_line()
         self._load_profile()
         self._load_champ()
+        self._load_pbprof()
         try:
             self._build_starts()                # replays runs to take snapshots: must happen BEFORE the reset
         except TransportError:
@@ -1053,8 +1079,8 @@ class TMEnv(gym.Env):
         dp = s - self._s                      # _s = progress already paid; a skipped stretch is paid at
         dp = self._paid_dp(dp)
         r, phi, kn, ck = RW.step_terms(self, r, t, pos, s, dp, speed, steer, mode, taken, tick)   # all per-step terms
-        if self.starts and self.prof is not None and self.mid_p > 0:
-            self._track_loss(s, phi)
+        if self.starts and (self.prof is not None or self.pbprof is not None) and self.mid_p > 0:
+            self._track_loss(s, self._loss_phi(s, tick, phi))
         tf = self.tf
         self.prev_speed = speed
         self._s = self._s + dp if s >= self._s else s

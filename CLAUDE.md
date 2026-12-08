@@ -222,6 +222,9 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   With sections.json rates, half of the focus goes to `_start_rates`: per start (failure rate)^2 of the worst section
   between it and the next start point (sorted by `s`). caelid_3 (section 9 = CP9 -> finish failing 99 %, its start
   2.8 s before CP9): that start's share 29 % -> 39 % of mid-starts (test `starts_focus_failing_section`).
+  With a PB (`has_pb`), `tloss` is measured against the PB's pace on the current line (`_load_pbprof`, `_loss_phi`),
+  not the champion's: where the champion is slow vs the PB, that stretch's start gets practice (test
+  `tests/test_starts_pb.py`). Without a PB: the ghost, as before. Rewards, obs and lap cuts are unchanged.
 - **Privileged critic inputs** (PPO, `N_PRIV` = 6, AFTER the lidar): ghost time left, PB time left, m to next CP, m to
   finish, ghost gap, section failure rate. Actor sees 0 (`MaskedMlpExtractor`), so first actions stay identical.
 - **Self-imitation** (`sil_weight` 0.1): top-20 finished full laps per map (obs f16, action, RAW reward) in
@@ -303,6 +306,10 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   got there (sections.json `full` counts); bottom row "Best case (sum of AI bests)" vs the PB total.
 - **Dashboard views (Kris-approved exception to the freeze; view only, never config or training; state in localStorage
   `tmai.*` via `vst()`):**
+  - "Best inputs" card (below the Lap/reward cards, above the Log): the fastest saved lap (`best_run.txt`, time from
+    `best_run.json`) and the champion (`champion.txt`, time from `best.json`): Copy (clipboard, textarea fallback),
+    Download .txt, Expand. Text comes from `GET /api/inputs?run=<name>&which=best|champion` (text/plain, only these two
+    files in the run folder, 404 when missing, base runs have none), fetched only while the card is open or on Copy.
   - Map "Where laps end": zoom (wheel / + / −, up to x60), drag to pan, double-click / Reset view, "full laps only",
     "Clear dots" (hides lap ends up to now by event time `ends[i][4]`; "Show all" undoes). Start (green square), CPs
     (blue, "CP1".."CPn") and finish (red square) from `map_marks()` (pb_trace, else champ_trace / best_trace: counter
