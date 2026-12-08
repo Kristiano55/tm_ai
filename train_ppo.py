@@ -19,6 +19,7 @@ from gymnasium import spaces
 from tickgym import Action, Client, InputText, Lidar, TelemetryGroup, TransportError
 
 import config as cfgmod
+import gpuinfo
 from common import *  # noqa: F401,F403
 from common import _f, _cp_cuts, _wp_kind, _vocab_load, _VOCAB, _hang_file, _HANG, _P  # noqa: F401
 from rewards import *  # noqa: F401,F403
@@ -412,6 +413,15 @@ def _make_callback(cfg, run_dir, tracker=None, maps=None, notice=None):
             log(k="start", cfg=redact(cfg), **({"notice": notice} if notice else {}))
             self.status("running")
             say("Training started: %d cars, %s steering, CPU." % (cfg["envs"], cfg["steer_mode"]))
+            try:                                             # PPO itself runs on the CPU; only warn if torch sees a GPU
+                import torch
+                if torch.cuda.is_available():
+                    load = gpuinfo.other_gpu_load()
+                    note = gpuinfo.gpu_note(load[0], load[1], "PPO runs on the CPU, so it should not slow down") if load else None
+                    if note:
+                        say(note)
+            except Exception:
+                pass
             if not self.tests_ready():
                 say("Champion tests start after the first finished lap.")
 

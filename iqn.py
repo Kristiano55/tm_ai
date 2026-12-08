@@ -24,6 +24,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 import config as cfgmod
+import gpuinfo
 import tm_ai as T
 from guard import CollapseGuard
 
@@ -395,12 +396,20 @@ def _act_q(net, x, lo, tau_mode):
     return net.q(x, k=ACT_GRID, lo=lo, grid=True)
 
 
-def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None, risk=None, ng=None, tau_mode="random32"):
+def _gap(qi):
+    """best minus 2nd-best action value of one row (small = the choice barely matters)."""
+    t = np.partition(np.asarray(qi, np.float64), -2)[-2:]
+    return float(t[1] - t[0])
+
+
+def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None, risk=None, ng=None, tau_mode="random32",
+           gaps=None):
     """obs [B, dim] -> action indices; full mini-race ahead when acting. greedy[i] = pure argmax for row i (an
     exploitation lap: no epsilon, no Boltzmann). risk[i] = row i is on a risk lap: it picks by the upper half of the
     predicted outcomes (still with epsilon / Boltzmann). rnd (list) gets True per row whose action was not the
     argmax pick. ng (list) gets True per row whose action differs from the argmax (n-step cut). tau_mode: see
-    act_tau_mode (pass the run's mode from cfg)."""
+    act_tau_mode (pass the run's mode from cfg). gaps (list) gets, per row that took the argmax (greedy or no random
+    / Boltzmann pick), the value gap between the best and 2nd-best action (fragility gauge; view only)."""
     with torch.no_grad():
         x = torch.from_numpy(with_tau(obs, 1.0))
         q = _act_q(net, x, 0.0, tau_mode).numpy()
@@ -415,6 +424,8 @@ def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None, ris
                 rnd.append(False)
             if ng is not None:
                 ng.append(False)
+            if gaps is not None:
+                gaps.append(_gap(q[i]))
             continue
         u = rng.random()
         if u < eps:
@@ -423,6 +434,8 @@ def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None, ris
             out[i] = int(np.argmax(q[i] + TAU_B * rng.gumbel(size=q.shape[1])))
         if rnd is not None:
             rnd.append(u < eps + beps)
+        if gaps is not None and u >= eps + beps:
+            gaps.append(_gap(q[i]))
         if ng is not None:
             ng.append(bool(out[i] != best[i]))
     return out
@@ -544,6 +557,15 @@ def eps_points(cfg):
 
 PUBLISH_EVERY = 20        # learner updates between weight copies to the driving network (Linesight-style)
 PROF_EVERY = float(os.environ.get("TMAI_PROF_S", 300))     # profiling summary every 5 min
+
+
+def gap_note(gaps):
+    """Fragility gauge text for the 5-min line: value gap between the best and 2nd-best action (argmax picks)."""
+    if not gaps:
+        return ""
+    a = np.asarray(gaps, np.float64)
+    return (f" Action gaps (best vs 2nd): median {np.median(a):.4f}, 10% of picks below {np.percentile(a, 10):.4f}"
+            f" ({len(a)} picks).")
 
 
 def pick_device(cfg):
@@ -985,6 +1007,11 @@ def train(cfg):
     wnp = np.frombuffer(wbuf, dtype=np.float32)
     stop_evt, ready_evt, errq = ctx.Event(), ctx.Event(), ctx.Queue()
     device = pick_device(cfg)
+    if device == "cuda":                                   # before the learner starts: utilisation = other programs
+        load = gpuinfo.other_gpu_load()
+        note = gpuinfo.gpu_note(load[0], load[1]) if load else None
+        if note:
+            T.say(note)
     import boot
     learner = ctx.Process(target=boot.learner, daemon=True,
                           args=(dict(cfg, _iqn_dev=device), str(run_dir), dim, n_act, H, time_cost, buf.names, rlock, ctr, stats, wbuf, wlock,
@@ -1147,6 +1174,7 @@ def train(cfg):
             pool.control(i, {"spawn": next_g[i]})
     GS = {"n": 0, "fin": 0, "best": None}
     RS = {"n": 0, "fin": 0, "best": None}
+    GAPS = []                                           # action-value gaps of argmax picks, reset every 5 min
     if g_share > 0:
         T.say(f"IQN: {g_share:.0%} of the training laps are exploitation laps (no random actions).")
     if r_share > 0:
@@ -1172,7 +1200,7 @@ def train(cfg):
         rnd, ng = [], []
         out = choose(act, obs_b, sched(EPS_PTS, steps), sched(BOLTZ, steps), rng,
                      greedy=[greedy_lap[i] for i in ids], rnd=rnd, risk=[risk_lap[i] for i in ids], ng=ng,
-                     tau_mode=tau_mode)
+                     tau_mode=tau_mode, gaps=GAPS if len(GAPS) < 200000 else None)
         for i, r_, n_ in zip(ids, rnd, ng):
             lap_rnd[i] += int(r_)
             cur_ng[i] = n_
@@ -1209,6 +1237,7 @@ def train(cfg):
     mt = {"act": 0.0, "collect": 0.0, "wait": 0.0}
     ctr_p, st_p, ts_p = np.array(ctr[:]), np.array(stats[:]), np.array(tstat[:])
     laps_p = 0
+    slow_warn_t = -1e9                                   # "learner is the limit" warning: at most every 30 min
     try:
         while True:
             T.watchdog()
@@ -1266,7 +1295,14 @@ def train(cfg):
                 rec["laps_h"] = round((C["laps"] - laps_p) * 3600.0 / wall)
                 laps_p = C["laps"]
                 log(**rec)
-                T.say(T.prof_line(rec))
+                gauge = gap_note(GAPS)
+                GAPS.clear()
+                load = gpuinfo.other_gpu_load() if device == "cuda" else None
+                games = gpuinfo.game_on_gpu(load[1]) if load else []
+                if games:
+                    gauge += (f" Warning: {games[0]} is on the GPU: the learner gets slower. Close the game while "
+                              "training.")
+                T.say(T.prof_line(rec) + gauge)
                 if g_share > 0:
                     T.say(f"  exploitation laps (no random actions): {GS['n']} in the last {wall / 60:.0f} min, "
                           f"{GS['fin'] / max(GS['n'], 1):.0%} finished"
@@ -1278,11 +1314,11 @@ def train(cfg):
                           + (f", best {RS['best'] / 1000:.3f} s" if RS["best"] else ""))
                     RS.update(n=0, fin=0, best=None)
                 tgt_r = float(cfg["iqn_reuse"])
-                if int(c[0]) > WARMUP and lrn["reuse"] < 0.8 * tgt_r:      # learner can't keep up with the cars
-                    sug = max(1, int(n_env * lrn["reuse"] / tgt_r))
-                    T.say(f"Warning: the learner can't keep up: achieved reuse x{lrn['reuse']:g} of x{tgt_r:g} "
-                          f"(learner busy {lrn['busy']}%). Use fewer cars (about {sug}) or a lower reuse; more cars "
-                          "only add experiences it never learns from.")
+                if int(c[0]) > WARMUP and lrn["reuse"] < 0.8 * tgt_r and now - slow_warn_t > 1800:  # learner is the limit
+                    slow_warn_t = now
+                    T.say(f"Warning: the learner is the limit: it reaches reuse x{lrn['reuse']:g} of x{tgt_r:g} "
+                          f"(busy {lrn['busy']}%). More cars still add fresh laps; to match the target, lower Reuse "
+                          f"(iqn_reuse) to about x{lrn['reuse']:g}, or close programs using the GPU.")
                 mt = {k: 0.0 for k in mt}
                 ctr_p, st_p, ts_p, last_prof = c, s_, ts, now
             if now - last_chk > 2.0:
