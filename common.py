@@ -6,6 +6,7 @@ import argparse
 import faulthandler
 import json
 import os
+import shutil
 import warnings
 warnings.filterwarnings("ignore", message=r".*(get_schedule_fn|constant_fn).*")   # SB3 deprecation noise
 import sys
@@ -521,15 +522,154 @@ def pb_ms_of(cfg, run_dir):
     return float(ms) if ms else None
 
 
+# --- checked target switches ----------------------------------------------------------------------------------
+# The target (line, ghost, champion's lap) is rebuilt from each new champion. A rebuilt target can be bad for the
+# network (caelid_8: 93 % -> 0 % finishes after one promotion). The last target that held up is kept in
+# target_good/; a new target is checked by the next tests (target_check.json) and reverted when it makes laps fail.
+TARGET_FILES = ("centerline.npy", "centerline.json", "profile.npy", "profile.json", "champ_trace.npy",
+                "own_line.json", "champion_actions.json")
+LINE_FILES = ("centerline.npy", "centerline.json", "profile.npy", "profile.json")
+LINE_TOL_MS = 300.0          # repeatable champions: the no-random try must be within this of the best try
+CHECK_TESTS, CHECK_FAILS = 3, 2
+
+
+def target_check_on(cfg):
+    return bool((cfg or {}).get("target_check", True))
+
+
+def promote_ok(n_fin, n_tries, cfg):
+    """Repeatable champions: a test may only be promoted if at least promote_min_finish of its tries finished."""
+    if n_tries <= 0:
+        return False
+    return n_fin >= float((cfg or {}).get("promote_min_finish", 0.5)) * n_tries
+
+
+def line_try(tries, best):
+    """Line / ghost / champ_trace come from the no-random try (tries[0], seed None) when it finished within
+    LINE_TOL_MS of the best try, else from the best try. champion_ms, champion actions and seed always come from best.
+    tries: list of dicts with 'info' (finished, race_ms)."""
+    g = tries[0] if tries else None
+    if g is None or g is best or not g["info"].get("finished") or not best["info"].get("finished"):
+        return best
+    if g["info"]["race_ms"] - best["info"]["race_ms"] <= LINE_TOL_MS:
+        return g
+    return best
+
+
+def _target_blocked(run_dir, ms):
+    b = read_json(Path(run_dir) / "target_block.json")
+    return bool(b) and ms is not None and b.get("blocked_ms") == ms
+
+
+def save_good_target(run_dir):
+    """Copy the current target files to run_dir/target_good/ (tmp dir, then swap). Refused while a check is pending:
+    an unproven target is never a good one. Never raises."""
+    run_dir = Path(run_dir)
+    try:
+        if (run_dir / "target_check.json").exists():
+            return False
+        tmp, dst, old = run_dir / "target_good.tmp", run_dir / "target_good", run_dir / "target_good.old"
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir()
+        for n in TARGET_FILES:
+            if (run_dir / n).exists():
+                shutil.copy2(run_dir / n, tmp / n)
+        write_json(tmp / "meta.json", {"champ_ms": read_json(run_dir / "best.json").get("champion_ms"),
+                                       "t": time.time()})
+        shutil.rmtree(old, ignore_errors=True)
+        if dst.exists():
+            os.replace(dst, old)
+        os.replace(tmp, dst)
+        shutil.rmtree(old, ignore_errors=True)
+        return True
+    except OSError as e:
+        say(f"Could not save the target line as good ({str(e)[:80]})")
+        return False
+
+
+def restore_target(run_dir, why, log=None):
+    """Copy the target_good/ files back over the current target and block the champion whose line was bad.
+    The champion itself (best.json, champion.pt/zip/txt) is NOT touched. True if restored. Never raises."""
+    run_dir = Path(run_dir)
+    try:
+        src = run_dir / "target_good"
+        if not (src / "meta.json").exists():
+            return False
+        good = read_json(src / "meta.json").get("champ_ms")
+        chk = read_json(run_dir / "target_check.json")
+        bad = chk.get("champ_ms") or read_json(run_dir / "best.json").get("champion_ms")
+        for n in TARGET_FILES:
+            if (src / n).exists():
+                tmp = run_dir / (n + ".restore.tmp")
+                shutil.copyfile(src / n, tmp)          # new mtime: the cars reload on mtime change
+                os.replace(tmp, run_dir / n)
+            elif n in LINE_FILES:
+                (run_dir / n).unlink(missing_ok=True)
+        write_json(run_dir / "target_block.json", {"blocked_ms": bad, "t": time.time()})
+        (run_dir / "target_check.json").unlink(missing_ok=True)
+        say(f"Target line from the {(bad or 0) / 1000:.3f} s champion made laps crash ({why}): back to the "
+            f"{(good or 0) / 1000:.3f} s line")
+        if log:
+            log(k="target", what="reverted", ms=bad, good_ms=good, why=why)
+        return True
+    except (OSError, ValueError) as e:
+        say(f"Target restore failed ({str(e)[:80]})")
+        return False
+
+
+def target_promote_begin(run_dir, cfg, ms):
+    """Call on a promotion BEFORE anything of the target is overwritten or rebuilt: the proven target is saved as good
+    (not while a check is pending) and the block of an older champion is cleared."""
+    run_dir = Path(run_dir)
+    if not target_check_on(cfg):
+        return
+    (run_dir / "target_block.json").unlink(missing_ok=True)
+    save_good_target(run_dir)
+
+
+def target_check_start(run_dir, cfg, ms):
+    """Call on a promotion AFTER the target rebuild: the new target is unproven until CHECK_TESTS later tests."""
+    if target_check_on(cfg):
+        write_json(Path(run_dir) / "target_check.json", {"champ_ms": ms, "tests": 0, "fails": 0, "t": time.time()})
+
+
+def target_check_update(run_dir, finished, log=None):
+    """Call on every test that is NOT a promotion while a check is pending. Returns 'reverted', 'proven' or None.
+    2 failed tests within the first CHECK_TESTS tests -> restore_target; CHECK_TESTS tests with < 2 fails -> proven."""
+    run_dir = Path(run_dir)
+    f = run_dir / "target_check.json"
+    chk = read_json(f)
+    if not chk:
+        return None
+    try:
+        chk["tests"] = int(chk.get("tests", 0)) + 1
+        chk["fails"] = int(chk.get("fails", 0)) + (0 if finished else 1)
+        if chk["fails"] >= CHECK_FAILS:
+            ok = restore_target(run_dir, f"{chk['fails']} of {chk['tests']} tests did not finish", log)
+            f.unlink(missing_ok=True)                  # restored or nothing to restore to: the check is over
+            return "reverted" if ok else None
+        if chk["tests"] >= CHECK_TESTS:
+            f.unlink(missing_ok=True)
+            say(f"New target line proven ({CHECK_TESTS} tests, {chk['fails']} did not finish)")
+            if log:
+                log(k="target", what="proven", ms=chk.get("champ_ms"), fails=chk["fails"])
+            return "proven"
+        write_json(f, chk)
+        return None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def build_own_line(run_dir):
-    """Target line + ghost = the champion's own lap (champ_trace.npy). Returns the champion ms or None."""
+    """Target line + ghost = the champion's own lap (champ_trace.npy). Returns the champion ms or None.
+    Not rebuilt from a champion whose line was reverted (target_block.json)."""
     run_dir = Path(run_dir)
     try:
         tr = np.load(run_dir / "champ_trace.npy")
     except (OSError, ValueError):
         return None
     ms = read_json(run_dir / "best.json").get("champion_ms")
-    if tr.ndim != 2 or len(tr) < 10 or not ms:
+    if tr.ndim != 2 or len(tr) < 10 or not ms or _target_blocked(run_dir, ms):
         return None
     line = make_line(tr[:, :3])
     prof = trace_to_profile(dense_line(line), tr)
