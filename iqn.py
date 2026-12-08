@@ -768,6 +768,31 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
 
 
 # --- training (driving loop) ----------------------------------------------------------------------------
+def freeze_iqn_rewards(cfg, run_dir):
+    """A NEW IQN v1 run freezes the Linesight rewards (progress 0.03 per m, time 0.06 per 50 ms, nothing else) in its
+    rewards.json, so Settings weights (shared with PPO) never change it. Existing runs (a model and resume on), runs
+    with an existing rewards.json and iqn_rewards "settings" are left alone. Returns True when it wrote the file."""
+    run_dir = Path(run_dir)
+    if cfg.get("algo") != "iqn" or cfg.get("iqn_rewards", "linesight") != "linesight":
+        return False
+    if (run_dir / "rewards.json").exists():
+        return False
+    has_model = any((run_dir / n).exists() for n in ("latest.pt", "latest.prev.pt", "champion.pt"))
+    if has_model and cfg.get("resume", True):
+        return False
+    w = {k: 0.0 for k in cfgmod.ALL_TERMS}
+    w.update({k: 0.0 for k in cfgmod.WEIGHTS})
+    w.update(cfgmod.LINESIGHT)
+    w.update(cfgmod.LEGACY_SETTINGS)           # same extra keys freeze_legacy writes (no effect with these weights)
+    T.write_json(run_dir / "rewards.json", {"preset": "iqn_linesight", "weights": w, "t": time.time()})
+    if not (run_dir / "rewards.json").exists():
+        return False
+    T.say("IQN: this new run uses the Linesight rewards (progress 0.03 per m, time 0.06 per 50 ms, no checkpoint / "
+          "finish / give-up bonuses), saved in rewards.json; Settings weights don't apply to it (setting "
+          "iqn_rewards = settings to use Settings instead).")
+    return True
+
+
 def train(cfg):
     run_dir = cfgmod.run_dir(cfg)
     why = algo_conflict(cfg, run_dir) if cfg.get("resume", True) else None
@@ -805,7 +830,16 @@ def train(cfg):
     cfg = layout_cfg(cfg, run_dir)
     T.say(f"IQN: {cfg['_iqn_levels']} steering levels x {cfg['_iqn_modes']} throttle modes"
           + (" (gas+brake on)" if cfg["_iqn_modes"] == 4 else ""))
+    freeze_iqn_rewards(cfg, run_dir)                          # new IQN v1 runs: Linesight rewards in rewards.json
     T.reward_notice(run_dir)
+    if cfg.get("algo") == "iqn" and not (run_dir / "rewards.json").exists()             and cfg.get("iqn_rewards", "linesight") != "settings":
+        bonus = [f"{lab} {float(cfg.get(k, 0)):g}" for k, lab in
+                 (("w_checkpoint", "checkpoint"), ("w_finish", "finish"), ("w_stuck", "stuck"), ("w_offzone", "off-zone"))
+                 if float(cfg.get(k, 0) or 0)]
+        if bonus:
+            T.say("IQN hint: this run uses checkpoint / finish / give-up bonuses (" + ", ".join(bonus) + "); the best "
+                  "IQN run (caelid 45.187 s) used none of them (Linesight rewards). New IQN runs get the Linesight "
+                  "rewards automatically.")
     if T.lap_limit_warning(cfg, run_dir):
         T.say("Warning: " + T.lap_limit_warning(cfg, run_dir))
     pool = T.CarPool(cfg, run_dir, n_env)                     # cars in their own processes, not in lock-step
