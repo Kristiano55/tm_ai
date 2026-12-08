@@ -36,9 +36,14 @@ class ObsNorm(nn.Module):
         self.register_buffer("var", th.ones(n))
         self.register_buffer("count", th.zeros(()))
         self.register_buffer("active", th.zeros(()))
+        self._on = False          # cached copy of active > 0 (a GPU read per forward would sync the device)
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+        self._on = float(self.active) > 0
 
     def forward(self, x):
-        if float(self.active) <= 0:
+        if not self._on:
             return x
         return ((x - self.mean) / self.var.sqrt().clamp(min=self.MIN_STD)).clamp(-self.CLIP, self.CLIP)
 
@@ -58,6 +63,7 @@ class ObsNorm(nn.Module):
         self.var.copy_((self.var * n0 + bv * nb + d * d * n0 * nb / tot) / tot)
         self.count.fill_(tot)
         self.active.fill_(1.0)
+        self._on = True
 
 
 def norm_keys_missing(module, sd, prefix):
