@@ -80,6 +80,8 @@ DEFAULTS = {
     "iqn_horizon": "minirace", # IQN: "minirace" = mini-race end is terminal (Linesight) / "bootstrap"; new runs only
     "iqn_rewards": "linesight",  # IQN v1: "linesight" = new runs freeze progress 0.03 / time 0.06, no bonuses; "settings"
     "iqn_net": "wide",         # IQN v1: "wide" = 512 + shared steering/throttle head (new runs) / "classic" 256
+    "iqn_amp": True,           # IQN: learner in half precision on the GPU (faster on GTX/RTX cards)
+    "iqn_act_taus": "grid8",   # IQN: driving picks from 8 fixed outcome levels ("grid8") / 32 random ("random32")
     "iqn_per": True,           # IQN: prioritized replay (alpha 0.6, beta 0.4 -> 1); new IQN runs only
     "start_focus": 0.5,        # mid-track starts: share picked by where laps fail / lose time (rest uniform)
     "analog_steer": True,      # PPO: steering is one analog value -127..127 instead of 21 levels (IQN keeps levels)
@@ -251,6 +253,8 @@ def coerce(cfg):
         out["iqn_rewards"] = "linesight"
     if out["iqn_net"] not in ("wide", "classic"):
         out["iqn_net"] = "wide"
+    if out["iqn_act_taus"] not in ("grid8", "random32"):
+        out["iqn_act_taus"] = "grid8"
     if out["iqn_device"] not in ("auto", "cpu", "cuda"):
         out["iqn_device"] = "auto"
     out["cam_w"] = min(max(4, out["cam_w"]), 64)
