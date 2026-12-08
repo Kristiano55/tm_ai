@@ -26,7 +26,8 @@ from common import _f, _cp_cuts, _wp_kind, _vocab_load, _VOCAB, _hang_file, _HAN
 def reward_notice(run_dir):
     """Log once at the start which reward weights this run uses: frozen ones (rewards.json) + any legacy terms on."""
     w = run_rewards(run_dir)
-    _reward_warnings(w or _settings_weights())
+    linesight = bool(w) and read_json(Path(run_dir) / "rewards.json").get("preset") == "iqn_linesight"
+    _reward_warnings(w or _settings_weights(), break_even=not linesight)
     if not w:
         say("Rewards: " + ", ".join(f"{k} {float(v):g}" for k, v in sorted(_settings_weights().items()) if float(v))
             + " (Settings).")
@@ -37,8 +38,9 @@ def reward_notice(run_dir):
         "apply to it). Legacy terms active: " + (", ".join(legacy) if legacy else "none") + ".")
 
 
-def _reward_warnings(w):
-    """Rewards that can't teach a fast finish: no finish bonus, or progress only beating the time cost when fast."""
+def _reward_warnings(w, break_even=True):
+    """Rewards that can't teach a fast finish: no finish bonus, or progress only beating the time cost when fast.
+    break_even=False: the Linesight rewards of new IQN runs (break-even 40 m/s is intended there)."""
     def g(k, d=0.0):
         try:
             return float(w.get(k, d))
@@ -48,7 +50,7 @@ def _reward_warnings(w):
         say("Warning: this run's finish bonus (w_finish) is 0: finishing a lap earns nothing extra.")
     wp, wt = g("w_progress"), g("w_time")
     be = 20.0 * wt / wp if wp > 0 else float("inf")
-    if be > 20.0:
+    if break_even and be > 20.0:
         say(f"Warning: driving only pays from {be:.0f} m/s (20 x time {wt:g} / progress {wp:g}); below that the AI "
             "earns more by stopping. Lower the time penalty or raise Progress.")
 
