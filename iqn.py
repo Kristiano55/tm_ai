@@ -640,19 +640,30 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
     ac_t = sm[:, 4].long()
     for g in opt.param_groups:
         g["lr"] = sched(LR, steps)
-    with torch.no_grad():
-        z2 = boot_z(net, tgt, x2)
+    scaler = st.get("scaler")                                  # mixed precision (CUDA, iqn_amp): forwards in fp16
+    amp = scaler is not None
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16, enabled=amp):
+        z2 = boot_z(net, tgt, x2).float()                      # outputs back to fp32 before any target math
         tgt_z = sm[:, 0:1] + sm[:, 1:2] * z2
     taus = torch.rand(BATCH, N_Q, device=dev)
-    z = net(x, taus).gather(2, ac_t[:, None, None].expand(-1, N_Q, 1)).squeeze(2)
+    with torch.autocast("cuda", dtype=torch.float16, enabled=amp):
+        zq = net(x, taus)
+    z = zq.float().gather(2, ac_t[:, None, None].expand(-1, N_Q, 1)).squeeze(2)
     td = tgt_z[:, None, :] - z[:, :, None]
     hub = torch.where(td.abs() <= KAPPA, 0.5 * td ** 2 / KAPPA, td.abs() - 0.5 * KAPPA)
     sample_loss = ((taus[:, :, None] - (td.detach() < 0).float()).abs() * hub).sum(1).mean(1)
     loss = (sample_loss * isw).mean() if isw is not None else sample_loss.mean()
     opt.zero_grad()
-    loss.backward()
-    nn.utils.clip_grad_norm_(net.parameters(), 30.0)
-    opt.step()
+    if amp:
+        scaler.scale(loss).backward()
+        scaler.unscale_(opt)
+        nn.utils.clip_grad_norm_(net.parameters(), 30.0)
+        scaler.step(opt)
+        scaler.update()
+    else:
+        loss.backward()
+        nn.utils.clip_grad_norm_(net.parameters(), 30.0)
+        opt.step()
     if per:                                                     # new priorities: mean |TD| of each sample (one copy)
         pn = (td.detach().abs().mean((1, 2)).cpu().numpy().astype(np.float64) + PER_EPS) ** PER_ALPHA
         buf.p[idx] = pn.astype(np.float32)
@@ -790,8 +801,12 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
         T.say("IQN: prioritized replay " + ("on (alpha 0.6, beta 0.4 -> 1)" if per else "off (uniform sampling)")
               + ", input normalisation " + ("on" if norm_on else "off"))
         horizon, tl_ls = cfg.get("_iqn_horizon", "bootstrap"), cfg.get("_iqn_tleft") == "linesight"
+        amp = str(dev).startswith("cuda") and bool(cfg.get("iqn_amp", True))
         st = {"ctr": ctr, "cum": None, "acc": torch.zeros(2, device=dev), "n": 0, "busy": 0.0,
-              "pars": (list(tgt.parameters()), list(net.parameters()))}
+              "pars": (list(tgt.parameters()), list(net.parameters())),
+              "scaler": torch.amp.GradScaler("cuda") if amp else None}
+        if amp:
+            T.say("IQN learner: half precision on the GPU (iqn_amp)")
         while not stop_evt.is_set():
             now = time.time()
             if now - last_chk > 2.0:
