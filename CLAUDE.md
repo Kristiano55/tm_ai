@@ -374,6 +374,22 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   last third, best test 13.75 s (wide branch); bootstrap 11 %, best test 16.2 s (tight branch). Tests in
   tests/test_iqn2.py: horizon_minirace_terminal, nongreedy_cut, time_left_sampling, linesight_rules_new_runs_only,
   greedy_laps_start_at_spawn.
+- **IQN v1 upgrades for new runs (2026-12-08, after caelid_7 flatlined: 65 tests after the resume, none beat 46.345):**
+  the only good IQN run (caelid 45.187) used the Linesight rewards (progress 0.03, time 0.06, no bonuses); caelid_7
+  used the PPO Settings weights (checkpoint 3, finish 50, stuck/off-zone 20): value loss 5.9 at v 37 vs 0.17 at v 6.
+  - `iqn_rewards` ("linesight" default / "settings"): `iqn.freeze_iqn_rewards` writes rewards.json preset
+    "iqn_linesight" (config.LINESIGHT, all else 0) for a NEW IQN v1 run (no model, or resume off); existing runs and
+    rewards.json files are never touched. `reward_notice` skips the finish-bonus and break-even warnings for it. A
+    Settings-weights IQN run with bonuses logs an "IQN hint". Test: `python tests/test_iqn_rewards.py`.
+  - `iqn_net` ("wide" default / "classic"): new IQN v1 runs get `{"arch": "mlp", "hid": 512, "head": "factored",
+    "modes": M}` (iqn.json `net`; `layout_cfg` -> `_iqn_net` -> `cfg["_net"]`); the factored head now lives in
+    `IQNNet` (`advantage()`), IQN2Net uses it (keys/outputs unchanged). Runs without `net` = classic 256 flat, byte-
+    identical. Driving copy of a wide net uses 2 torch threads (q batch 8: 1.0 ms classic vs 2.9 ms wide at 2 threads).
+    Test: `python tests/test_iqn_net.py`.
+  - Learner: one update = `learn_step` (float16 obs converted on the GPU, one packed host copy, loss / mean Q summed on
+    the device and read by `flush_stats` every PUBLISH_EVERY updates, `_foreach` soft update). Same math: 
+    `python tests/bench_learner.py` checks 5 updates against 437df17's loop (0 difference) and prints updates/s
+    (GTX 1650, hid 512: ~34 -> ~44/s). Next win: `ObsNorm.forward`'s `float(self.active)` syncs the GPU each forward.
 - **Section fallback** (`SectionTracker`, PPO + IQN, only with a `pb_file`): per checkpoint section, outcome of
   every lap that reaches it (fail = stuck / off-zone / far off line / behind ghost / timeout), window 200. >70%
   failing (>= `MIN_N` 100 laps reaching it), only after the run's first finished FULL lap (`full_done`), and a REAL AI
