@@ -25,6 +25,7 @@ import torch.nn.functional as F
 
 import config as cfgmod
 import tm_ai as T
+from guard import CollapseGuard
 
 N_STEP = 3
 EMB = 64
@@ -914,6 +915,7 @@ def train(cfg):
         with open(events, "a", encoding="utf-8") as f:
             f.write(json.dumps(kw) + "\n")
 
+    guard = CollapseGuard(run_dir, cfg, log)             # collapse guard (guard.py): main process only
     t0 = time.time()
 
     def status(state, reason=""):
@@ -1063,6 +1065,8 @@ def train(cfg):
                 end=info.get("end", ""), mid=1 if info.get("mid") else 0, x=info.get("x"), z=info.get("z"),
                 **({"ast": info["ast"]} if info.get("ast") else {}), **({"greedy": 1} if g else {}),
                 **({"risk": 1} if rk else {}), rnd=int(lap_rnd[i]))
+            guard.add(info, time.time(), greedy=g)
+            guard.check(time.time())
             if g:
                 GS["n"] += 1
                 if fin and not info.get("mid"):
