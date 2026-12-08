@@ -301,8 +301,15 @@ def layout_cfg(cfg, run_dir, quiet=False):
         greedy = float(meta.get("greedy", 0.0))
         lin = dict(horizon=meta.get("horizon", "bootstrap"), cut=bool(meta.get("cut", False)),
                    tleft=meta.get("tleft", "uniform"), spawn_greedy=bool(meta.get("spawn_greedy", False)))
+    # ghost inputs (IQN v1): new runs do not see the ghost (Linesight-style); existing runs keep theirs
+    # (iqn.json "ghost_in"; missing = on). Rewards, cuts, VCPs and starts still use the ghost.
+    if cfg.get("algo") == "iqn":
+        ghost_in = bool(meta.get("ghost_in", True)) if have else bool(cfg.get("iqn_ghost_inputs", False))
+    else:
+        ghost_in = True
     return dict(cfg, _iqn_levels=lv, _iqn_modes=nm, _iqn_per=per, _iqn_greedy=greedy, _iqn_horizon=lin["horizon"],
-                _iqn_cut=lin["cut"], _iqn_tleft=lin["tleft"], _iqn_spawn_greedy=lin["spawn_greedy"])
+                _iqn_cut=lin["cut"], _iqn_tleft=lin["tleft"], _iqn_spawn_greedy=lin["spawn_greedy"],
+                _ghost_in=ghost_in)
 
 
 def algo_conflict(cfg, run_dir):
@@ -794,6 +801,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                                             "horizon": cfg.get("_iqn_horizon", "bootstrap"),
                                             "cut": bool(cfg.get("_iqn_cut", False)),
                                             "tleft": cfg.get("_iqn_tleft", "uniform"),
+                                            "ghost_in": bool(cfg.get("_ghost_in", True)),
                                             "spawn_greedy": bool(cfg.get("_iqn_spawn_greedy", False)),
                                             **({"net": cfg["_net"]} if cfg.get("_net") else {})})
         ctr[0], ctr[1], ctr[2] = steps0, max(0, steps0 - WARMUP) * cfg["iqn_reuse"], 0
@@ -924,6 +932,8 @@ def train(cfg):
           else "IQN: actions picked from 32 random outcome levels (random32)")
     T.say(f"IQN: {cfg['_iqn_levels']} steering levels x {cfg['_iqn_modes']} throttle modes"
           + (" (gas+brake on)" if cfg["_iqn_modes"] == 4 else ""))
+    if cfg["algo"] == "iqn" and not cfg["_ghost_in"]:
+        T.say("IQN: the driver does not see the ghost (new runs; Linesight-style)")
     freeze_iqn_rewards(cfg, run_dir)                          # new IQN v1 runs: Linesight rewards in rewards.json
     T.reward_notice(run_dir)
     if (cfg.get("algo") == "iqn" and not (run_dir / "rewards.json").exists()
