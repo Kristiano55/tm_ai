@@ -866,6 +866,8 @@ def train(cfg):
         cfg["_net"] = cfg["_iqn_net"]
         T.say("IQN network: 512 wide, shared steering + throttle head (new runs; this run keeps it)"
               if cfg["_net"]["head"] == "factored" else "IQN network: 512 wide (new runs; this run keeps it)")
+        if int(cfg["_net"].get("hid", 256)) > 256:
+            torch.set_num_threads(2)                          # driving copy of a wide net: 8 cars x 32 quantiles
     elif cfg["algo"] == "iqn":
         T.say("IQN network: classic 256 (this run keeps its network)")
     if cfg["algo"] == "iqn2":                             # depth camera + CNN (layout: see TMEnv / IQN2Net)
