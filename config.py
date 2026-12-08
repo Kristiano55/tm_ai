@@ -73,6 +73,9 @@ DEFAULTS = {
     "iqn_gas_brake": False,    # IQN: 4th throttle mode gas + brake (new IQN runs only: IQN checkpoints don't convert)
     "iqn_steer_levels": 21,    # IQN: 21 / 31 / 41 steering levels (new IQN runs only)
     "own_line_s": 2.0,         # with a PB file: once the champion is within N s of the PB, follow its own line (0 = never)
+    "target_check": True,      # after a new champion rebuilds the line/ghost: go back if the next tests crash
+    "collapse_guard": True,    # finish rate 60%+ -> under 25% for 10 min: restore last good line + champion
+    "promote_min_finish": 0.5, # a test time becomes champion only if this share of its tries finished
     "obs_norm": True,          # PPO + IQN: inputs normalised by running mean/std (clipped +-5), saved with the run
     "iqn_gamma_max": 0.999,    # IQN: discount per step never above this (0.999 = ~50 s horizon at 50 ms; 1 = whole lap)
     "iqn_risk_laps": 0.25,     # IQN: share of the other training laps that pick by the best half of the outcomes
@@ -82,6 +85,7 @@ DEFAULTS = {
     "iqn_net": "wide",         # IQN v1: "wide" = 512 + shared steering/throttle head (new runs) / "classic" 256
     "iqn_amp": False,          # IQN: learner in half precision on the GPU (5x SLOWER on a GTX 1650; RTX cards only)
     "iqn_act_taus": "grid8",   # IQN: driving picks from 8 fixed outcome levels ("grid8") / 32 random ("random32")
+    "iqn_ghost_inputs": False, # IQN v1 NEW runs: the driver sees the ghost (gap, pace); off = Linesight-style
     "iqn_per": True,           # IQN: prioritized replay (alpha 0.6, beta 0.4 -> 1); new IQN runs only
     "start_focus": 0.5,        # mid-track starts: share picked by where laps fail / lose time (rest uniform)
     "analog_steer": True,      # PPO: steering is one analog value -127..127 instead of 21 levels (IQN keeps levels)
@@ -222,6 +226,7 @@ def coerce(cfg):
     out["envs"] = max(1, out["envs"])
     out["iqn_steer_levels"] = min((21, 31, 41), key=lambda n: abs(n - out["iqn_steer_levels"]))
     out["own_line_s"] = max(0.0, out["own_line_s"])
+    out["promote_min_finish"] = min(1.0, max(0.0, out["promote_min_finish"]))
     out["iqn_greedy_share"] = min(max(out["iqn_greedy_share"], 0.0), 1.0)
     out["iqn_risk_laps"] = min(max(out["iqn_risk_laps"], 0.0), 1.0)
     out["minirace_s"] = min(max(out["minirace_s"], 1.0), 15.0)
