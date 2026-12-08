@@ -469,7 +469,7 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None):
             if env is None:
                 env = T.TMEnv(cfg, run_dir, shorten=False, role="champion test")
             load_net(net, msg["sd"])
-            best_try = None
+            best_try, tries = None, []
             for sd in [None] + [1000 + i for i in range(max(0, cfg["test_tries"] - 1))]:
                 rng = np.random.default_rng(sd)
                 torch.manual_seed(0 if sd is None else sd)        # IQN quantiles are sampled: reproducible tries
@@ -481,6 +481,7 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None):
                     obs, _, term, trunc, info = env.step(act_index(a))
                     done = term or trunc
                 tr = {"info": info, "seed": sd, "hist": list(env.hist), "acts": list(env.acts), "rec": env.g.export()}
+                tries.append(tr)
                 key = (0, info["race_ms"]) if info["finished"] else (1, -info.get("cp", 0))
                 if best_try is None or key < best_try[0]:
                     best_try = (key, tr)
@@ -489,18 +490,24 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None):
             tests += 1
             T.InputText.write(str(run_dir / "last_test.txt"), rec.actions)
             ms = int(rec.finish_ms) if fin else None
+            ltr = T.line_try(tries, tr)                   # line / ghost / champ_trace: the no-random try when close
+            n_fin = sum(1 for x in tries if x["info"]["finished"])
             best = T.read_json(best_file)
             champ = best.get("champion_ms")
-            promoted = rolled = False
+            promoted = rolled = reverted = drop_env = False
+            better = bool(fin and (champ is None or ms < champ))
+            refused = better and not T.promote_ok(n_fin, len(tries), cfg)
             if fin:
                 best.setdefault("first_test_ms", ms)
-            if fin and (champ is None or ms < champ):
+            if better and not refused:
                 promoted, bad = True, 0
+                T.target_promote_begin(run_dir, cfg, ms)     # proven target saved BEFORE anything is overwritten
                 best["champion_ms"], best["champion_seed"] = ms, tr["seed"]
                 champ = ms
                 T.atomic_save(run_dir / "champion.pt", lambda p: torch.save(msg["sd"], p))
                 T.InputText.write(str(run_dir / "champion.txt"), rec.actions)
-                T.save_npy(run_dir / "champ_trace.npy", np.asarray(tr["hist"], dtype=np.float64))
+                T.write_json(best_file, best)                # best.json first: the ghost / own line read it
+                T.save_npy(run_dir / "champ_trace.npy", np.asarray(ltr["hist"], dtype=np.float64))
             elif not fin and info.get("end") == "timeout":    # the lap limit is too short, not a bad driver
                 if not to_warned:
                     to_warned = True
@@ -516,26 +523,36 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None):
             ca = run_dir / "champion_actions.json"
             if fin and (promoted or not ca.exists()):
                 T.write_json(ca, {"ms": ms, "acts": tr["acts"], "ticks": env.ticks})
+            if not promoted and T.target_check_on(cfg) and (run_dir / "target_check.json").exists():
+                reverted = T.target_check_update(run_dir, fin, log) == "reverted"   # a pending new target is checked
+                drop_env = reverted                      # the driving env reloads the restored target next test
             if fin and not (run_dir / "champ_trace.npy").exists():
-                T.save_npy(run_dir / "champ_trace.npy", np.asarray(tr["hist"], dtype=np.float64))
+                T.save_npy(run_dir / "champ_trace.npy", np.asarray(ltr["hist"], dtype=np.float64))
             line_ms = T.read_json(line_meta).get("ms") or best.get("first_test_ms")
             refresh = (not env.guide and not T.own_on(run_dir) and cfg["line_refresh_s"] and promoted and line_ms
                        and ms <= line_ms - cfg["line_refresh_s"] * 1000)
-            if fin and (not line_file.exists() or refresh or T.read_json(line_meta).get("frontier")):
-                T.save_npy(line_file, T.make_line(np.asarray(tr["hist"])[:, :3]))
+            if fin and not reverted and (not line_file.exists() or refresh or T.read_json(line_meta).get("frontier")):
+                T.save_npy(line_file, T.make_line(np.asarray(ltr["hist"])[:, :3]))
                 for f in ("profile.json", "profile.npy"):
                     (run_dir / f).unlink(missing_ok=True)
                 env._load_line()
                 T.write_json(line_meta, {"ms": ms, "t": time.time()})
                 T.say(f"Reference line + ghost from the {ms / 1000:.3f} s champion lap")
-            env.hist = tr["hist"]
-            if fin and (promoted or not (run_dir / "profile.npy").exists()):   # ghost follows the champion only
+            env.hist = ltr["hist"]
+            if fin and not reverted and (promoted or not (run_dir / "profile.npy").exists()):   # ghost: champion only
                 T.champion_ghost(env, run_dir, ms, log)
             T.own_line_update(cfg, run_dir, log, rolled=rolled, test_ms=ms)
+            if promoted and T.target_check_on(cfg):
+                T.target_check_start(run_dir, cfg, ms)  # new target: unproven until the next tests pass
             T.write_json(best_file, best)
-            log(k="test", lap_n=msg["lap_n"], ms=ms, champ_ms=champ, promoted=promoted, rolled_back=rolled)
+            log(k="test", lap_n=msg["lap_n"], ms=ms, champ_ms=champ, promoted=promoted, rolled_back=rolled,
+                tries=len(tries), finished_tries=n_fin, reverted=reverted)
             T.say(f"Champion test {tests}: " + (f"{ms / 1000:.3f} s" if fin else f"no finish ({info.get('end')})")
+                  + (f" (only {n_fin}/{len(tries)} tries finished: not promoted)" if refused else "")
                   + (" -> NEW CHAMPION" if promoted else "") + (" -> rolling back to champion" if rolled else ""))
+            if drop_env:
+                env.close()
+                env = None
         except Exception as e:
             T.say(f"Champion test failed: {str(e)[:120]}")
             env = None

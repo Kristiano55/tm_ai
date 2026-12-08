@@ -288,6 +288,7 @@ def ppo_test_worker(cfg, run_dir, inbox, busy, maps=None):
                 env = None
             cur = slug
             best_file, line_file, line_meta = R / "best.json", R / "centerline.npy", R / "centerline.json"
+            mlog = (lambda **kw: log(**kw, map=slug)) if slug else log
             if env is None:
                 try:                           # needs one extra gym slot besides the training cars
                     env = TMEnv(mcfg, R, shorten=False, role="champion test")
@@ -298,16 +299,19 @@ def ppo_test_worker(cfg, run_dir, inbox, busy, maps=None):
             if model is None:
                 model = PPO.load(str(run_dir / "tester_base.zip"), device="cpu")   # layout only
             model.policy.load_state_dict(msg["sd"])
-            best_try = None                    # best of N: argmax lap + seeded laps, keep the fastest
+            best_try, tries = None, []         # best of N: argmax lap + seeded laps, keep the fastest
             n_try = test_tries(mcfg, R)
             for sd in [None] + [1000 + i for i in range(max(0, n_try - 1))]:
                 inf = run_episode(env, model, sd)
                 tr = {"info": inf, "seed": sd, "hist": list(env.hist), "acts": list(env.acts), "rec": env.g.export()}
+                tries.append(tr)
                 key = (0, inf["race_ms"]) if inf["finished"] else (1, -inf.get("cp", 0))
                 if best_try is None or key < best_try[0]:
                     best_try = (key, tr)
             tr = best_try[1]
-            info, env.hist, env.acts = tr["info"], tr["hist"], tr["acts"]
+            ltr = line_try(tries, tr)          # line / ghost / champ_trace: the no-random try when it is close
+            info, env.acts = tr["info"], tr["acts"]
+            env.hist = ltr["hist"]
             fin, rec = bool(info["finished"]), tr["rec"]
             tests += 1
             try:                               # watch any test in TICK, also failed ones
@@ -317,16 +321,21 @@ def ppo_test_worker(cfg, run_dir, inbox, busy, maps=None):
             ms = int(rec.finish_ms) if fin else None
             best = read_json(best_file)
             champ = best.get("champion_ms")
-            promoted = rolled = False
+            promoted = rolled = reverted = drop_env = False
+            n_fin = sum(1 for x in tries if x["info"]["finished"])
+            better = bool(fin and (champ is None or ms < champ))
+            refused = better and not promote_ok(n_fin, len(tries), mcfg)
             if fin:
                 best.setdefault("first_test_ms", ms)
-            if fin and (champ is None or ms < champ):
+            if better and not refused:
                 promoted, bad = True, 0
+                target_promote_begin(R, mcfg, ms)      # proven target saved BEFORE anything is overwritten
                 model.save(R / "champion_tmp.zip")         # champion = the smoothed weights
                 os.replace(R / "champion_tmp.zip", R / "champion.zip")
                 best["champion_ms"] = champ = ms
                 best["champion_seed"] = tr["seed"]
-                save_npy(R / "champ_trace.npy", np.asarray(env.hist, dtype=np.float64))
+                write_json(best_file, best)                # best.json first: the ghost / own line read it
+                save_npy(R / "champ_trace.npy", np.asarray(ltr["hist"], dtype=np.float64))
                 InputText.write(str(R / "champion.txt"), rec.actions)
             elif not fin and info.get("end") == "timeout":    # the lap limit is too short, not a bad driver
                 if not to_warned:
@@ -345,29 +354,38 @@ def ppo_test_worker(cfg, run_dir, inbox, busy, maps=None):
             ca = R / "champion_actions.json"
             if fin and (promoted or not ca.exists()):          # route for the mid-track starts
                 write_json(ca, {"ms": ms, "acts": env.acts, "ticks": env.ticks})
+            if not promoted and target_check_on(mcfg) and (R / "target_check.json").exists():
+                reverted = target_check_update(R, fin, mlog) == "reverted"   # a pending new target is checked
+                drop_env = reverted                    # the test gym reloads the restored target next test
             if fin and not (R / "champ_trace.npy").exists():
-                save_npy(R / "champ_trace.npy", np.asarray(env.hist, dtype=np.float64))
+                save_npy(R / "champ_trace.npy", np.asarray(ltr["hist"], dtype=np.float64))
             line_ms = read_json(line_meta).get("ms") or best.get("first_test_ms")   # old runs: line from the first test
             refresh = cfg["line_refresh_s"] and promoted and line_ms and ms <= line_ms - cfg["line_refresh_s"] * 1000
             if env.guide or own_on(R):
                 refresh = False                                  # PB guide / own line: champion_ghost builds it
-            if fin and (not line_file.exists() or refresh):     # reference line follows the champion
+            if fin and not reverted and (not line_file.exists() or refresh):     # reference line follows the champion
                 what = "rebuilt from the new champion" if line_file.exists() else "created"
-                save_npy(line_file, make_line(np.asarray(env.hist)[:, :3]))
+                save_npy(line_file, make_line(np.asarray(ltr["hist"])[:, :3]))
                 env._load_line()
                 for f in ("profile.json", "profile.npy"):
                     (R / f).unlink(missing_ok=True)
                 write_json(line_meta, {"ms": ms, "t": time.time()})
                 say(f"Reference line + ghost {what} ({ms / 1000:.3f} s lap). Expect a short dip while cars adapt.")
-            if fin and (promoted or not (R / "profile.npy").exists()):   # ghost follows the champion only
-                champion_ghost(env, R, ms, (lambda **kw: log(**kw, map=slug)) if slug else log)
-            own_line_update(mcfg, R, (lambda **kw: log(**kw, map=slug)) if slug else log, rolled=rolled, test_ms=ms)
+            if fin and not reverted and (promoted or not (R / "profile.npy").exists()):   # ghost: champion only
+                champion_ghost(env, R, ms, mlog)
+            own_line_update(mcfg, R, mlog, rolled=rolled, test_ms=ms)
+            if promoted and target_check_on(mcfg):
+                target_check_start(R, mcfg, ms)        # new target: unproven until the next tests pass
             write_json(best_file, best)
             log(k="test", lap_n=msg["lap_n"], ms=ms, champ_ms=champ, promoted=promoted, rolled_back=rolled,
-                tries=n_try, seed=tr["seed"], map=slug)
+                tries=n_try, seed=tr["seed"], map=slug, finished_tries=n_fin, reverted=reverted)
             say(f"Champion test {tests}{' on ' + slug if slug else ''} (best of {n_try}): "
                 + (f"{ms / 1000:.3f} s" if fin else f"no finish ({info.get('end')})")
+                + (f" (only {n_fin}/{len(tries)} tries finished: not promoted)" if refused else "")
                 + (" -> NEW CHAMPION" if promoted else "") + (" -> rolling back to champion" if rolled else ""))
+            if drop_env and env is not None:
+                env.close()
+                env = None
         except Exception as e:
             say(f"Champion test failed: {str(e)[:120]}")
             if env is not None:
