@@ -40,13 +40,13 @@ def reward_notice(run_dir):
 
 def _reward_warnings(w, break_even=True):
     """Rewards that can't teach a fast finish: no finish bonus, or progress only beating the time cost when fast.
-    break_even=False: the Linesight rewards of new IQN runs (break-even 40 m/s is intended there)."""
+    break_even=False: the Linesight rewards of new IQN runs (no finish bonus and break-even 40 m/s are intended)."""
     def g(k, d=0.0):
         try:
             return float(w.get(k, d))
         except (TypeError, ValueError):
             return d
-    if g("w_finish") <= 0:
+    if break_even and g("w_finish") <= 0:     # (Linesight preset: no finish bonus on purpose)
         say("Warning: this run's finish bonus (w_finish) is 0: finishing a lap earns nothing extra.")
     wp, wt = g("w_progress"), g("w_time")
     be = 20.0 * wt / wp if wp > 0 else float("inf")

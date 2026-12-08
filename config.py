@@ -78,6 +78,8 @@ DEFAULTS = {
     "iqn_risk_laps": 0.25,     # IQN: share of the other training laps that pick by the best half of the outcomes
     "iqn_greedy_share": 0.2,   # IQN: share of training laps driven without random actions (new IQN runs; old: 0)
     "iqn_horizon": "minirace", # IQN: "minirace" = mini-race end is terminal (Linesight) / "bootstrap"; new runs only
+    "iqn_rewards": "linesight",  # IQN v1: "linesight" = new runs freeze progress 0.03 / time 0.06, no bonuses; "settings"
+    "iqn_net": "wide",         # IQN v1: "wide" = 512 + shared steering/throttle head (new runs) / "classic" 256
     "iqn_per": True,           # IQN: prioritized replay (alpha 0.6, beta 0.4 -> 1); new IQN runs only
     "start_focus": 0.5,        # mid-track starts: share picked by where laps fail / lose time (rest uniform)
     "analog_steer": True,      # PPO: steering is one analog value -127..127 instead of 21 levels (IQN keeps levels)
@@ -245,6 +247,10 @@ def coerce(cfg):
     out["lidar_every"] = min(max(1, out["lidar_every"]), 5)
     if out["iqn_horizon"] not in ("minirace", "bootstrap"):
         out["iqn_horizon"] = "minirace"
+    if out["iqn_rewards"] not in ("linesight", "settings"):
+        out["iqn_rewards"] = "linesight"
+    if out["iqn_net"] not in ("wide", "classic"):
+        out["iqn_net"] = "wide"
     if out["iqn_device"] not in ("auto", "cpu", "cuda"):
         out["iqn_device"] = "auto"
     out["cam_w"] = min(max(4, out["cam_w"]), 64)

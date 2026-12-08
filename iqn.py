@@ -832,7 +832,8 @@ def train(cfg):
           + (" (gas+brake on)" if cfg["_iqn_modes"] == 4 else ""))
     freeze_iqn_rewards(cfg, run_dir)                          # new IQN v1 runs: Linesight rewards in rewards.json
     T.reward_notice(run_dir)
-    if cfg.get("algo") == "iqn" and not (run_dir / "rewards.json").exists()             and cfg.get("iqn_rewards", "linesight") != "settings":
+    if (cfg.get("algo") == "iqn" and not (run_dir / "rewards.json").exists()
+            and cfg.get("iqn_rewards", "linesight") != "settings"):
         bonus = [f"{lab} {float(cfg.get(k, 0)):g}" for k, lab in
                  (("w_checkpoint", "checkpoint"), ("w_finish", "finish"), ("w_stuck", "stuck"), ("w_offzone", "off-zone"))
                  if float(cfg.get(k, 0) or 0)]
