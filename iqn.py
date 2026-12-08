@@ -226,11 +226,15 @@ class Replay:
         self.p[j] = self.pm[0]
         self.i, self.n = (j + 1) % self.cap, min(self.n + 1, self.cap)
 
-    def sample(self, b, idx=None):
+    def sample_raw(self, b, idx=None):
+        """Like sample(), but the observations stay float16 (the learner converts them on the device)."""
         if idx is None:
             idx = np.random.randint(0, self.n, b)
-        return (self.o[idx].astype(np.float32), self.a[idx], self.r[idx], self.k[idx], self.o2[idx].astype(np.float32),
-                self.end[idx], self.c[idx])
+        return self.o[idx], self.a[idx], self.r[idx], self.k[idx], self.o2[idx], self.end[idx], self.c[idx]
+
+    def sample(self, b, idx=None):
+        o, a, r, k, o2, end, c = self.sample_raw(b, idx)
+        return o.astype(np.float32), a, r, k, o2.astype(np.float32), end, c
 
 
 NM = [3]              # throttle modes of this IQN run (4 with iqn_gas_brake); set by layout_cfg()
@@ -583,6 +587,93 @@ def flat_to_sd(net, flat):
     return sd
 
 
+# one learner update, split out of learner_proc (same math: targets, loss, PER priorities + IS weights, Adam with
+# grad clip, soft target update, input statistics). What changed is where the work runs: float16 observations go to
+# the device as they are, the time-left column, R, the bootstrap discount and the action are one packed copy, and the
+# loss / mean Q stay on the device until flush_stats() (every PUBLISH_EVERY updates; the averages are the same).
+def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, tl_ls, st, dev):
+    """st: {'ctr': shared counters, 'cum': PER cumulative sum, 'acc': device [loss sum, q sum] since the last flush,
+    'n': updates since the flush, 'busy': update seconds since the flush, 'pars': (tgt params, net params)}.
+    Returns the loss as a device tensor (not synced)."""
+    ctr = st["ctr"]
+    b0 = time.perf_counter()
+    gamma = gamma_at(cfg, steps)
+    idx = isw = None
+    if per:                                                     # prioritized replay: P(i) ~ p_i (= |TD|^alpha)
+        nb = buf.n
+        if st["cum"] is None or ctr[2] % PER_REFRESH == 0 or len(st["cum"]) != nb:
+            st["cum"] = np.cumsum(buf.p[:nb], dtype=np.float64)    # refreshed every few updates (cheap enough)
+        idx, w = per_sample(buf.p, st["cum"], BATCH, sched(PER_BETA, steps), np.random)
+        isw = torch.from_numpy(w).to(dev)
+    with rlock:
+        o16, ac, r, k, o216, end, c = buf.sample_raw(BATCH, idx)
+    tau = sample_tau(H, BATCH, tl_ls)                          # time left in this sample's mini-race
+    # horizon "minirace" (Linesight, new runs): a mini-race that ends inside these k steps stops there (no
+    # bootstrap). "bootstrap" (runs from before): such a sample takes its full k steps and bootstraps.
+    # a failed race keeps paying the time cost for the rest of its mini-race (giving up never pays)
+    R, boot, gk, left2 = nstep_target(r, k, end, c, tau, gamma, H, horizon)
+    # one packed host array -> one copy: [R, gamma^k * boot, time left / H, time left after / H, action]
+    small = np.empty((BATCH, 5), np.float32)
+    small[:, 0], small[:, 1] = R, gk
+    small[:, 2], small[:, 3], small[:, 4] = tau / H, left2 / H, ac
+    sm = torch.from_numpy(small).to(dev)
+    if dev == "cpu":                                           # float16 -> float32 is slow on most CPUs: convert here
+        o16, o216 = o16.astype(np.float32), o216.astype(np.float32)
+    x = torch.cat([torch.from_numpy(o16).to(dev).float(), sm[:, 2:3]], 1)      # on the GPU: float16 copy, converted there
+    x2 = torch.cat([torch.from_numpy(o216).to(dev).float(), sm[:, 3:4]], 1)
+    ac_t = sm[:, 4].long()
+    for g in opt.param_groups:
+        g["lr"] = sched(LR, steps)
+    with torch.no_grad():
+        z2 = boot_z(net, tgt, x2)
+        tgt_z = sm[:, 0:1] + sm[:, 1:2] * z2
+    taus = torch.rand(BATCH, N_Q, device=dev)
+    z = net(x, taus).gather(2, ac_t[:, None, None].expand(-1, N_Q, 1)).squeeze(2)
+    td = tgt_z[:, None, :] - z[:, :, None]
+    hub = torch.where(td.abs() <= KAPPA, 0.5 * td ** 2 / KAPPA, td.abs() - 0.5 * KAPPA)
+    sample_loss = ((taus[:, :, None] - (td.detach() < 0).float()).abs() * hub).sum(1).mean(1)
+    loss = (sample_loss * isw).mean() if isw is not None else sample_loss.mean()
+    opt.zero_grad()
+    loss.backward()
+    nn.utils.clip_grad_norm_(net.parameters(), 30.0)
+    opt.step()
+    if per:                                                     # new priorities: mean |TD| of each sample (one copy)
+        pn = (td.detach().abs().mean((1, 2)).cpu().numpy().astype(np.float64) + PER_EPS) ** PER_ALPHA
+        buf.p[idx] = pn.astype(np.float32)
+        buf.pm[0] = max(float(buf.pm[0]), float(pn.max()))
+    if norm_on and ctr[2] % NORM_EVERY == 0:                   # input statistics from replay samples
+        net.norm.update(net.norm_part(x))
+        tgt.norm.load_state_dict(net.norm.state_dict())
+    ctr[1] += BATCH
+    ctr[2] += 1
+    if ctr[2] % 4 == 0:                                        # soft target update
+        with torch.no_grad():
+            tps, ps = st["pars"]
+            torch._foreach_mul_(tps, 0.98)
+            torch._foreach_add_(tps, ps, alpha=0.02)
+    acc = st["acc"]
+    acc[0] += loss.detach()
+    acc[1] += z.detach().mean()
+    st["n"] += 1
+    st["busy"] += time.perf_counter() - b0
+    return loss.detach()
+
+
+def flush_stats(st, stats, wlock):
+    """Moves the device-side loss / Q sums into the shared stats (one GPU->CPU read per window)."""
+    if not st["n"]:
+        return
+    t0 = time.perf_counter()
+    v = st["acc"].tolist()                                      # waits for the window's GPU work (counted as busy)
+    with wlock:
+        stats[0] += v[0]
+        stats[1] += v[1]
+        stats[2] += st["n"]
+        stats[3] += st["busy"] + (time.perf_counter() - t0)
+    st["acc"].zero_()
+    st["n"], st["busy"] = 0, 0.0
+
+
 # --- learner process ----------------------------------------------------------------------------------
 # ctr (int64): 0 steps driven (main writes), 1 samples learned, 2 updates, 3 weights version
 # stats (double): 0 loss sum, 1 q sum, 2 count, 3 busy seconds
@@ -679,10 +770,12 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
         publish()
         ready_evt.set()
         last_save = last_chk = time.time()
-        per, cum, norm_on = bool(cfg.get("_iqn_per")), None, bool(cfg.get("obs_norm", True))
+        per, norm_on = bool(cfg.get("_iqn_per")), bool(cfg.get("obs_norm", True))
         T.say("IQN: prioritized replay " + ("on (alpha 0.6, beta 0.4 -> 1)" if per else "off (uniform sampling)")
               + ", input normalisation " + ("on" if norm_on else "off"))
         horizon, tl_ls = cfg.get("_iqn_horizon", "bootstrap"), cfg.get("_iqn_tleft") == "linesight"
+        st = {"ctr": ctr, "cum": None, "acc": torch.zeros(2, device=dev), "n": 0, "busy": 0.0,
+              "pars": (list(tgt.parameters()), list(net.parameters()))}
         while not stop_evt.is_set():
             now = time.time()
             if now - last_chk > 2.0:
@@ -703,62 +796,11 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
             if buf.n < WARMUP or ctr[1] >= (steps - WARMUP) * cfg["iqn_reuse"]:
                 time.sleep(0.002)                         # ahead of the target: wait for more driving
                 continue
-            b0 = time.perf_counter()
-            gamma = gamma_at(cfg, steps)
-            idx = isw = None
-            if per:                                                     # prioritized replay: P(i) ~ p_i (= |TD|^alpha)
-                nb = buf.n
-                if cum is None or ctr[2] % PER_REFRESH == 0 or len(cum) != nb:
-                    cum = np.cumsum(buf.p[:nb], dtype=np.float64)       # refreshed every few updates (cheap enough)
-                idx, w = per_sample(buf.p, cum, BATCH, sched(PER_BETA, steps), np.random)
-                isw = torch.from_numpy(w).to(dev)
-            with rlock:
-                o, ac, r, k, o2, end, c = buf.sample(BATCH, idx)
-            tau = sample_tau(H, BATCH, tl_ls)                          # time left in this sample's mini-race
-            # horizon "minirace" (Linesight, new runs): a mini-race that ends inside these k steps stops there (no
-            # bootstrap), nothing after it counts. "bootstrap" (runs from before): such a sample takes its full k
-            # steps and bootstraps from the target net's value of the final state with a FULL mini-race left.
-            # a failed race keeps paying the time cost for the rest of its mini-race (giving up never pays)
-            R, boot, gk, left2 = nstep_target(r, k, end, c, tau, gamma, H, horizon)
-            x = torch.from_numpy(np.concatenate([o, (tau / H)[:, None]], 1).astype(np.float32)).to(dev)
-            x2 = torch.from_numpy(np.concatenate([o2, (left2 / H)[:, None]], 1).astype(np.float32)).to(dev)
-            for g in opt.param_groups:
-                g["lr"] = sched(LR, steps)
-            with torch.no_grad():
-                z2 = boot_z(net, tgt, x2)
-                tgt_z = (torch.from_numpy(R.astype(np.float32)).to(dev)[:, None]
-                         + torch.from_numpy(gk.astype(np.float32)).to(dev)[:, None] * z2)
-            taus = torch.rand(BATCH, N_Q, device=dev)
-            z = net(x, taus).gather(2, torch.from_numpy(ac).to(dev)[:, None, None].expand(-1, N_Q, 1)).squeeze(2)
-            td = tgt_z[:, None, :] - z[:, :, None]
-            hub = torch.where(td.abs() <= KAPPA, 0.5 * td ** 2 / KAPPA, td.abs() - 0.5 * KAPPA)
-            sample_loss = ((taus[:, :, None] - (td.detach() < 0).float()).abs() * hub).sum(1).mean(1)
-            loss = (sample_loss * isw).mean() if isw is not None else sample_loss.mean()
-            opt.zero_grad()
-            loss.backward()
-            nn.utils.clip_grad_norm_(net.parameters(), 30.0)
-            opt.step()
-            if per:                                                     # new priorities: mean |TD| of each sample
-                pn = (td.detach().abs().mean((1, 2)).cpu().numpy().astype(np.float64) + PER_EPS) ** PER_ALPHA
-                buf.p[idx] = pn.astype(np.float32)
-                buf.pm[0] = max(float(buf.pm[0]), float(pn.max()))
-            if norm_on and ctr[2] % NORM_EVERY == 0:                   # input statistics from replay samples
-                net.norm.update(net.norm_part(x))
-                tgt.norm.load_state_dict(net.norm.state_dict())
-            ctr[1] += BATCH
-            ctr[2] += 1
-            if ctr[2] % 4 == 0:                                        # soft target update
-                with torch.no_grad():
-                    for p, pt in zip(net.parameters(), tgt.parameters()):
-                        pt.mul_(0.98).add_(p, alpha=0.02)
-            if ctr[2] % PUBLISH_EVERY == 0:                            # fresh weights for the cars
+            learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, tl_ls, st, dev)
+            if ctr[2] % PUBLISH_EVERY == 0:                            # fresh weights for the cars, stats
                 publish()
-            lv, qv = loss.item(), float(z.detach().mean())
-            with wlock:
-                stats[0] += lv
-                stats[1] += qv
-                stats[2] += 1
-                stats[3] += time.perf_counter() - b0
+                flush_stats(st, stats, wlock)
+        flush_stats(st, stats, wlock)
         save()
         buf.close()
     except Exception as e:
