@@ -309,9 +309,12 @@ def layout_cfg(cfg, run_dir, quiet=False):
         ghost_in = bool(meta.get("ghost_in", True)) if have else bool(cfg.get("iqn_ghost_inputs", False))
     else:
         ghost_in = True
+    # recall inputs (IQN v1 only): fixed per run; new runs take the setting, existing runs keep iqn.json's (missing = off)
+    recall = bool(meta.get("recall", False)) if have else bool(cfg.get("recall", False))
+    recall = recall and cfg.get("algo") == "iqn"
     return dict(cfg, _iqn_levels=lv, _iqn_modes=nm, _iqn_per=per, _iqn_greedy=greedy, _iqn_horizon=lin["horizon"],
                 _iqn_cut=lin["cut"], _iqn_tleft=lin["tleft"], _iqn_spawn_greedy=lin["spawn_greedy"],
-                _ghost_in=ghost_in)
+                _ghost_in=ghost_in, _recall=recall)
 
 
 def algo_conflict(cfg, run_dir):
@@ -843,6 +846,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                                             "tleft": cfg.get("_iqn_tleft", "uniform"),
                                             "ghost_in": bool(cfg.get("_ghost_in", True)),
                                             "spawn_greedy": bool(cfg.get("_iqn_spawn_greedy", False)),
+                                            "recall": bool(cfg.get("_recall", False)),
                                             **({"net": cfg["_net"]} if cfg.get("_net") else {})})
         ctr[0], ctr[1], ctr[2] = steps0, max(0, steps0 - WARMUP) * cfg["iqn_reuse"], 0
         buf = SharedReplay(cfg["iqn_buffer"], dim, names=rnames)
@@ -975,6 +979,8 @@ def train(cfg):
           + (" (gas+brake on)" if cfg["_iqn_modes"] == 4 else ""))
     if cfg["algo"] == "iqn" and not cfg["_ghost_in"]:
         T.say("IQN: the driver does not see the ghost (new runs; Linesight-style)")
+    if cfg.get("_recall"):
+        T.say("Recall inputs on: what the car did 0.5-2 s ago")
     freeze_iqn_rewards(cfg, run_dir)                          # new IQN v1 runs: Linesight rewards in rewards.json
     T.reward_notice(run_dir)
     if (cfg.get("algo") == "iqn" and not (run_dir / "rewards.json").exists()

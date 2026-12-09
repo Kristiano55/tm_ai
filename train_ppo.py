@@ -198,12 +198,22 @@ def n_modes_of(space):
     return int(space.high[1]) + 1 if isinstance(space, spaces.Box) else int(space.nvec[1])
 
 
+def run_recall(cfg, run_dir):
+    """Recall inputs are fixed for the life of a run: a run with a model keeps what its levels.json says (missing =
+    off, so older runs resume unchanged); a new run takes the 'recall' setting."""
+    rd = Path(run_dir)
+    if any((rd / f).exists() for f in ("latest.zip", "champion.zip")):
+        return bool(read_json(rd / "levels.json").get("recall", False))
+    return bool(cfg.get("recall", False))
+
+
 def migrate(run_dir, cfg, env):
     """If the steering levels or the observation layout changed since the checkpoints were saved,
     convert them (latest + champion) so training continues instead of starting over."""
     from stable_baselines3 import PPO
     new_levels = STEER_LEVELS[cfg["steer_mode"]]
-    new_base = TMEnv.N_BASE + (N_DEPTH if depth_on(cfg) else 0)          # + the depth picture when on
+    recall = bool(cfg.get("_recall"))
+    new_base = TMEnv.N_BASE + (N_RECALL if recall else 0) + (N_DEPTH if depth_on(cfg) else 0)  # recall, then depth
     lv_file = run_dir / "levels.json"
     saved = read_json(lv_file)
     old_levels = np.array(saved.get("steer", STEER_LEVELS["uniform"].tolist()))
@@ -233,7 +243,7 @@ def migrate(run_dir, cfg, env):
                 p.replace(run_dir / f"{name}.unconverted.zip")
                 say(f"Could not convert {name}.zip ({str(e)[:80]}); moved aside, starting fresh.")
     write_json(lv_file, {"steer": new_levels.tolist(), "obs_base": new_base, "modes": new_modes, "obs_dim": new_dim,
-                         "policy": tag, "ticks": int(cfg["ticks_per_step"])})
+                         "policy": tag, "ticks": int(cfg["ticks_per_step"]), "recall": recall})
 
 
 # --- champion tests, dashboard events, stop conditions ----------------------------------------
@@ -841,6 +851,9 @@ def train(cfg):
     if lap_limit_warning(cfg, run_dir):
         say("Warning: " + lap_limit_warning(cfg, run_dir))
     from_base = None if base else start_from_base(cfg, run_dir)
+    cfg = dict(cfg, _recall=run_recall(cfg, run_dir))          # after a base copy: its levels.json decides
+    if cfg["_recall"]:
+        say("Recall inputs on: what the car did 0.5-2 s ago")
     pnorm = float(cfg["progress_norm_m"]) if (base or (run_dir / "base.json").exists()) else 0.0
     specs, maps = setup_cars(cfg, run_dir, pnorm)
     if not base:
