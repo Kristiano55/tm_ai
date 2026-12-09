@@ -113,6 +113,9 @@ def export_pack(cfg, source, out_dir, author="anonymous", wr=None, note=""):
     arrays, mmeta = _policy_arrays(model_zip)
     lv = T.read_json(rd / "levels.json")
     mmeta.update(steer_levels=lv.get("steer"), obs_base=lv.get("obs_base"))
+    if mmeta["obs_base"] == T.TMEnv.N_BASE + T.N_DEPTH:
+        raise SystemExit("This run uses the depth picture: packs don't carry it yet (turn 'Depth picture' off, train "
+                         "once so the model converts, then export).")
     if mmeta["obs_base"] != T.TMEnv.N_BASE or lv.get("obs_dim") != T.TMEnv.N_BASE + 41 + T.N_PRIV:
         raise SystemExit("This run's model uses an older input layout: train it once with this version, then export.")
     files["model.npz"] = _npz_bytes(arrays)

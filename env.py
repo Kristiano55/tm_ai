@@ -193,6 +193,31 @@ def cut_loops(path, cell=4.0, gap=20):
             out.append(p)
         seen.setdefault(c, len(out) - 1)
     return np.asarray(out)
+# Depth picture (depth_view, PPO only; tickgym 1.2 / TICK 3.5): a small 32 x 8 image of the collision world ahead,
+# rendered from the car's roof, looking a little down. Each pixel = how close the first surface is (log scale,
+# 1 = right in front, 0 = nothing within DEPTH_R). Appended at the END of the non-lidar block (new inputs start at 0
+# weight = same driving after the conversion).
+DEPTH_W, DEPTH_H, DEPTH_FOV, DEPTH_R = 32, 8, 140.0, 150.0
+DEPTH_POS, DEPTH_LOOK = (0.0, 1.2, 0.0), (0.0, -0.15, 1.0)
+N_DEPTH = DEPTH_W * DEPTH_H
+
+
+def depth_on(cfg):
+    """Whether this config's cars feed the depth picture (PPO only; IQN keeps its layout)."""
+    return bool(cfg.get("depth_view", False)) and cfg.get("algo") not in ("iqn", "iqn2")
+
+
+def depth_ok():
+    """tickgym can render (1.2+, needs TICK 3.5)."""
+    import tickgym
+    return hasattr(tickgym, "look_rotation")
+
+
+def fit_depth(cfg, model):
+    """cfg with depth_view matching a saved PPO model's input layout (driving / transfer of models trained with or
+    without the depth picture, whatever Settings say now)."""
+    n = int(model.observation_space.shape[0])
+    return dict(cfg, depth_view=n == TMEnv.N_BASE + N_DEPTH + 41 + N_PRIV)
 
 
 class TMEnv(gym.Env):
@@ -245,6 +270,9 @@ class TMEnv(gym.Env):
         self.hist = []
         self.extra = bool(cfg["extra_obs"])
         self.lidar_every = max(1, int(cfg.get("lidar_every", 1)))    # >1: scan every N steps, reuse it in between
+        self.depth = depth_on(cfg)
+        self.N_BASE = TMEnv.N_BASE + (N_DEPTH if self.depth else 0)   # the depth picture ends the non-lidar block
+        self._depth, self._depth_warned = np.zeros(N_DEPTH, np.float32), False
         self._scan, self._scan_n = None, 0
         self.tm = {"tick": 0.0, "obs": 0.0, "env": 0.0, "n": 0}        # time spent per part, this lap (profiling)
         self.groups = GROUPS_EXTRA if self.extra else GROUPS
@@ -255,6 +283,12 @@ class TMEnv(gym.Env):
         self._smax, self._smax_n, self._fr_built, self._dfin = 0.0, 0, 0.0, 1e9
         self.mid_every = max(20, int(cfg["mid_start_every_s"] * 100 / cfg["ticks_per_step"]))
         self.spawn_next = False                 # set by the car process: next lap starts at the spawn (IQN greedy lap)
+        # mid-start shake (training only): after restoring a start point, drive 0..mid_jitter_s of the snapshot's last
+        # action + steering noise, so the same snapshot doesn't hand every lap the identical state. 0 = off (old)
+        # iqn2: no shake (its frontier start prefix would miss the shake steps)
+        self.jit_s = float(cfg.get("mid_jitter_s", 0.5)) if role == "training" and cfg.get("algo") != "iqn2" else 0.0
+        self.jit_steer = float(cfg.get("mid_jitter_steer", 25.0))
+        self.shake_n = 0
         self.starts, self.fails, self._ca_m, self.start_i, self.acts = [], np.zeros(0), "unset", None, []
         self.start_focus = float(cfg.get("start_focus", 0.5))
         self.tloss, self._seg_k, self._seg_phi = np.zeros(0), None, 0.0
@@ -389,6 +423,7 @@ class TMEnv(gym.Env):
             if self.iqn2 and len(src) > every * limit:        # long drives: spread the snapshots over all of it
                 every = int(np.ceil(len(src) / limit))
             self._src_acts, self._src_path = [tuple(a) for a in acts], [list(self.g.reset(seed=0).vehicle.position)]
+            off = int(self.np_random.integers(0, every)) if self.jit_s > 0 else 0   # new spots per rebuild
             for i, (steer, mode) in enumerate(src):
                 t = self.g.step(self.ticks, steer=int(steer), accelerate=int(mode) in GAS, brake=int(mode) in BRAKE)
                 pa = np.concatenate([[steer / 127.0], MODE_VEC[int(mode)], pa[:4]])
@@ -396,7 +431,7 @@ class TMEnv(gym.Env):
                     self._src_path.append(list(t.vehicle.position))
                 if t.finished:
                     break
-                if (i + 1) % every == 0 and len(self.starts) < limit:
+                if (i + 1 + off) % every == 0 and len(self.starts) < limit:
                     self.starts.append({"snap": self.g.snapshot(), "taken": int(t.race.checkpoints_taken),
                                         "speed": float(t.vehicle.speed), "pa": pa.copy(), "n": i + 1,
                                         "pos": np.asarray(t.vehicle.position, dtype=np.float64)})
@@ -420,10 +455,42 @@ class TMEnv(gym.Env):
         except Exception:                       # snapshots unsupported / limit reached: train without
             self.starts, self.fails = self.starts[:len(self.fails)] if len(self.fails) else [], self.fails
 
+    SHAKE_MODE_P = {3: (0.6, 0.25, 0.15), 4: (0.6, 0.2, 0.1, 0.1)}     # random shake modes: mostly gas
+
+    def _shake(self, st, t0):
+        """0..mid_jitter_s of driving after a restored start point: the snapshot's last action (st["pa"]) with
+        N(0, mid_jitter_steer) steering noise and a 15 % chance per step of a random (gas-biased) throttle mode. No reward
+        or stats: the lap starts from the final state (pa / pa_old / prev_speed / taken). If the shake finishes, gets
+        slow (< 1.5 m/s) or passes the next checkpoint, the start point is restored again without shake."""
+        rng = self.np_random
+        n = int(round(rng.random() * self.jit_s * 100.0 / self.ticks))
+        if n <= 0:
+            return t0
+        pa, pa_old = st["pa"].copy(), getattr(self, "pa_old", np.zeros(12)).copy()
+        base = float(pa[0]) * 127.0
+        mv = pa[1:4]
+        mode0 = next((m for m in range(self.n_modes) if np.array_equal(MODE_VEC[m], mv)), 0)
+        pm = np.asarray(self.SHAKE_MODE_P.get(self.n_modes, (1.0,) + (0.0,) * (self.n_modes - 1)))
+        t = t0
+        for _ in range(n):
+            steer = int(np.clip(np.round(base + rng.normal(0.0, self.jit_steer)), -127, 127))
+            mode = int(rng.choice(self.n_modes, p=pm / pm.sum())) if rng.random() < 0.15 else mode0
+            t = self.g.step(self.ticks, steer=steer, accelerate=mode in GAS, brake=mode in BRAKE)
+            pa_old = np.concatenate([pa[4:8], pa_old[:8]])
+            pa = np.concatenate([[steer / 127.0], MODE_VEC[mode], pa[:4]])
+            slowed = float(t.vehicle.speed) < 1.5 <= float(st["speed"])  # a slow start point (hairpin) may stay slow
+            if t.finished or int(t.race.checkpoints_taken) != int(st["taken"]) or slowed:
+                return self.g.restore(st["snap"])         # shook into trouble: plain start point instead
+        self.shake_n = n
+        self.pa, self.pa_old = pa, pa_old
+        self.prev_speed, self.taken = float(t.vehicle.speed), int(t.race.checkpoints_taken)
+        return t
+
     def _starts_from_record(self, rec, limit):
         acts = sorted((Action(max(0, int(a.tick)), a.kind, a.value) for a in rec), key=lambda a: a.tick)
         self.g.reset(seed=0)
-        i, k, n0 = 0, 0, len(self.starts)
+        i, n0 = 0, len(self.starts)
+        k = int(self.np_random.integers(0, self.mid_every)) if self.jit_s > 0 else 0   # random offset per rebuild
         while len(self.starts) - n0 < limit:
             hi = self.g.next_tick + self.ticks
             win = []
@@ -573,6 +640,28 @@ class TMEnv(gym.Env):
             pass
         self.g = self.session.connect(self.groups, self.lidar if self.lidar_every == 1 else None, timeout=20)
         self._scan = None
+        if self.depth and not hasattr(self.g, "render"):
+            raise RuntimeError("The depth picture (depth_view) needs tickgym 1.2 and TICK 3.5: run "
+                               "'python -m pip install -U tickgym' (or turn depth_view off).")
+
+    def _read_depth(self):
+        """The depth picture at the car's current pose (one extra TICK round trip). A refused render (GymError) gives
+        an empty picture once logged; connection errors end the lap like a step's."""
+        import tickgym
+        if not hasattr(self, "_depth_rot"):
+            self._depth_rot = tickgym.look_rotation(DEPTH_LOOK)
+        try:
+            r = self.g.render(DEPTH_W, DEPTH_H, fov_degrees=DEPTH_FOV, radius_m=DEPTH_R, position=DEPTH_POS,
+                              rotation=self._depth_rot, frame=tickgym.RayFrame.CAR,
+                              outputs=tickgym.RenderOutput.DISTANCE)
+            d = np.asarray(r.distance, dtype=np.float32).reshape(-1)
+            d = np.where(np.isfinite(d), np.clip(d, 0.0, DEPTH_R), DEPTH_R)
+            self._depth = (1.0 - np.log1p(d) / np.log1p(DEPTH_R)).astype(np.float32)
+        except getattr(tickgym, "GymError", ()) as e:
+            self._depth = np.zeros(N_DEPTH, np.float32)
+            if not self._depth_warned:
+                self._depth_warned = True
+                say(f"[{self.role}] depth picture refused by TICK ({str(e)[:100]}); feeding an empty picture")
 
     def _read_lidar(self, t, fresh=False):
         """(hit, distance) of the lidar rays: from the step's own scan, or with lidar_every > 1 from a separate
@@ -588,6 +677,8 @@ class TMEnv(gym.Env):
         self._lid = (hit, np.where(hit, np.asarray(sc.distance, dtype=np.float32), self.ray_range))
         mat = getattr(sc, "material_id", None)
         self._lid_mat = np.asarray(mat, dtype=np.int64) if mat is not None else np.zeros(len(hit), np.int64)
+        if self.depth:
+            self._read_depth()
         return self._lid
 
     def _read_weights(self):
@@ -965,6 +1056,8 @@ class TMEnv(gym.Env):
         f += list(self.pa_old)
         f.append(self._difficulty())                                 # section failure rate (exploration focus)
         f += list(self._surface(t))                                  # what the wheels are on, what is ahead, ice
+        if self.depth:
+            f += list(self._depth)                                   # depth picture ahead (end of the non-lidar block)
         hit, dist = self._lid
         f += list(np.minimum(dist, self.ray_range) / self.ray_range)
         if self.cam_n:                                               # camera surfaces: vocab slot, 0 = no hit
@@ -1002,6 +1095,7 @@ class TMEnv(gym.Env):
         self.pa = np.zeros(8)
         self.mem = [[0.0, 0.0, 0.0]] * self.N_HIST
         self.pa_old = np.zeros(12)
+        self.shake_n = 0
         self.sbuf, self.pbuf, self.nbuf, self.far, self.stall = [], [], [], 0, 0
         self.np_n = max(2, self.NP_TICKS // self.ticks)       # steps in the no-progress window (4 s)
         self.limit = self._limit_ticks()
@@ -1024,6 +1118,9 @@ class TMEnv(gym.Env):
                 if self.iqn2 and st.get("n"):          # what led here: the frontier drive's first n steps
                     self._prefix = list(self._src_acts[:st["n"]])
                     self._prefix_path = list(self._src_path[:st["n"]])
+                self.shake_n = 0
+                if self.jit_s > 0:
+                    t = self._shake(st, t)
             except Exception:                   # snapshot lost: fall back to a normal start
                 self.starts, self.fails, self._ca_m = [], np.zeros(0), None
                 t = self.g.reset(seed=0)
@@ -1177,6 +1274,7 @@ class TMEnv(gym.Env):
                     pass
         info = {"finished": bool(t.finished), "race_ms": int(t.race.race_time_ms),
                 "cp": taken, "tick": tick, "end": end, "mid": self.start_i is not None, "cp0": self.cp0,
+                "shake": self.shake_n if self.start_i is not None else 0,
                 "secs_wr": list(self.sec_wr), "map": self.slug, "pool": 1 if self.pool_car else 0,
                 "n_seg": int(self.n_seg),
                 "x": round(float(pos[0]), 1), "z": round(float(pos[2]), 1)}

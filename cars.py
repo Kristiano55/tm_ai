@@ -354,8 +354,11 @@ def bench(cfg):
     raise_priority(tick_too=True)
     results, rng = [], np.random.default_rng(0)
 
-    def run(n, lidar_every):
-        pool = CarPool(dict(cfg, mid_start_p=0.0, iqn_mid_start_p=0.0, lidar_every=lidar_every), run_dir, n, coverage=False)
+    def run(n, lidar_every, depth=None):
+        c = dict(cfg, mid_start_p=0.0, iqn_mid_start_p=0.0, lidar_every=lidar_every)
+        if depth is not None:
+            c["depth_view"] = depth
+        pool = CarPool(c, run_dir, n, coverage=False)
         try:
             for i in range(n):
                 pool.send(i, [rng.uniform(-0.2, 0.2) if pool.analog else rng.integers(8, 13), 0])
@@ -383,7 +386,7 @@ def bench(cfg):
         say(f"  {n:2d} cars: {rec['steps_s']:7.0f} steps/s = {rec['x']:5.1f}x real time "
             f"(TICK {rec['car_ms']['tick']:.1f} ms per step)")
     best = max(results, key=lambda r: r["x"]) if results else None
-    other = None
+    other = dother = None
     if best:
         le = 2 if cfg["lidar_every"] == 1 else 1
         try:
@@ -393,8 +396,18 @@ def bench(cfg):
             other = {"lidar_every": le, **other}
         except Exception as e:
             say(f"  lidar comparison failed ({str(e)[:100]})")
+        if cfg.get("algo") != "iqn" and depth_ok():          # what the depth picture costs (PPO)
+            dv = not depth_on(cfg)
+            try:
+                dep = run(best["cars"], cfg["lidar_every"], dv)
+                say(f"  {best['cars']} cars with the depth picture {'on' if dv else 'off'}: {dep['x']:.1f}x real time "
+                    f"(vs {best['x']:.1f}x with it {'on' if not dv else 'off'})")
+                dother = {"depth_view": dv, "x": dep["x"], "base_x": best["x"]}
+            except Exception as e:
+                say(f"  depth picture comparison failed ({str(e)[:100]})")
         say(f"Suggestion: {best['cars']} cars ({best['x']:.1f}x real time). Leave ~3 CPU threads for the learner, "
             "the tester and Windows.")
     write_json(run_dir / "bench.json", {"t": time.time(), "results": results, "best": best and best["cars"],
-                                        "lidar_every": cfg["lidar_every"], "lidar_other": other})
+                                        "lidar_every": cfg["lidar_every"], "lidar_other": other,
+                                        "depth_other": dother})
     return best

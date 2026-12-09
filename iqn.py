@@ -1107,7 +1107,8 @@ def train(cfg):
             g, rk = bool(greedy_lap[i]), bool(risk_lap[i])
             log(k="lap", ms=int(info["race_ms"]) if fin else None, cp=int(info.get("cp", 0)),
                 end=info.get("end", ""), mid=1 if info.get("mid") else 0, x=info.get("x"), z=info.get("z"),
-                **({"ast": info["ast"]} if info.get("ast") else {}), **({"greedy": 1} if g else {}),
+                **({"ast": info["ast"]} if info.get("ast") else {}), **({"shake": info["shake"]} if info.get("shake") else {}),
+                **({"greedy": 1} if g else {}),
                 **({"risk": 1} if rk else {}), rnd=int(lap_rnd[i]))
             guard.add(info, time.time(), greedy=g)
             guard.check(time.time())

@@ -265,6 +265,8 @@ const I={step:1}, F={
  collapse_guard:['Collapse guard','If the finish rate of full laps (IQN: no-random laps) falls from 60 % or more to under 25 % for 10 minutes, it restores the last good target line and the champion driving. At most once an hour. Picked up at start.','checkbox',{more:1}],
  promote_min_finish:['Champion needs finishes','A champion test time only counts if at least this share of its tries finished (0.5 = half). Stops one lucky try from becoming the target for every car.','number',{min:0,max:1,step:0.05,more:1}],
  own_line_s:['Own line from (s to PB)','With a PB file: once the champion is within this many seconds of your PB, the whole target line, ghost and mid-track starts follow the champion\'s own route (rebuilt with every new champion); back to your PB line if it falls further behind. 0 = always your PB line.','number',{min:0,max:60,step:0.1}],
+ mid_jitter_s:['Start shake (s)','Mid-track starts only: after restoring a start point, drive 0 to N seconds of the snapshot\'s last input with steering noise, so laps don\'t all begin from the identical state. 0 = exact snapshot (old behaviour).','number',{min:0,max:3,step:0.1,more:1}],
+ mid_jitter_steer:['Start shake steering','Steering noise of that shake (spread, out of 127).','number',{min:0,max:127,step:1,more:1}],
  mid_start_p:['Mid-track starts','Share of laps that start partway along the champion lap (after the first finish). 0 = off.','number',{min:0,max:1,step:0.05}],
  mid_start_every_s:['Start spacing (s)','Mid-track start points every N s of the champion lap.','number',{min:0.5,max:60,step:'any'}],
  sec_fallback:['Section fallback','With a PB/WR line: where most laps fail, chase the AI\'s own route in that section.','checkbox'],
@@ -308,6 +310,7 @@ const I={step:1}, F={
  iqn_rollback:['Rollback','IQN: roll back to the champion after bad tests.','checkbox',{iqn:1}],
  iqn_device:['Learner device','Auto = GPU if PyTorch has CUDA, else CPU.','select',{iqn:1,opts:[['auto','Auto'],['cpu','CPU'],['cuda','GPU (CUDA)']]}],
  analog_steer:['Analog steering','PPO: steer anywhere from -127 to 127 (like a pad) instead of 21 fixed levels. Old runs convert and drive the same at first. Off = the 21 levels. IQN always uses levels.','checkbox'],
+ depth_view:['Depth picture','PPO: the AI also sees a small 32 x 8 depth picture of the track ahead (walls, drops, ramps, up to 150 m), drawn by TICK. Needs tickgym 1.2 + TICK 3.5. Each step gets one extra TICK call: run the Benchmark, it compares on/off. Old runs convert and drive the same at first; turning it off again converts back (the depth part is forgotten). IQN ignores it.','checkbox'],
  gas_brake:['Gas + brake mode','PPO: a 4th throttle choice, gas and brake held together (drifts). Old runs convert: their driving stays the same at first. IQN ignores it.','checkbox'],
  sil_weight:['Self-imitation','PPO: learn again from the AI\'s own top-20 laps where they beat its current estimate. 0 = off.','number',{min:0,max:2,step:'any'}],
  aux_weight:['Aux heads','PPO: extra training targets (wall hit soon, time to next CP, wheels grounded). Training only. 0 = off.','number',{min:0,max:2,step:'any'}],
@@ -318,8 +321,8 @@ const SECTIONS=[
  ['cars','Cars & speed',['envs','ticks_per_step','time_limit_min','max_lap_seconds','lidar_every']],
  ['rew','Rewards',['w_progress','w_time','w_checkpoint','w_finish','w_stuck','w_offzone','ghost_weight','ghost_window_s','w_hit','w_hit_ramp']],
  ['tests','Champion tests',['test_every_laps','test_tries','test_tries_close','stop_at_pb','test_close_s','rollback_after','rollback_margin_s','promote_min_finish','target_check','collapse_guard']],
- ['line','Track & line',['line_refresh_s','own_line_s','mid_start_p','start_focus','mid_start_every_s','sec_fallback','cut_behind_s']],
- ['learn','Learning (PPO)',['horizon_s','decay_steps','obs_norm','analog_steer','gas_brake','sil_weight','aux_weight']],
+ ['line','Track & line',['line_refresh_s','own_line_s','mid_start_p','start_focus','mid_start_every_s','mid_jitter_s','mid_jitter_steer','sec_fallback','cut_behind_s']],
+ ['learn','Learning (PPO)',['horizon_s','decay_steps','obs_norm','analog_steer','gas_brake','depth_view','sil_weight','aux_weight']],
  ['base','Base driver',['base_name','map_pool','pool_rotate_laps','pool_cars','progress_norm_m']],
  ['hub','Sharing (hub)',['github_user','github_token','maps_folder','hub_repo','hub_index_url','hub_benchmark_url']],
  ['note','Notifications',['discord_webhook','discord_every_min']],
@@ -527,6 +530,7 @@ function drawTime(s){
   const b=s.bench; if(b&&b.results&&b.results.length){
     let t='Benchmark: '+b.results.map(r=>`${r.cars} cars ${r.x}x`).join(' · ')+` → best ${b.best} cars.`;
     if(b.lidar_other) t+=` Lidar every ${b.lidar_other.lidar_every} step(s): ${b.lidar_other.x}x (setting now ${b.lidar_every}).`;
+    if(b.depth_other) t+=` Depth picture ${b.depth_other.depth_view?'on':'off'}: ${(+b.depth_other.x).toFixed(1)}x (vs ${(+b.depth_other.base_x).toFixed(1)}x ${b.depth_other.depth_view?'off':'on'}).`;
     $('bTxt').textContent=t }
 }
 /* opt.xr = [x0, x1] shows only that part of the x axis (zoom); layers with .info (a label per point) are hoverable */

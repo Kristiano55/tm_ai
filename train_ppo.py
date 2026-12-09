@@ -121,13 +121,16 @@ def interp_rows(old_levels, rows, new_levels):
     return out
 
 
-def widen_columns(w_old, old_base, new_base, new_dim):
-    """First-layer weights for a longer observation: old columns keep their place, new features start at 0
-    (so the network behaves exactly as before until it learns to use them)."""
-    out = np.zeros((w_old.shape[0], new_dim), dtype=w_old.dtype)
-    out[:, :old_base] = w_old[:, :old_base]
-    n_tail = w_old.shape[1] - old_base                       # the lidar block
-    out[:, new_base:new_base + n_tail] = w_old[:, old_base:]
+def widen_columns(w_old, old_base, new_base, new_dim, fill=0.0):
+    """First-layer weights (or per-input ObsNorm stats, 1-D) for another observation layout: the shared non-lidar
+    columns keep their place, the tail (lidar + privileged) moves with the block's end, new features start at `fill`
+    (weights 0: the network behaves exactly as before until it learns to use them). A shorter block (depth picture
+    turned off) drops its last columns."""
+    out = np.full(w_old.shape[:-1] + (new_dim,), fill, dtype=w_old.dtype)
+    k = min(old_base, new_base)
+    out[..., :k] = w_old[..., :k]
+    n_tail = w_old.shape[-1] - old_base                      # the lidar block (+ privileged inputs)
+    out[..., new_base:new_base + n_tail] = w_old[..., old_base:]
     return out
 
 
@@ -143,6 +146,10 @@ def transfer_policy(old, new, old_levels, new_levels, old_base=N_BASE0, new_base
             sd_new[k] = v.clone()
         elif v.ndim == 2 and k.endswith(".0.weight") and sd_new[k].shape[0] == v.shape[0]:
             wide = widen_columns(v.cpu().numpy(), old_base, new_base, int(sd_new[k].shape[1]))
+            sd_new[k] = torch.tensor(wide, dtype=sd_new[k].dtype)
+        elif k in ("obs_norm.mean", "obs_norm.var") and v.ndim == 1:   # input stats follow their columns
+            wide = widen_columns(v.cpu().numpy(), old_base, new_base, int(sd_new[k].shape[0]),
+                                 fill=0.0 if k.endswith("mean") else 1.0)
             sd_new[k] = torch.tensor(wide, dtype=sd_new[k].dtype)
     n_old = len(old_levels)
     for part in ("weight", "bias"):
@@ -195,7 +202,8 @@ def migrate(run_dir, cfg, env):
     """If the steering levels or the observation layout changed since the checkpoints were saved,
     convert them (latest + champion) so training continues instead of starting over."""
     from stable_baselines3 import PPO
-    new_levels, new_base = STEER_LEVELS[cfg["steer_mode"]], TMEnv.N_BASE
+    new_levels = STEER_LEVELS[cfg["steer_mode"]]
+    new_base = TMEnv.N_BASE + (N_DEPTH if depth_on(cfg) else 0)          # + the depth picture when on
     lv_file = run_dir / "levels.json"
     saved = read_json(lv_file)
     old_levels = np.array(saved.get("steer", STEER_LEVELS["uniform"].tolist()))
@@ -543,7 +551,7 @@ def _make_callback(cfg, run_dir, tracker=None, maps=None, notice=None):
                     fin, pool_lap = bool(info.get("finished")), bool(info.get("pool"))
                     log(k="lap", ms=int(info["race_ms"]) if fin else None, cp=int(info.get("cp", 0)),
                         end=info.get("end", ""), mid=1 if info.get("mid") else 0, x=info.get("x"), z=info.get("z"),
-                        **({"ast": info["ast"]} if info.get("ast") else {}),
+                        **({"ast": info["ast"]} if info.get("ast") else {}), **({"shake": info["shake"]} if info.get("shake") else {}),
                         **({"map": info["map"]} if info.get("map") else {}), **({"pool": 1} if pool_lap else {}))
                     if not pool_lap and cfg.get("run_type") != "base":   # one map, its own laps only
                         self.guard.add(info, time.time())
@@ -823,6 +831,12 @@ def train(cfg):
     torch.set_num_threads(2)                                   # tiny MLP: more threads only slow it down
     raise_priority(tick_too=True)
     base = cfg["run_type"] == "base"
+    if depth_on(cfg):
+        if not depth_ok():
+            raise SystemExit("The depth picture (depth_view) needs tickgym 1.2 and TICK 3.5: run "
+                             "'python -m pip install -U tickgym', or turn 'Depth picture' off in Settings.")
+        say(f"Depth picture on: {DEPTH_W} x {DEPTH_H} pixels, {DEPTH_FOV:.0f} degrees wide, up to {DEPTH_R:.0f} m "
+            f"(+{N_DEPTH} inputs; a run trained without it converts with the same driving at first)")
     reward_notice(run_dir)
     if lap_limit_warning(cfg, run_dir):
         say("Warning: " + lap_limit_warning(cfg, run_dir))
@@ -982,6 +996,13 @@ def drive(cfg, model_path=None):
             raise SystemExit("Base run without pool maps.")
         cfg = cfgmod.map_cfg(cfg, cfg["map_pool"][0], cfg["progress_norm_m"])
         run_dir = run_dir / "maps" / cfg["_slug"]
+    mp = Path(model_path or run_dir / "champion.zip")
+    try:
+        model = PPO.load(str(mp), device="cpu") if mp.exists() else None
+    except Exception:                               # unloadable: the recorded lap can still be replayed
+        model = None
+    if model is not None:
+        cfg = fit_depth(cfg, model)                 # drive with the inputs the model was trained with
     env = TMEnv(cfg, run_dir, shorten=False, role="play")
     if not model_path:
         res = replay_champion(cfg, run_dir, env)
@@ -990,7 +1011,8 @@ def drive(cfg, model_path=None):
             env.close()
             return
         say("No recorded champion lap (champion_actions.json): driving the champion network instead.")
-    model = PPO.load(model_path or str(run_dir / "champion.zip"), device="cpu")
+    if model is None:
+        model = PPO.load(str(mp), device="cpu")
     say("Driving the champion (the lap is simulated in the background, the game window will not show it) ...")
     info = run_episode(env, model, read_json(run_dir / "best.json").get("champion_seed"))
     res = {"t": time.time(), "finished": bool(info["finished"]), "end": info["end"], "ms": None, "file": None}
@@ -1022,7 +1044,7 @@ def transfer(cfg, map_path, pb_file=""):
     d.mkdir(parents=True, exist_ok=True)
     prepare_guide(c, d)
     model = PPO.load(str(bd / "latest.zip"), device="cpu")
-    env = TMEnv(c, d, shorten=False, role="transfer test")
+    env = TMEnv(fit_depth(c, model), d, shorten=False, role="transfer test")
     if model.observation_space.shape != env.observation_space.shape:
         env.close()
         raise SystemExit("The base model uses an older input layout: train the base once with this version first.")

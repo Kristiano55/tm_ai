@@ -56,6 +56,9 @@ DEFAULTS = {
     "line_refresh_s": 0.2,
     "pb_file": "",             # your PB as a TICK input text file: traced once into a target line + timing (empty = off)
     "mid_start_p": 0.25,       # share of training laps that start partway along the champion's lap (0 = off)
+    "depth_view": False,       # PPO: 32 x 8 depth picture of what is ahead as inputs (tickgym 1.2 + TICK 3.5)
+    "mid_jitter_s": 0.5,       # mid-track starts: drive 0..N s of noisy last action after the restore (0 = exact snapshot)
+    "mid_jitter_steer": 25.0,  # steering noise of that shake (std, of 127)
     "mid_start_every_s": 2.0,  # spacing of those start points along the champion lap, seconds     # rebuild the reference line + ghost when the champion beats it by this much (0 = never)
     "run_type": "map",         # "map" = one map (run folder runs/<run>), "base" = shared driver over map_pool
     "base_name": "base",       # base runs live in runs/_base/<base_name>/ (one sub-folder per pool map)
@@ -231,6 +234,8 @@ def coerce(cfg):
     out["iqn_risk_laps"] = min(max(out["iqn_risk_laps"], 0.0), 1.0)
     out["minirace_s"] = min(max(out["minirace_s"], 1.0), 15.0)
     out["iqn_gamma_max"] = min(max(out["iqn_gamma_max"], 0.99), 1.0)
+    out["mid_jitter_s"] = min(max(out["mid_jitter_s"], 0.0), 3.0)
+    out["mid_jitter_steer"] = min(max(out["mid_jitter_steer"], 0.0), 127.0)
     out["start_focus"] = min(max(out["start_focus"], 0.0), 1.0)
     pool = []
     for e in out["map_pool"] if isinstance(out["map_pool"], list) else []:

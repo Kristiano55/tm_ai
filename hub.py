@@ -234,7 +234,7 @@ def drive_tries(cfg, model, man, files, uid, map_path, work):
     md = Path(work) / uid
     P.unpack_map(files, uid, md)
     c = cfgmod.map_cfg(cfg, {"map": map_path}, cfg["progress_norm_m"] if man.get("kind") == "base" or man.get("base_id") else 0)
-    env = T.TMEnv(c, md, shorten=False, role="verify")
+    env = T.TMEnv(dict(c, depth_view=False), md, shorten=False, role="verify")   # packs carry no depth picture
     if env.map_uid and env.map_uid != uid:
         env.close()
         raise pc.PackError(f"{map_path} has UID {env.map_uid}, not {uid}")

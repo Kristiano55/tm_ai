@@ -1,4 +1,4 @@
-tickgym
+tickgym>=1.1,<2
 numpy
 gymnasium
 stable-baselines3

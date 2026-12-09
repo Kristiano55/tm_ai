@@ -40,6 +40,14 @@ def _path(d):
     return [0.,0.,260.+d-200-l1-l2]
 from types import SimpleNamespace as NS
 class TransportError(Exception): pass
+class GymError(Exception): pass
+class RayFrame: CAR=1; WORLD=2
+class RenderOutput: COLOR=1; MATERIAL=2; DISTANCE=4
+# tickgym 1.2 render(): flat road 1.2 m below the camera (+ the TICKGYM_FAKE_WALL wall ahead); TICKGYM_FAKE_OLD=1
+# hides it (like tickgym 1.1 / TICK 3.0)
+_OLD=os.environ.get("TICKGYM_FAKE_OLD")=="1"
+if not _OLD:
+    def look_rotation(direction, up=(0.0,1.0,0.0)): return np.array([0,0,0,1],np.float32)
 class TelemetryGroup:
     RACE=1;VEHICLE=2;DRIVETRAIN=4;WHEELS=8;EFFECTS=16;RUNTIME=32
 class Ray:
@@ -129,6 +137,19 @@ class G:
     def _scan(s,n,z):
         hit=[1 if 32<=i<36 else 0 for i in range(n)]
         return NS(hit=hit,distance=[2.0 if h else 0 for h in hit],material_id=[s.mat(z+20) if h else 0 for h in hit])
+    def render(s,width,height,*,fov_degrees=90.0,radius_m=200.0,position=(0,0,0),rotation=(0,0,0,1),frame=1,outputs=4):
+        _wait(FAKE_MS/5)
+        vh=np.degrees(np.arctan(np.tan(np.radians(fov_degrees/2))*height/width))
+        el=np.radians(-8.5+vh*(1-2*(np.arange(height)+0.5)/height))[:,None]
+        az=np.radians(fov_degrees/2*(1-2*(np.arange(width)+0.5)/width))[None,:]
+        with np.errstate(divide="ignore"):
+            d=np.where(el<0,1.2/np.sin(-np.minimum(el,-1e-6)),np.inf)*np.ones_like(az)
+            ahead=d*np.cos(el)*np.cos(az)
+            if WALL and 0<WALL-s.z<radius_m:
+                dw=(WALL-s.z)/(np.cos(el)*np.cos(az))
+                d=np.where(ahead>WALL-s.z,dw,d)
+        d=np.where(d<=radius_m,d,np.inf).astype(np.float32)
+        return NS(distance=d,material=None,color=None)
     def raycast(s,rays):
         _wait(FAKE_MS/5); return s._scan(len(rays),_path(s.z)[2])
     info=NS(max_snapshots_per_session=64)
@@ -139,6 +160,7 @@ class G:
     def discard(s,*a): pass
     def export(s): return NS(finish_ms=s.tick*10,actions=list(getattr(s,"rec",[])))
     def close(s): pass
+if _OLD: del G.render
 class Client:
     def __init__(s,*a,**k): pass
     def open_map(s,m):

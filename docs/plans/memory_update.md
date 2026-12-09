@@ -1,101 +1,85 @@
-# Plan: memory update (2026-12-09)
+# Plan: memory update (2026-12-09, revised after an outside review)
 
-Goal: a better driver on caelid (champion 45.066 s, PB 44.10 s), and the AI should remember the last couple of
-seconds. Kris asked for this update himself, so it is an exception to the feature freeze. Build the smallest
-version that does the job, then prove it with an A/B run before trusting it.
+Goal: a better driver on caelid (champion 45.066 s, PB 44.10 s), with a memory of the last 2 s. Kris asked for this
+update himself, so it is an exception to the feature freeze. Build the smallest version, keep it OFF by default, and
+let an A/B on the real map decide whether it stays on. That matches Kris's own earlier memory note: "Off by default
+until it proves itself".
 
-## Where things stand
-- caelid_8 (IQN v1, wide net, grid8 picks): 45.066 s champion, best training lap 44.920 s. Gaps to the PB are in
-  S7, S8 and S10. In S7 and S8 even its own best section drives are 0.15 to 0.2 s slower, so it has not found the
-  PB's line there.
-- The network's inputs cover 0.25 s of history: 5 past steps of car state and 3 older actions. It cannot tell how it
-  entered a drift, a jump or a slide one or two seconds earlier.
-- Its action values are near-ties (gaps of 0.0001 to 0.0015 on half the champion's steps). Every start point is
-  an exact snapshot, so the driving is fragile: small input changes flip its choices.
-- `main` has 6 commits that `iqn2` lacks:
-  - Start shake (`mid_jitter_s` 0.5, PPO and IQN): practice starts are no longer exact snapshots. This targets
-    the fragility directly.
-  - Depth picture (PPO only, off by default).
-  - TICK 3.5 / tickgym 1.2 checks.
-  - Dashboard view work.
-  Merging `main` into `iqn2` gives conflicts in CLAUDE.md, config.py, dashboard.html, env.py, iqn.py and
-  rewards.py.
+## Changes after the review
+- **Merge `main` first** (start shake + depth picture) and fix it:
+  - `depth_on` ignores iqn2.
+  - The start shake is off for iqn2 (its frontier start prefix would miss the shake steps).
+  - caelid_8 gets the shake on its mid-track starts after the resume. This is intended: it targets the fragile
+    near-tie driving.
+- **Name:** `recall`, not mem. `TMEnv.N_MEM` and `self.mem` (the 5-step history) already exist.
+- **Smaller block:** 4 samples at 0.5 / 1.0 / 1.5 / 2.0 s ago. Each sample is:
+  - sideways speed / 30
+  - yaw rate / 5
+  - steer sent / 127
+  - speed / 100
+  That is `N_RECALL` = 16 floats. Gas, brake and wheel contact are left out: the last-action and wheel inputs
+  already carry them.
+- **New runs only, both algorithms, fixed per run:**
+  - Setting `recall` (default false) is read only when a run has no model yet.
+  - It is stored in levels.json (PPO) or iqn.json (IQN). A missing key means off, so existing runs never convert
+    and caelid_8 and every PPO run resume byte-identically.
+- **Placement:** after the surface block and BEFORE the depth picture. The depth picture stays the last optional
+  block, so `widen_columns` toggling depth still works. `fit_depth` must count recall.
+- **Mid-track starts:**
+  - `_shake` calls `g.step` directly, so it must push recall samples itself.
+  - The start points built from a replayed record store the last 2 s of samples (`st["recall"]`), and the
+    restore loads them.
+  - Lap start fills the samples with the spawn state.
+- **Packs:** refuse to export recall runs (like depth). No fingerprint bump.
+- **IQN v2:** recall is always off.
+- **A/B:** at least 2 seeds per arm.
 
-## Items
+## Helpers (4, low effort, separate files)
+Shared interface (fixed before they start):
+- `cfg["_recall"]` (bool) is set by the trainers. TMEnv reads `bool(cfg.get("_recall")) and algo != "iqn2"`.
+- The constant is `env.N_RECALL = 16`. The instance `self.N_BASE` grows by 16 when recall is on, before depth.
 
-### 0. Merge `main` into `iqn2` (me, before the helpers start)
-The helpers' code must sit on top of the start shake and the depth-picture input pattern. I resolve the
-conflicts myself and run the full test set. After this, `iqn2` holds everything and can later go to `main`.
+**A. env.py (+ tests/test_recall.py):**
+- A deque of per-step samples, fed in `reset`, `step`, `_shake`, and when start points are built and restored.
+- `fit_depth` -> `fit_layout(cfg, model)`. It sets both `depth_view` and `_recall` from the model's input count;
+  keep the `fit_depth` name as an alias for callers.
+- Test: the block fills, resets at lap start, carries over on a mid-track start, and an env with recall off gives
+  the old obs exactly.
 
-### 1. Memory inputs (`memory`, default on for NEW runs; helpers A + B)
-"What the car did over the last 2 s" is appended at the END of the non-lidar block, after the depth picture. This
-follows the depth picture's pattern (`self.N_BASE` grows, and `migrate` widens PPO checkpoints with zero weights).
+**B. Wiring:**
+- train_ppo.py:
+  - On a new run, set `_recall` from the setting; on a resume, from levels.json `recall`.
+  - Write it to levels.json and pass it in cfg to cars and the tester.
+  - `migrate()` new_base counts recall.
+- iqn.py: `layout_cfg` adds `recall` to iqn.json (new runs: the setting; else False) and sets `cfg["_recall"]`.
+- packs.py: refuse recall runs.
+- cli.py: drive / transfer / check use `fit_layout`.
+- Base runs: levels.json in the base folder is handled the same way.
 
-The block holds 8 samples, 0.25 s apart (0.25 s to 2.0 s ago). Each sample has 7 values:
-- forward speed / 100
-- sideways speed / 50
-- yaw rate / 3
-- steer sent / 127
-- gas (0/1)
-- brake (0/1)
-- wheels on the ground / 4
+**C. `ab --set key=value [--seeds 2]`** (cli.py `ab` only, separate function):
+- Same algo; arms are named `ab_base_<i>_s<k>` and `ab_set_<i>_s<k>`.
+- Uses `run_trial` and the existing table, with the mean of the seeds per arm.
+- B and C both touch cli.py, so C only edits the `ab` function and its argument parsing.
 
-That is 56 floats. The lag in steps is round(k x 0.25 s / step length), so it is right at 30 ms and 50 ms steps.
+**D. Fake memory gate** (tests/tickgym.py + tests/test_recall_gate.py), `TICKGYM_FAKE_RECALL=1`:
+- The kick flag comes from a seeded hash of the reset seed, or from the gym's rng that `reset(seed)` reseeds. It
+  is saved in snapshots.
+- On flagged laps the car gets a sideways velocity kick at z 250 to 260 for 0.2 s, visible in sideways speed and
+  yaw only. Its position is put back after the kick, so the line offset does not reveal it.
+- Full gas and |steer| < 20 are forced between z 200 and 330 (crash otherwise). No early braking can latch the
+  flag.
+- At z 350, flagged laps must be under 30 m/s (else a wall, speed 0). Unflagged laps can go flat out.
+- Test: the gate is deterministic (same seed, same outcome) and snapshots keep the flag. A short IQN smoke run
+  with recall on runs.
 
-- **Reset at lap start:** every sample is filled with the spawn state.
-- **Mid-track start:** the samples are filled with the restored state; the start-shake steps then fill them
-  naturally.
-- **Tests and Play:** they use the same code path, so there is nothing extra to do.
-- **Helper A (env.py + fake tickgym only):**
-  - `TMEnv` reads `cfg.get("_mem", False)`, keeps a deque of per-step tuples and appends the block.
-  - `N_MEM_LONG = 56` is a module constant.
-  - Unit test: the block is zero-free after a few steps, resets at lap start, and fills on a mid-start.
-- **Helper B (iqn.py, train_ppo.py, packs.py):**
-  - IQN: `layout_cfg` stores `"mem"` in iqn.json. New runs use the setting; existing runs without the key are off
-    (IQN checkpoints don't convert). `n_in` follows the env.
-  - IQN v2: always off (its float block and camera layout stay as they are).
-  - PPO: levels.json `"mem"`. Turning it on widens the checkpoint with zero weights (first actions identical);
-    turning it off drops the columns (`migrate` handles both directions, like depth_view). A `fit_mem(cfg, model)`
-    helper works like `fit_depth` for drive and transfer.
-  - Packs: store `mem` in model.json. Bump `CODE_VERSION`, and add the new fingerprint to hub_template compat.json.
-  - Interface between A and B: only `cfg["_mem"]` (bool) and `env.N_MEM_LONG`.
-
-Skipped on purpose: an LSTM. It needs sequence replay for IQN (R2D2-style), sequence rollouts for PPO, plus
-hidden-state handling in SIL, the tester, Play, packs, car replacement and mid-starts. That is about 10x the code for
-an unproven gain. The 2 s input block gives most of the "how did I enter this" information at a fixed size. Upgrade
-to an LSTM only if the A/B shows the memory block helps and a longer memory is the limit.
-
-### 2. A/B of one setting (`ab --set`; helper C, cli.py only)
-`python tm_ai.py ab --maps <map>|<pb> --minutes 60 --set memory=false` trains two fresh runs of the SAME algo,
-one with the current config and one with the override. It reuses `run_trial` and the existing ab table: best time,
-furthest progress, and finish rate at 1/4, 1/2 and 1 of the time. Kris runs it on caelid. Memory stays on only if it
-wins, or at least ties.
-
-### 3. Fake "memory needed" track (helper D, tests/tickgym.py + one test)
-`TICKGYM_FAKE_MEMORY=1` works as follows:
-- On half of the laps (random per reset), the car gets a sideways kick of 3 m/s for 0.2 s at z 250 to 260. That is
-  visible in the 0.25 s history only briefly, but it stays in the 2 s memory block.
-- At z 350, laps that had the kick must be under 30 m/s, or they hit a wall (speed 0 for the rest of the lap).
-  Laps without the kick can go flat out. At 60 to 80 m/s the 100 m between them takes 1.25 to 1.7 s, so only
-  the memory block still holds the kick.
-- Test: 3-minute fake IQN runs with memory on and off, through `ab --set` once C lands (else two `run_trial`
-  calls). Report the finish rate of the last third. Memory on must be clearly higher. If it isn't, report that
-  honestly and keep the default on only if Kris agrees.
+## Me
+- The merge and its fixes.
+- Settings rows for `recall` (Learning section, plus IQN), config DEFAULTS.
+- Review and merge the 4 branches.
+- Tests: all test files, a fake PPO resume of an old run (identical), a fake IQN new run with recall, and a resume of
+  an old IQN run.
+- Update CLAUDE.md and the vault, commit, and push `iqn2`.
 
 ## Not in this update
-New rewards, new algorithms, LSTM / transformer, a bigger network, IQN v2 changes, and dashboard features. The only
-dashboard change is the Settings row for `memory`, which I add.
-
-## Testing (all helpers + me after merging)
-- py_compile and the dashboard script check.
-- All tests/test_*.py that exist.
-- A fake PPO run, then resume with memory on: identical first actions after the conversion.
-- A fake IQN new run (memory on) and a resume of an old-layout IQN run (memory off, identical).
-- Play champion on both.
-- A real-game probe on a caelid_8 copy: the old run resumes, and the memory flag stays off.
-- Commit on `iqn2`, push the `iqn2` branch, update CLAUDE.md and the vault.
-
-## Risks
-- The merge of `main` touches the same files as the helpers. That is why it is done first and alone.
-- A 56-input block raises the obs cost slightly (deque reads only, no extra TICK calls).
-- IQN v1 new runs get a different `n_in`. Existing IQN runs are untouched.
+LSTM (about 10x the code: sequence replay for IQN, sequence rollouts for PPO, hidden state in SIL / tester / Play /
+packs / car replacement), new rewards, new algorithms, and turning recall on for existing runs.

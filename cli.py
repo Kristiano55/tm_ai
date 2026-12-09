@@ -244,6 +244,15 @@ def check(cfg, map_path, pb=""):
              f"{len(env.route) - 1} targets, {env.lap_len:.0f} m"
              + (f", start block dropped: {len(env.dropped_wp)}" if env.dropped_wp else ""))
         line("wheel surface ids", mats > 0, f"{mats} wheel samples with a material id")
+        if hasattr(env.g, "render"):             # tickgym 1.2: the depth picture (Settings: Depth picture)
+            env._read_depth()
+            dp = env._depth.reshape(DEPTH_H, DEPTH_W)
+            seen = int(np.count_nonzero(dp > 0))
+            line("depth picture", seen > 0, f"{seen} of {dp.size} pixels see a surface; bottom row "
+                 f"{np.round(np.exp((1 - dp[-1].mean()) * np.log1p(DEPTH_R)) - 1, 1)} m avg"
+                 + ("" if env.depth else " (Settings: Depth picture is off)"))
+        else:
+            print(f"INFO  {'depth picture':34s} needs tickgym 1.2 + TICK 3.5 (pip install -U tickgym)")
         if env.extra:
             miss = missing_fields(env)
             print(f"INFO  {'telemetry fields missing':34s} {', '.join(miss) if miss else 'none'}")
@@ -558,6 +567,8 @@ def _main():
     if cfg["algo"] in ("iqn", "iqn2") and a.cmd in ("train", "drive"):
         if cfg.get("analog_steer"):
             say("Analog steering is PPO-only: IQN drives with steering levels (setting: Steering levels (IQN)).")
+        if cfg.get("depth_view"):
+            say("The depth picture is PPO-only: IQN drives without it (its input layout stays the same).")
         import iqn
         {"train": iqn.train, "drive": iqn.drive}[a.cmd](cfg)
     else:
