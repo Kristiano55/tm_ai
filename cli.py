@@ -458,6 +458,73 @@ def ab(cfg, maps, minutes):
     say("A/B finished: " + str(out))
 
 
+def parse_set(text):
+    """'key=value' for ab --set: key must be a config.DEFAULTS key; value = JSON, else the plain string."""
+    key, sep, val = (text or "").partition("=")
+    key = key.strip()
+    if not sep or key not in cfgmod.DEFAULTS:
+        raise SystemExit(f"--set: unknown setting '{key}' (use key=value with a key from config.DEFAULTS)")
+    try:
+        v = json.loads(val)
+    except ValueError:
+        v = val
+    return key, v
+
+
+def ab_set(cfg, maps, minutes, key, value, seeds):
+    """A/B of ONE setting with the same algorithm: arm 'base' (config.json) vs 'set' (config + key=value), `seeds`
+    fresh runs each (ab_<arm>_<map i>_s<seed>; the trainer has no seed setting, so each run is its own sample).
+    Report -> runs/_ab/ab_<time>.json (per arm: mean over seeds + per seed) + a table."""
+    ddir = cfgmod.ROOT / "runs" / "_ab"
+    ddir.mkdir(parents=True, exist_ok=True)
+    secs = float(minutes) * 60.0
+    marks = [round(secs / 4), round(secs / 2), round(secs)]
+    arms = [("base", {}), ("set", {key: value})]
+    rep = {"t": time.time(), "minutes": minutes, "cars": cfg["envs"], "marks_s": marks, "algo": cfg["algo"],
+           "setting": {key: value}, "seeds": seeds, "maps": {}}
+    for i, m in enumerate(maps):
+        path, _, pb = m.partition("|")
+        base = dict(cfg, map=path, pb_file=pb, pb_seconds=0.0, run_type="map", time_limit_min=0, stop_at_pb=False,
+                    resume=True)
+        rep["maps"][path] = {}
+        for arm, over in arms:
+            per_seed = []
+            for k in range(seeds):
+                name = f"ab_{arm}_{i}_s{k}"
+                say(f"A/B {arm} ({key}={over.get(key, cfg.get(key))}) seed {k} on {path} for {minutes:g} min ...")
+                rd, _ = run_trial(base, name, over, secs, ddir, f"config_{name}.json")
+                ev = []
+                try:
+                    with open(rd / "events.jsonl", encoding="utf-8") as f:
+                        ev = [json.loads(x) for x in f if x.strip()]
+                except OSError:
+                    pass
+                per_seed.append(ab_metrics(ev, marks))
+            mean = []
+            for j, mk in enumerate(marks):
+                bests = [s[j]["best_s"] for s in per_seed if s[j]["best_s"] is not None]
+                fars = [s[j]["furthest_m"] for s in per_seed]
+                mean.append({"at_s": mk, "best_s": round(sum(bests) / len(bests), 3) if bests else None,
+                             "furthest_m": round(sum(fars) / len(fars), 1) if fars else None,
+                             "finished_seeds": len(bests)})
+            rep["maps"][path][arm] = {"mean": mean, "per_seed": per_seed}
+    out = ddir / f"ab_{time.strftime('%Y%m%d_%H%M%S')}.json"
+    write_json(out, rep)
+    print("\n" + "=" * 100)
+    print(f"setting {key}: base vs {value!r}, {seeds} seed(s) each, {cfg['algo']}")
+    print(f"{'map':30s}{'arm':6s}" + "".join(f"{'@' + str(round(mk / 60, 1)) + ' min best / furthest':>34s}"
+                                          for mk in marks[1:]) + "   best per seed (end)")
+    for path, r in rep["maps"].items():
+        for arm, _ in arms:
+            ms = r[arm]["mean"]
+            cells = "".join(f"{(str(x['best_s']) + ' s' if x['best_s'] else 'no finish') + ' / ' + str(x['furthest_m']) + ' m':>34s}"
+                            for x in ms[1:])
+            seeds_best = [s[-1]["best_s"] for s in r[arm]["per_seed"]]
+            print(f"{Path(path).name[:29]:30s}{arm:6s}{cells}   {seeds_best}")
+    print(f"Report: {out}")
+    say("A/B finished: " + str(out))
+
+
 def pack_cli(argv):
     """publish / verify / benchmark / export / import / hub: brain packs and the public hub (hub.py, packs.py)."""
     import hub
@@ -520,6 +587,8 @@ def _main():
     ap.add_argument("--pb", default="", help="transfer: optional PB file of that map (for a target line)")
     ap.add_argument("--maps", default="", help="ab: comma-separated map paths (path|pb file to add a PB file)")
     ap.add_argument("--minutes", type=float, default=120.0, help="ab: training minutes per algorithm and map")
+    ap.add_argument("--set", dest="ab_set", default="", help="ab: key=value; A/B of this one setting (base vs set)")
+    ap.add_argument("--seeds", type=int, default=2, help="ab --set: fresh runs per arm and map")
     ap.add_argument("--map")
     ap.add_argument("--run")
     ap.add_argument("--envs", type=int)
@@ -541,7 +610,13 @@ def _main():
         maps = [m.strip() for m in (a.maps or cfg["map"]).split(",") if m.strip()]
         if not maps:
             raise SystemExit("ab needs --maps <path>[,<path> ...]")
-        ab(cfg, maps, a.minutes)
+        if a.ab_set:
+            key, value = parse_set(a.ab_set)
+            if a.seeds < 1:
+                raise SystemExit("ab: --seeds must be at least 1")
+            ab_set(cfg, maps, a.minutes, key, value, a.seeds)
+        else:
+            ab(cfg, maps, a.minutes)
         raise SystemExit(0)
     if a.cmd == "diagnose":
         diagnose(cfg, a.diag_map or a.map or cfg["map"], a.pb, a.min)
