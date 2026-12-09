@@ -111,7 +111,7 @@ class G:
     acc=True
     @property
     def next_tick(s): return s.tick
-    def reset(s,seed=None):
+    def reset(s,seed=0):
         if _FAIL and os.path.exists(_FAIL):          # file content = how many resets fail in a row (default 1)
             if open(_FAIL).read().strip()=="1455":   # Windows out of virtual memory (paging file too small)
                 raise OSError("[WinError 1455] The paging file is too small for this operation to complete")
@@ -122,7 +122,8 @@ class G:
             except (OSError,ValueError): pass
             else: raise TransportError("the connection failed: timed out")
         s.z=0.;s.v=0.;s.tick=0;s.acc=True;s.brk=False;s.rec=[];s.crashed=False;s.branch=None
-        s.flag=_recall_flag(seed) if RECALL else False
+        G.n_resets=getattr(G,'n_resets',0)+1   # TMEnv always resets with seed 0: then the reset count picks the flag
+        s.flag=_recall_flag(seed if seed!=0 else ('n',G.n_resets)) if RECALL else False
         return s.tel()
     def step(s,ticks,actions=(),steer=None,accelerate=None,brake=None):
         for a in actions:
@@ -152,7 +153,7 @@ class G:
             s.crashed,s.v,nz=True,0.0,WALL-1.0
         if RECALL and not getattr(s,'crashed',False):
             steer_now=abs(steer or 0)
-            if s.z<RZ_END and nz>RZ_START and (not accelerate or getattr(s,'brk',False) or steer_now>=20):
+            if s.z<RZ_END and nz>RZ_START and (not s.acc or s.brk or steer_now>=20):
                 s.crashed,s.v,nz=True,0.0,s.z               # forced zone broken: wrecked where it stands
             elif getattr(s,'flag',False) and s.z<RWALL<=nz and s.v>RWALL_V:
                 s.crashed,s.v,nz=True,0.0,RWALL-1.0         # flagged lap too fast at the wall
