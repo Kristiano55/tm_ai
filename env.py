@@ -532,7 +532,7 @@ class TMEnv(gym.Env):
                 win.append(acts[i])
                 i += 1
             for a in win:
-                if a.kind == "steer":
+                if str(getattr(a.kind, "name", a.kind)).lower() == "steer":   # tickgym: InputActionKind.STEER
                     rsteer = float(a.value) / 127.0
             t = self.g.step(self.ticks, win)
             self._recall_push(t, rsteer)
