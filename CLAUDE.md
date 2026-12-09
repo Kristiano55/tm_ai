@@ -501,6 +501,22 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   mid-starts 0.25 (after the first finish), best-of-3 tests.
 - **Kris rejected:** input bruteforce / TAS polishing ("pure AI learning is best");  random switching of steering layouts mid-training.
 
+- **Recall inputs (2026-12-09, Kris asked for "memory"; plan docs/plans/memory_update.md):** setting `recall`
+  (default OFF until an A/B shows it helps), NEW runs only, PPO + IQN v1 (iqn2 never). `N_RECALL` 16 inputs = what the
+  car did 2.0 / 1.5 / 1.0 / 0.5 s ago (sideways speed /30, yaw rate /5, steer sent /127, speed /100; `_rdq` deque, one
+  sample per car step, lag = 0.5 s / step length), after the surface block and BEFORE the depth picture (depth stays
+  last, so its widen_columns toggling still works). Fixed per run: PPO levels.json `recall` (`run_recall`: a run with a
+  model and resume on keeps it, missing = off), IQN iqn.json `recall` (`layout_cfg`); `cfg["_recall"]` reaches cars,
+  testers and play. Lap start = the spawn sample repeated; start points store their last 2 s (`st["recall"]`, from
+  `_build_starts` / `_starts_from_record`), the start shake pushes its own steps. `fit_layout(cfg, model)` (alias
+  `fit_depth`) sets depth_view + _recall from a model's input count. Packs refuse recall runs. Not an LSTM on purpose
+  (sequence replay / rollouts / hidden state everywhere = ~10x code); upgrade only if recall wins and 2 s is the limit.
+  Measure: `python tm_ai.py ab --maps <map>|<pb> --minutes 60 --set recall=true`. Tests: tests/test_recall.py,
+  test_recall_layout.py, test_recall_gate.py (fake gate `TICKGYM_FAKE_RECALL`).
+- **Merge of main (2026-12-09):** start shake + depth picture are in this branch; depth_on ignores iqn2 and the start
+  shake is off for iqn2 (the frontier start prefix would miss the shake steps). IQN v1 runs (caelid_8) get the shake on
+  their mid-track starts after the resume.
+
 ## IQN v2 (`algo: "iqn2"`, new runs only; plan: docs/plans/iqn_v2.md)
 Catch-up with real-game AIs (Linesight-style) on skill maps. `iqn` and PPO are untouched; iqn2 reuses CarPool,
 SharedReplay, learner/tester processes, mini-races, PER and the schedules of iqn.py (`env.iqn` is True for both,
@@ -532,7 +548,8 @@ SharedReplay, learner/tester processes, mini-races, PER and the schedules of iqn
 - **Speed line:** laps/hour added to the 5-min profiling line (iqn + iqn2; `laps_h` in prof events).
 - **A/B:** `python tm_ai.py ab --maps a[,b|pb.txt] --minutes 120`: fresh `ab_iqn_<i>` / `ab_iqn2_<i>` runs per
   map via `run_trial`; best time + furthest full-start progress at 1/4, 1/2, 1 of the time ->
-  `runs/_ab/ab_<time>.json` + table.
+  `runs/_ab/ab_<time>.json` + table. `--set key=value [--seeds 2]` (`ab_set`): A/B of ONE setting with the same algo,
+  arms `ab_base_<i>_s<k>` / `ab_set_<i>_s<k>` (no seed setting: each run is its own sample), mean + per seed.
 - Tests: `python tests/test_iqn2.py` (unit + 1-min fake training + A/B end to end, ~5 min; also the caelid_3 fixes:
   no-progress end, timeout not terminal, gamma cap, secret redaction, section start focus).
 - **Secrets:** the start event in events.jsonl stores `common.redact(cfg)`: settings named *webhook* / *token* / *key* /
@@ -611,7 +628,7 @@ check that every global a function uses exists in its module (dis LOAD_GLOBAL vs
 Packs + hub: `python tests/test_hub.py` (temp copy; safety checks, PR validator, index builder, file:// import,
 verify incl. a faked time, benchmark). The fake game records real inputs (`export()` / `InputText`) and has map UIDs.
 `TICKGYM_FAKE_RECALL=1` (memory gate, `python tests/test_recall_gate.py`): each lap is flagged 50/50 from a hash of the reset seed
-(saved in snapshots); flagged laps show a sideways 3 m/s / yaw 0.5 rad/s kick at z 250..260 only (position unchanged).
+(seed 0 = TMEnv's resets: hash of the gym's reset count; saved in snapshots); flagged laps show a sideways 3 m/s / yaw 0.5 rad/s kick at z 250..260 only (position unchanged).
 Zone z 200..330 on all laps: gas, no brake, |steer| < 20, else crash (speed 0). Wall at z 380: flagged laps must be <= 30 m/s
 there (50 m braking room; braking from 80 m/s needs ~45 m), else crash. Off = old fake.
 
