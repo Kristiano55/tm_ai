@@ -473,7 +473,7 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None):
                 env = T.TMEnv(cfg, run_dir, shorten=False, role="champion test")
             load_net(net, msg["sd"])
             best_try, tries = None, []
-            for sd in [None] + [1000 + i for i in range(max(0, cfg["test_tries"] - 1))]:
+            for sd in [None] + [1000 + i for i in range(max(0, T.test_tries(cfg, run_dir) - 1))]:   # 8 when close to the PB
                 rng = np.random.default_rng(sd)
                 torch.manual_seed(0 if sd is None else sd)        # IQN quantiles are sampled: reproducible tries
                 obs, _ = env.reset()
@@ -1123,6 +1123,7 @@ def train(cfg):
                 if fin and not info.get("mid"):
                     GS["fin"] += 1
                     GS["best"] = min(GS["best"] or 10 ** 9, int(info["race_ms"]))
+                    GS["ms"].append(int(info["race_ms"]))
             if rk:
                 RS["n"] += 1
                 if fin and not info.get("mid"):
@@ -1196,7 +1197,7 @@ def train(cfg):
         next_g = [next_greedy() for _ in range(n_env)]
         for i in range(n_env):
             pool.control(i, {"spawn": next_g[i]})
-    GS = {"n": 0, "fin": 0, "best": None}
+    GS = {"n": 0, "fin": 0, "best": None, "ms": []}
     RS = {"n": 0, "fin": 0, "best": None}
     GAPS = []                                           # action-value gaps of argmax picks, reset every 5 min
     if g_share > 0:
@@ -1330,8 +1331,9 @@ def train(cfg):
                 if g_share > 0:
                     T.say(f"  exploitation laps (no random actions): {GS['n']} in the last {wall / 60:.0f} min, "
                           f"{GS['fin'] / max(GS['n'], 1):.0%} finished"
-                          + (f", best {GS['best'] / 1000:.3f} s" if GS["best"] else ""))
-                    GS.update(n=0, fin=0, best=None)
+                          + (f", best {GS['best'] / 1000:.3f} s, median {np.median(GS['ms']) / 1000:.3f} s"
+                             if GS["best"] else ""))
+                    GS.update(n=0, fin=0, best=None, ms=[])
                 if r_share > 0:
                     T.say(f"  risk laps (best-half outcomes): {RS['n']} in the last {wall / 60:.0f} min, "
                           f"{RS['fin'] / max(RS['n'], 1):.0%} finished"

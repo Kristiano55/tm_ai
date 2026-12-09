@@ -513,6 +513,12 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   (sequence replay / rollouts / hidden state everywhere = ~10x code); upgrade only if recall wins and 2 s is the limit.
   Measure: `python tm_ai.py ab --maps <map>|<pb> --minutes 60 --set recall=true`. Tests: tests/test_recall.py,
   test_recall_layout.py, test_recall_gate.py (fake gate `TICKGYM_FAKE_RECALL`).
+- **IQN champion tries (2026-12-09, after caelid_9):** the IQN tester now uses `test_tries()` like PPO (best of
+  `test_tries_close` once the champion is within `test_close_s` of the PB; before, IQN always used `test_tries`). The
+  5-min exploitation line adds the median lap time. caelid_9 review: exploitation-lap median 45.11 s, 10th percentile
+  44.88; the 44.61 best lap was 1 of ~1150 laps; champion tests matched that median. A new champion is rare draws,
+  so more tests (lower `test_every_laps`) and more tries find it sooner. Judge runs by the exploitation median, not
+  the champion alone. Averaged test weights were reviewed and not built (no evidence they help).
 - **Merge of main (2026-12-09):** start shake + depth picture are in this branch; depth_on ignores iqn2 and the start
   shake is off for iqn2 (the frontier start prefix would miss the shake steps). IQN v1 runs (caelid_8) get the shake on
   their mid-track starts after the resume.
