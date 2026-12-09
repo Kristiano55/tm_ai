@@ -610,6 +610,10 @@ per-step rewards, reward terms and lap times byte for byte. `python3 -m pyflakes
 check that every global a function uses exists in its module (dis LOAD_GLOBAL vs module dict).
 Packs + hub: `python tests/test_hub.py` (temp copy; safety checks, PR validator, index builder, file:// import,
 verify incl. a faked time, benchmark). The fake game records real inputs (`export()` / `InputText`) and has map UIDs.
+`TICKGYM_FAKE_RECALL=1` (memory gate, `python tests/test_recall_gate.py`): each lap is flagged 50/50 from a hash of the reset seed
+(saved in snapshots); flagged laps show a sideways 3 m/s / yaw 0.5 rad/s kick at z 250..260 only (position unchanged).
+Zone z 200..330 on all laps: gas, no brake, |steer| < 20, else crash (speed 0). Wall at z 380: flagged laps must be <= 30 m/s
+there (50 m braking room; braking from 80 m/s needs ~45 m), else crash. Off = old fake.
 
 ## Conventions
 - Never break running users: config changes go through `coerce`/migration; resume must keep working or move old
