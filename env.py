@@ -10,6 +10,7 @@ import warnings
 warnings.filterwarnings("ignore", message=r".*(get_schedule_fn|constant_fn).*")   # SB3 deprecation noise
 import sys
 import time
+from collections import deque
 from functools import partial
 from pathlib import Path
 
@@ -213,11 +214,28 @@ def depth_ok():
     return hasattr(tickgym, "look_rotation")
 
 
-def fit_depth(cfg, model):
-    """cfg with depth_view matching a saved PPO model's input layout (driving / transfer of models trained with or
-    without the depth picture, whatever Settings say now)."""
+# Recall (optional, PPO only, new runs): what the car did 0.5 / 1.0 / 1.5 / 2.0 s ago. Per sample: sideways speed / 30,
+# yaw rate / 5, steer sent / 127, speed / 100. Placed after the surface block, before the depth picture.
+N_RECALL = 16
+
+
+def recall_on(cfg):
+    """Whether this config's cars feed the recall block (PPO only; IQN v2 never)."""
+    return bool(cfg.get("_recall")) and cfg.get("algo") != "iqn2"
+
+
+def fit_layout(cfg, model):
+    """cfg with depth_view and _recall matching a saved PPO model's input layout (driving / transfer of models trained
+    with or without the recall block and the depth picture, whatever Settings say now)."""
     n = int(model.observation_space.shape[0])
-    return dict(cfg, depth_view=n == TMEnv.N_BASE + N_DEPTH + 41 + N_PRIV)
+    for rec in (0, 1):
+        for dep in (0, 1):
+            if n == TMEnv.N_BASE + rec * N_RECALL + dep * N_DEPTH + 41 + N_PRIV:
+                return dict(cfg, depth_view=bool(dep), _recall=bool(rec))
+    return dict(cfg, depth_view=False, _recall=False)
+
+
+fit_depth = fit_layout                  # old name, same behaviour (callers keep working)
 
 
 class TMEnv(gym.Env):
@@ -271,7 +289,11 @@ class TMEnv(gym.Env):
         self.extra = bool(cfg["extra_obs"])
         self.lidar_every = max(1, int(cfg.get("lidar_every", 1)))    # >1: scan every N steps, reuse it in between
         self.depth = depth_on(cfg)
-        self.N_BASE = TMEnv.N_BASE + (N_DEPTH if self.depth else 0)   # the depth picture ends the non-lidar block
+        self.recall_on = recall_on(cfg)
+        self._rlag = max(1, round(0.5 / (cfg["ticks_per_step"] * 0.01)))     # car steps per 0.5 s
+        self._rdq = deque(maxlen=4 * self._rlag + 1)                          # recall samples, one per car step
+        self.N_BASE = (TMEnv.N_BASE + (N_RECALL if self.recall_on else 0)
+                       + (N_DEPTH if self.depth else 0))   # recall, then the depth picture, end the non-lidar block
         self._depth, self._depth_warned = np.zeros(N_DEPTH, np.float32), False
         self._scan, self._scan_n = None, 0
         self.tm = {"tick": 0.0, "obs": 0.0, "env": 0.0, "n": 0}        # time spent per part, this lap (profiling)
@@ -422,11 +444,15 @@ class TMEnv(gym.Env):
             every = self.mid_every
             if self.iqn2 and len(src) > every * limit:        # long drives: spread the snapshots over all of it
                 every = int(np.ceil(len(src) / limit))
-            self._src_acts, self._src_path = [tuple(a) for a in acts], [list(self.g.reset(seed=0).vehicle.position)]
+            t0 = self.g.reset(seed=0)
+            self._src_acts, self._src_path = [tuple(a) for a in acts], [list(t0.vehicle.position)]
+            if self.recall_on:
+                self._recall_fill(t0)
             off = int(self.np_random.integers(0, every)) if self.jit_s > 0 else 0   # new spots per rebuild
             for i, (steer, mode) in enumerate(src):
                 t = self.g.step(self.ticks, steer=int(steer), accelerate=int(mode) in GAS, brake=int(mode) in BRAKE)
                 pa = np.concatenate([[steer / 127.0], MODE_VEC[int(mode)], pa[:4]])
+                self._recall_push(t, steer / 127.0)
                 if self.iqn2:
                     self._src_path.append(list(t.vehicle.position))
                 if t.finished:
@@ -435,6 +461,8 @@ class TMEnv(gym.Env):
                     self.starts.append({"snap": self.g.snapshot(), "taken": int(t.race.checkpoints_taken),
                                         "speed": float(t.vehicle.speed), "pa": pa.copy(), "n": i + 1,
                                         "pos": np.asarray(t.vehicle.position, dtype=np.float64)})
+                    if self.recall_on:
+                        self.starts[-1]["recall"] = list(self._rdq)
             if self.guide:                      # plus start points along your PB (its states, not its inputs)
                 pb = self.run_dir / "pb_trace.json"
                 rec = InputText.read(read_json(pb).get("file", "")) if pb.exists() else None
@@ -467,6 +495,7 @@ class TMEnv(gym.Env):
         if n <= 0:
             return t0
         pa, pa_old = st["pa"].copy(), getattr(self, "pa_old", np.zeros(12)).copy()
+        dq0 = deque(self._rdq, maxlen=self._rdq.maxlen)          # recall history before the shake
         base = float(pa[0]) * 127.0
         mv = pa[1:4]
         mode0 = next((m for m in range(self.n_modes) if np.array_equal(MODE_VEC[m], mv)), 0)
@@ -478,8 +507,10 @@ class TMEnv(gym.Env):
             t = self.g.step(self.ticks, steer=steer, accelerate=mode in GAS, brake=mode in BRAKE)
             pa_old = np.concatenate([pa[4:8], pa_old[:8]])
             pa = np.concatenate([[steer / 127.0], MODE_VEC[mode], pa[:4]])
+            self._recall_push(t, steer / 127.0)
             slowed = float(t.vehicle.speed) < 1.5 <= float(st["speed"])  # a slow start point (hairpin) may stay slow
             if t.finished or int(t.race.checkpoints_taken) != int(st["taken"]) or slowed:
+                self._rdq = dq0
                 return self.g.restore(st["snap"])         # shook into trouble: plain start point instead
         self.shake_n = n
         self.pa, self.pa_old = pa, pa_old
@@ -488,7 +519,10 @@ class TMEnv(gym.Env):
 
     def _starts_from_record(self, rec, limit):
         acts = sorted((Action(max(0, int(a.tick)), a.kind, a.value) for a in rec), key=lambda a: a.tick)
-        self.g.reset(seed=0)
+        t0 = self.g.reset(seed=0)
+        if self.recall_on:
+            self._recall_fill(t0)
+        rsteer = 0.0                                # last steer input seen (recall samples)
         i, n0 = 0, len(self.starts)
         k = int(self.np_random.integers(0, self.mid_every)) if self.jit_s > 0 else 0   # random offset per rebuild
         while len(self.starts) - n0 < limit:
@@ -497,7 +531,11 @@ class TMEnv(gym.Env):
             while i < len(acts) and acts[i].tick < hi:
                 win.append(acts[i])
                 i += 1
+            for a in win:
+                if a.kind == "steer":
+                    rsteer = float(a.value) / 127.0
             t = self.g.step(self.ticks, win)
+            self._recall_push(t, rsteer)
             k += 1
             if t.finished or t.race.race_tick > 60000:
                 break
@@ -505,6 +543,8 @@ class TMEnv(gym.Env):
                 self.starts.append({"snap": self.g.snapshot(), "taken": int(t.race.checkpoints_taken),
                                     "speed": float(t.vehicle.speed), "pa": np.zeros(8),
                                     "pos": np.asarray(t.vehicle.position, dtype=np.float64)})
+                if self.recall_on:
+                    self.starts[-1]["recall"] = list(self._rdq)
         if self.starts and self.starts[-1].get("pos") is not None and len(self.starts) - n0 > 1:
             self.starts.pop()                    # skip the one right before the finish
 
@@ -1027,6 +1067,28 @@ class TMEnv(gym.Env):
         out += [1.0 - self.since_hit / 20.0, self.air / 20.0]
         return out
 
+    def _recall_sample(self, t, steer):
+        """One recall sample: sideways speed, yaw rate (car frame), steer sent (-1..1), speed."""
+        v = t.vehicle
+        lv, av = to_car_frame(v.rotation, v.linear_velocity), to_car_frame(v.rotation, v.angular_velocity)
+        return [float(np.clip(lv[0] / 30.0, -3, 3)), float(np.clip(av[1] / 5.0, -3, 3)), float(steer),
+                float(v.speed) / 100.0]
+
+    def _recall_push(self, t, steer):
+        if self.recall_on:
+            self._rdq.append(self._recall_sample(t, steer))
+
+    def _recall_fill(self, t, steer=0.0):
+        """Whole recall history = the state at t (spawn / restored start point with no history saved)."""
+        self._rdq = deque([self._recall_sample(t, steer)] * self._rdq.maxlen, maxlen=self._rdq.maxlen)
+
+    def _recall_block(self):
+        """16 floats, oldest first: 2.0 s, 1.5 s, 1.0 s, 0.5 s ago (clamped to the oldest sample)."""
+        dq, out = self._rdq, []
+        for k in (4, 3, 2, 1):
+            out += dq[max(-len(dq), -1 - k * self._rlag)]
+        return out
+
     def _obs(self, t, s):
         self._last_t = t
         v, w, d = t.vehicle, t.wheels, t.drivetrain
@@ -1056,6 +1118,8 @@ class TMEnv(gym.Env):
         f += list(self.pa_old)
         f.append(self._difficulty())                                 # section failure rate (exploration focus)
         f += list(self._surface(t))                                  # what the wheels are on, what is ahead, ice
+        if self.recall_on:
+            f += self._recall_block()                                    # what the car did 0.5..2 s ago
         if self.depth:
             f += list(self._depth)                                   # depth picture ahead (end of the non-lidar block)
         hit, dist = self._lid
@@ -1093,6 +1157,8 @@ class TMEnv(gym.Env):
         self.taken, self.slow, self.prev_speed, self.di = 0, 0, 0.0, 0
         self._prev_lv, self.since_hit, self.air = None, 20, 0
         self.pa = np.zeros(8)
+        if self.recall_on:
+            self._recall_fill(t)
         self.mem = [[0.0, 0.0, 0.0]] * self.N_HIST
         self.pa_old = np.zeros(12)
         self.shake_n = 0
@@ -1119,6 +1185,11 @@ class TMEnv(gym.Env):
                     self._prefix = list(self._src_acts[:st["n"]])
                     self._prefix_path = list(self._src_path[:st["n"]])
                 self.shake_n = 0
+                if self.recall_on:              # the car's last 2 s before the start point (or the spawn's, if none)
+                    if st.get("recall"):
+                        self._rdq = deque(st["recall"], maxlen=self._rdq.maxlen)
+                    else:
+                        self._recall_fill(t, float(self.pa[0]))
                 if self.jit_s > 0:
                     t = self._shake(st, t)
             except Exception:                   # snapshot lost: fall back to a normal start
@@ -1202,6 +1273,8 @@ class TMEnv(gym.Env):
             a[1] += 1
         self.pa_old = np.concatenate([self.pa[4:8], self.pa_old[:8]])
         self.pa = np.concatenate([[steer / 127.0], MODE_VEC[mode], self.pa[:4]])
+        if self.recall_on:
+            self._recall_push(t, self.pa[0])
         prev_taken = self.hist[-1][4] if self.hist else taken
         self.hist.append([*pos, tick, taken])
         if self.sec_mode and taken < len(self.sec_mode) and self.sec_mode[taken] == "ai" and self.pb_dense is not None:
