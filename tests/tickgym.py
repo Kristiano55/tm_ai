@@ -16,6 +16,19 @@ WALL=float(os.environ.get("TICKGYM_FAKE_WALL","0") or 0)
 # TICKGYM_FAKE_FORK=1: a fork at z=310. Steering left (< -20) there takes the TIGHT branch: a 16 m shortcut (~0.2 s
 # sooner to z=500) but it exits 30 % slower (top speed x0.7 from z=500 to the finish). Otherwise the wide branch.
 FORK=bool(os.environ.get("TICKGYM_FAKE_FORK"))
+# TICKGYM_FAKE_RECALL=1: a memory gate (only a ~2 s memory of the kick tells the car how to drive). Each lap is flagged or
+# not, 50/50, from a hash of the reset seed (seed None = random; the flag is saved in snapshots). Flagged laps show a
+# kick in the reported sideways speed (3 m/s) and yaw rate (0.5 rad/s) for the steps at z 250..260 only; position is not
+# changed. Zone z 200..330 (all laps): gas held, no brake, |steer| < 20, else crash (speed 0 for the rest of the lap).
+# Wall at z 380 (flagged laps only): must be <= 30 m/s there, else crash. Numbers: braking from top speed (80 m/s) loses
+# 3 m/s per step (50 ms) = 45 m from 80 to ~29 m/s (it never lands on 30 exactly), so 330 -> 380 (50 m) is enough.
+# A wall at 350 (20 m) is impossible from top speed, and the forced zone already brings the car to top speed by 330.
+RECALL=os.environ.get("TICKGYM_FAKE_RECALL")=="1"
+RZ_START,RZ_END,RKICK0,RKICK1,RWALL,RWALL_V=200.0,330.0,250.0,260.0,380.0,30.0
+import hashlib
+def _recall_flag(seed):
+    if seed is None: return random.random()<0.5
+    return hashlib.sha256(repr(seed).encode()).digest()[0]%2==1
 # Surfaces: asphalt (material 16) everywhere except dirt (material 6) for z 600..800; gameplay id 3 ("turbo")
 # for z 300..320, else 0. Ice fields are 0 (a summer map). The 4 downward rays (32..35) hit the road ~2 m below
 # and see the material ~20 m ahead.
@@ -86,7 +99,9 @@ class G:
     def tel(s):
         sp=s.v
         p=_path(s.z); z=p[2]
-        return NS(vehicle=NS(speed=sp,linear_velocity=[0,0,sp],angular_velocity=[0,0,0],rotation=[0,0,0,1],position=p,in_water=0),
+        lv,av=[0,0,sp],[0,0,0]
+        if RECALL and getattr(s,'flag',False) and RKICK0<=s.z<RKICK1: lv,av=[3.0,0,sp],[0,0.5,0]   # memory-gate kick
+        return NS(vehicle=NS(speed=sp,linear_velocity=lv,angular_velocity=av,rotation=[0,0,0,1],position=p,in_water=0),
           wheels=NS(contact=[1]*4,slipping=[0]*4,angular_velocity=[10]*4,icing_percent=[0]*4,material_id=[s.mat(z)]*4),
           drivetrain=NS(steer=0,gear=3),race=NS(checkpoints_taken=int(z//(s.L/2)),race_tick=s.tick,race_time_ms=s.tick*10,entered_off_zone=False),
           runtime=NS(wall_hit_this_step=0,wetness=0,**{f"{w}_surface_gameplay_id":float(s.gp(z)) for w in ("fl","fr","rl","rr")},
@@ -96,7 +111,7 @@ class G:
     acc=True
     @property
     def next_tick(s): return s.tick
-    def reset(s,seed=0):
+    def reset(s,seed=None):
         if _FAIL and os.path.exists(_FAIL):          # file content = how many resets fail in a row (default 1)
             if open(_FAIL).read().strip()=="1455":   # Windows out of virtual memory (paging file too small)
                 raise OSError("[WinError 1455] The paging file is too small for this operation to complete")
@@ -106,7 +121,9 @@ class G:
                 else: os.remove(_FAIL)
             except (OSError,ValueError): pass
             else: raise TransportError("the connection failed: timed out")
-        s.z=0.;s.v=0.;s.tick=0;s.acc=True;s.brk=False;s.rec=[];s.crashed=False;s.branch=None;return s.tel()
+        s.z=0.;s.v=0.;s.tick=0;s.acc=True;s.brk=False;s.rec=[];s.crashed=False;s.branch=None
+        s.flag=_recall_flag(seed) if RECALL else False
+        return s.tel()
     def step(s,ticks,actions=(),steer=None,accelerate=None,brake=None):
         for a in actions:
             if a.kind=='accel': s.acc=bool(a.value)
@@ -133,6 +150,12 @@ class G:
             if s.branch=="tight": nz+=16.0
         if WALL and s.z<WALL<=nz and s.v>20.0:              # hit the wall faster than 20 m/s: stopped dead
             s.crashed,s.v,nz=True,0.0,WALL-1.0
+        if RECALL and not getattr(s,'crashed',False):
+            steer_now=abs(steer or 0)
+            if s.z<RZ_END and nz>RZ_START and (not accelerate or getattr(s,'brk',False) or steer_now>=20):
+                s.crashed,s.v,nz=True,0.0,s.z               # forced zone broken: wrecked where it stands
+            elif getattr(s,'flag',False) and s.z<RWALL<=nz and s.v>RWALL_V:
+                s.crashed,s.v,nz=True,0.0,RWALL-1.0         # flagged lap too fast at the wall
         s.z=nz; return s.tel()
     def _scan(s,n,z):
         hit=[1 if 32<=i<36 else 0 for i in range(n)]
@@ -154,9 +177,10 @@ class G:
         _wait(FAKE_MS/5); return s._scan(len(rays),_path(s.z)[2])
     info=NS(max_snapshots_per_session=64)
     def snapshot(s):
-        G.snaps=getattr(G,'snaps',{}); i=len(G.snaps)+1; G.snaps[i]=(s.z,s.v,s.tick); return NS(id=i,tick=s.tick)
+        G.snaps=getattr(G,'snaps',{}); i=len(G.snaps)+1; G.snaps[i]=(s.z,s.v,s.tick,getattr(s,'flag',False)); return NS(id=i,tick=s.tick)
     def restore(s,snap):
-        s.z,s.v,s.tick=G.snaps[snap.id]; s.crashed=False; s.branch=None; return s.tel()
+        snap_=G.snaps[snap.id]; s.z,s.v,s.tick=snap_[:3]; s.flag=snap_[3] if len(snap_)>3 else False
+        s.crashed=False; s.branch=None; return s.tel()
     def discard(s,*a): pass
     def export(s): return NS(finish_ms=s.tick*10,actions=list(getattr(s,"rec",[])))
     def close(s): pass
