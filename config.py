@@ -93,6 +93,7 @@ DEFAULTS = {
     "iqn_horizon": "minirace", # IQN: "minirace" = mini-race end is terminal (Linesight) / "bootstrap"; new runs only
     "iqn_rewards": "linesight",  # IQN v1: "linesight" = new runs freeze progress 0.03 / time 0.06, no bonuses; "settings"
     "iqn_net": "wide",         # IQN v1: "wide" = 512 + shared steering/throttle head (new runs) / "classic" 256
+    "iqn_learner": "linesight",  # IQN NEW runs: "linesight" = RAdam + weight decay + self-loss clamp + LR 5e-5 to 12M / "classic"
     "iqn_amp": False,          # IQN: learner in half precision on the GPU (5x SLOWER on a GTX 1650; RTX cards only)
     "iqn_act_taus": "grid8",   # IQN: driving picks from 8 fixed outcome levels ("grid8") / 32 random ("random32")
     "iqn_ghost_inputs": False, # IQN v1 NEW runs: the driver sees the ghost (gap, pace); off = Linesight-style
@@ -277,6 +278,8 @@ def coerce(cfg):
         out["iqn_rewards"] = "linesight"
     if out["iqn_net"] not in ("wide", "classic"):
         out["iqn_net"] = "wide"
+    if out["iqn_learner"] not in ("linesight", "classic"):
+        out["iqn_learner"] = "linesight"
     if out["iqn_act_taus"] not in ("grid8", "random32"):
         out["iqn_act_taus"] = "grid8"
     if out["iqn_device"] not in ("auto", "cpu", "cuda"):
