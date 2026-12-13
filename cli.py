@@ -586,7 +586,23 @@ def lossmap_cli(argv):
     print(text or "No loss map: the run needs pb_trace.npy and champ_trace.npy or best_trace.npy.")
 
 
+def timeline_cli(argv):
+    """tm_ai.py timeline <run> [<run> ...] [--every 20] [--runs-dir DIR]: per-N-minute table of no-random laps, tests
+    and value numbers per resume segment (prints it, writes runs/_timeline.txt)."""
+    import timeline
+    ap = argparse.ArgumentParser(prog="tm_ai.py timeline")
+    ap.add_argument("runs", nargs="*", help="run names (default: the configured run)")
+    ap.add_argument("--every", type=float, default=20.0, help="minutes per row")
+    ap.add_argument("--runs-dir", default=None, help="folder holding the runs (default: runs next to tm_ai.py)")
+    a = ap.parse_args(argv)
+    names = a.runs or [cfgmod.load().get("run", "")]
+    print(timeline.write_report(names, a.every, a.runs_dir), end="")
+
+
 def _main():
+    if len(sys.argv) > 1 and sys.argv[1] == "timeline":
+        timeline_cli(sys.argv[2:])
+        raise SystemExit(0)
     if len(sys.argv) > 1 and sys.argv[1] == "lossmap":
         lossmap_cli(sys.argv[2:])
         raise SystemExit(0)
