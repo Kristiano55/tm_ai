@@ -35,7 +35,7 @@ DEFAULTS = {
     "iqn2_actions": "keys12",  # IQN v2: "keys12" (no steer / full left / full right x 4 throttle) or "analog" (21 x 4)
     "frontier_p": 0.5,         # IQN v2: share of training laps that start just before the furthest point reached
     "minirace_s": 7.0,         # IQN: the AI maximises progress over the next N seconds (Linesight: 7)
-    "iqn_minirace_end_s": 8.0,  # IQN new runs (horizon minirace): mini-race grows to N s between 3M-6M steps; 0 = fixed
+    "iqn_minirace_end_s": 0.0,  # 0 since 2026-12-13 (caelid_11/12 worse with it). IQN new runs (horizon minirace): mini-race grows to N s between 3M-6M steps; 0 = fixed
     "iqn_reuse": 16,           # IQN: how often each experience is learned from on average
     "iqn_buffer": 300000,      # IQN: replay memory size (experiences)
     "iqn_resume_fill": 100000,  # IQN: after a resume, drive this many steps (saved net) before learning again; 0 = off
@@ -85,9 +85,9 @@ DEFAULTS = {
     "obs_norm": True,          # PPO + IQN: inputs normalised by running mean/std (clipped +-5), saved with the run
     "iqn_blowup_guard": True,  # IQN: loss jumps -> learner rolls back a few minutes and halves its learning rate
     "iqn_kick_flat_min": 45,   # IQN: no-random median flat (< 0.05 s better) this many minutes after 5M steps -> shrink-and-perturb the network (0 = off)
-    "iqn_ema": 0.998,          # IQN: cars / tests drive an EMA of the learner weights (0 = off, raw weights)
+    "iqn_ema": 0.0,            # IQN: cars / tests drive an EMA of the learner weights (0 = off, raw weights)
     "iqn_gamma_max": 0.999,    # IQN: discount per step never above this (0.999 = ~50 s horizon at 50 ms; 1 = whole lap)
-    "iqn_burst": 0.5,          # IQN: share of the random-action budget spent as 0.3-1 s steering bursts (0 = off)
+    "iqn_burst": 0.0,          # IQN: share of the random-action budget spent as 0.3-1 s steering bursts (0 = off)
     "iqn_risk_laps": 0.25,     # IQN: share of the other training laps that pick by the best half of the outcomes
     "iqn_greedy_share": 0.2,   # IQN: share of training laps driven without random actions (new IQN runs; old: 0)
     "iqn_horizon": "minirace", # IQN: "minirace" = mini-race end is terminal (Linesight) / "bootstrap"; new runs only
