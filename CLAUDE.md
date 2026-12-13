@@ -428,6 +428,12 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     2.1 ms single thread), deterministic picks; applies to driving, tests, drive, also on resume. The learner keeps
     random taus. Wide driving copy uses 2 threads only with random32. Test: `python tests/test_iqn_act.py`.
   - `ObsNorm._on` caches `active` (set by update() and `_load_from_state_dict`): no GPU sync per forward.
+  - **Learner data path (caelid_13 P3, CUDA only; CPU = old code):** `sample_batch` gathers replay rows into
+    page-locked buffers (`PinnedBatch`, 2 sets) and copies non_blocking; `per_defer` copies the new priorities back
+    without waiting and writes them one update later (`per_flush` before save / blow-up priority reset / exit;
+    `st["defer"]` False = old immediate path). Same sampling scheme (the cumsum was already up to 10 updates old).
+    GTX 1650, hid 512 factored, 300k x 621 replay, PER: 38-40 -> 41-42 updates/s; the GPU math alone is ~44/s
+    (matmuls at ~2 TFLOPS), so 48/s needs fewer FLOPs, not a faster data path. Test: `python tests/test_learner_speed.py`.
   - `iqn_amp` (default OFF): autocast fp16 + GradScaler in `learn_step` (losses in fp32). Measured on the GTX 1650:
     fp16 matmul 5x slower than fp32 (10.5 vs 2.0 ms), learner 35 -> 6 updates/s. Only for RTX cards.
 - **Run safety (2026-12-08, after caelid_8: the 45.066 champion's own line made EVERY saved net crash after CP3, full-lap

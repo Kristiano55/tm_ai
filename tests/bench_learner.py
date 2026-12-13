@@ -77,7 +77,7 @@ def reference_update(net, tgt, opt, buf, steps, state, dev, per=True, norm_on=Tr
     if per:
         pn = (td.detach().abs().mean((1, 2)).cpu().numpy().astype(np.float64) + PER_EPS) ** PER_ALPHA
         buf.p[idx] = pn.astype(np.float32)
-        buf.pm[0] = max(float(buf.pm[0]), float(pn.max()))
+        buf.pm[0] = max(0.999 * float(buf.pm[0]), float(pn.max()))   # pm decay (caelid_12), as learn_step
     if norm_on and ctr[2] % NORM_EVERY == 0:
         net.norm.update(net.norm_part(x))
         tgt.norm.load_state_dict(net.norm.state_dict())
@@ -189,7 +189,7 @@ def cuda_amp(hid, n=50):
 
 def speed(hid, dev, which, warm=20, n=200, amp=False, spec=None):
     torch.manual_seed(1)
-    base = IQNNet(DIM + 1, N_ACT, hid=hid)
+    base = iqn.make_net(spec, DIM + 1, N_ACT) if spec else IQNNet(DIM + 1, N_ACT, hid=hid)
     base_sd = {k: v.clone() for k, v in base.state_dict().items()}
     buf = make_replay(0)
     net, tgt, opt = make_learner(hid, dev, base_sd, spec)

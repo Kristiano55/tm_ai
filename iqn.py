@@ -929,6 +929,97 @@ def flat_to_sd(net, flat):
     return sd
 
 
+# --- learner data path (caelid_13 P3): the GPU never waits for the host --------------------------------------
+# Measured on the GTX 1650 (hid 512, factored 164 actions, 300k replay, PER): the GPU math is ~23 ms per update,
+# the host part ~2.5 ms (PER cumsum + sampling, replay gather, n-step numpy, copies) and the per-update priority
+# read-back (.cpu()) made the CPU wait for the GPU each update, so the host part ran while the GPU sat idle.
+# Now (CUDA only): replay rows are gathered straight into page-locked buffers (two sets, used in turn) and copied
+# with non_blocking; the new priorities are copied back without waiting and written into the replay one update
+# later (`per_defer`), after the next update's GPU work is queued. Same sampling scheme and math: the cumulative
+# sum was already up to PER_REFRESH updates old; a batch now misses only the previous update's priorities too.
+class PinnedBatch:
+    """Two sets of page-locked host buffers for one batch (float16 obs, obs2, packed small columns, IS weights);
+    a set is reused two updates later, after its copies have finished (event)."""
+
+    def __init__(self, b, dim):
+        def pin(shape, dt):
+            return torch.empty(shape, dtype=dt, pin_memory=True).numpy()
+        self.sets = [{"o": pin((b, dim), torch.float16), "o2": pin((b, dim), torch.float16),
+                      "small": pin((b, 5), torch.float32), "w": pin((b,), torch.float32), "ev": None}
+                     for _ in range(2)]
+        self.j = 0
+
+    def take(self):
+        s = self.sets[self.j]
+        self.j ^= 1
+        if s["ev"] is not None:
+            s["ev"].synchronize()
+        return s
+
+
+def sample_batch(buf, rlock, st, per, steps, dev):
+    """Indices (PER or uniform), IS weights and the replay rows of one batch. CUDA: the float16 observations are
+    gathered into a page-locked set (st['pin']); returns (idx, w, o16, ac, r, k, o216, end, c, pinned set or None)."""
+    idx = w = None
+    if per:                                                     # prioritized replay: P(i) ~ p_i (= |TD|^alpha)
+        nb = buf.n
+        if st["cum"] is None or st["ctr"][2] % PER_REFRESH == 0 or len(st["cum"]) != nb:
+            st["cum"] = np.cumsum(buf.p[:nb], dtype=np.float64)    # refreshed every few updates (cheap enough)
+        idx, w = per_sample(buf.p, st["cum"], BATCH, sched(PER_BETA, steps), np.random)
+    if dev == "cpu" or not st.get("defer", True):
+        with rlock:
+            o16, ac, r, k, o216, end, c = buf.sample_raw(BATCH, idx)
+        return idx, w, o16, ac, r, k, o216, end, c, None
+    if st.get("pin") is None:
+        st["pin"] = PinnedBatch(BATCH, buf.o.shape[1])
+    s = st["pin"].take()
+    if idx is None:
+        idx = np.random.randint(0, buf.n, BATCH)
+    with rlock:
+        np.take(buf.o, idx, axis=0, out=s["o"])
+        np.take(buf.o2, idx, axis=0, out=s["o2"])
+        ac, r, k, end, c = buf.a[idx], buf.r[idx], buf.k[idx], buf.end[idx], buf.c[idx]
+    if per:
+        s["w"][:] = w
+    return (idx if per else None), (s["w"] if per else None), s["o"], ac, r, k, s["o2"], end, c, s
+
+
+def per_apply(buf, idx, td_mean):
+    """Writes new priorities (mean |TD| of each sample, float32 host array) into the replay."""
+    pn = (td_mean.astype(np.float64) + PER_EPS) ** PER_ALPHA
+    buf.p[idx] = pn.astype(np.float32)
+    # new samples enter at the RECENT max (decays), so one blow-up can't give every later sample a huge priority
+    buf.pm[0] = max(0.999 * float(buf.pm[0]), float(pn.max()))
+
+
+def per_flush(st, buf):
+    """Applies the priorities still waiting from the last update (before save / priority reset / exit / reads)."""
+    pend = st.pop("pend", None)
+    if pend is not None:
+        idx, h, ev = pend
+        ev.synchronize()
+        per_apply(buf, idx, h)
+
+
+def per_defer(st, buf, td_mean, idx, dev):
+    """New priorities of this update: CPU / defer off = written now (old behaviour, one sync); CUDA = copied back
+    without waiting and written one update later, while the GPU works on the next update."""
+    if dev == "cpu" or not st.get("defer", True):
+        per_apply(buf, idx, td_mean.cpu().numpy())
+        return
+    if st.get("pbuf") is None:
+        st["pbuf"], st["pj"] = [torch.empty(BATCH, dtype=torch.float32, pin_memory=True) for _ in range(2)], 0
+    h = st["pbuf"][st["pj"]]
+    st["pj"] ^= 1
+    h.copy_(td_mean, non_blocking=True)
+    ev = torch.cuda.Event()
+    ev.record()
+    old, st["pend"] = st.get("pend"), (idx.copy(), h.numpy(), ev)
+    if old is not None:                                         # the previous update's priorities (GPU done by now)
+        old[2].synchronize()
+        per_apply(buf, old[0], old[1])
+
+
 # one learner update, split out of learner_proc (same math: targets, loss, PER priorities + IS weights, Adam with
 # grad clip, soft target update, input statistics). What changed is where the work runs: float16 observations go to
 # the device as they are, the time-left column, R, the bootstrap discount and the action are one packed copy, and the
@@ -940,15 +1031,9 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
     ctr = st["ctr"]
     b0 = time.perf_counter()
     gamma = gamma_at(cfg, steps)
-    idx = isw = None
-    if per:                                                     # prioritized replay: P(i) ~ p_i (= |TD|^alpha)
-        nb = buf.n
-        if st["cum"] is None or ctr[2] % PER_REFRESH == 0 or len(st["cum"]) != nb:
-            st["cum"] = np.cumsum(buf.p[:nb], dtype=np.float64)    # refreshed every few updates (cheap enough)
-        idx, w = per_sample(buf.p, st["cum"], BATCH, sched(PER_BETA, steps), np.random)
-        isw = torch.from_numpy(w).to(dev)
-    with rlock:
-        o16, ac, r, k, o216, end, c = buf.sample_raw(BATCH, idx)
+    idx, w, o16, ac, r, k, o216, end, c, pin = sample_batch(buf, rlock, st, per, steps, dev)   # data path (above)
+    nb = pin is not None                                       # page-locked host buffers: copies don't block
+    isw = torch.from_numpy(w).to(dev, non_blocking=nb) if per else None
     Hn = H
     if cfg.get("_iqn_mr_end"):                                 # growing mini-race: H now, inputs / H_max
         H, Hn = mr_len(cfg, steps)
@@ -958,14 +1043,17 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
     # a failed race keeps paying the time cost for the rest of its mini-race (giving up never pays)
     R, boot, gk, left2 = nstep_target(r, k, end, c, tau, gamma, H, horizon)
     # one packed host array -> one copy: [R, gamma^k * boot, time left / H, time left after / H, action]
-    small = np.empty((BATCH, 5), np.float32)
+    small = pin["small"] if nb else np.empty((BATCH, 5), np.float32)
     small[:, 0], small[:, 1] = R, gk
     small[:, 2], small[:, 3], small[:, 4] = tau / Hn, left2 / Hn, ac
-    sm = torch.from_numpy(small).to(dev)
+    sm = torch.from_numpy(small).to(dev, non_blocking=nb)
     if dev == "cpu":                                           # float16 -> float32 is slow on most CPUs: convert here
         o16, o216 = o16.astype(np.float32), o216.astype(np.float32)
-    x = torch.cat([torch.from_numpy(o16).to(dev).float(), sm[:, 2:3]], 1)      # on the GPU: float16 copy, converted there
-    x2 = torch.cat([torch.from_numpy(o216).to(dev).float(), sm[:, 3:4]], 1)
+    x = torch.cat([torch.from_numpy(o16).to(dev, non_blocking=nb).float(), sm[:, 2:3]], 1)   # GPU: fp16 copy, converted there
+    x2 = torch.cat([torch.from_numpy(o216).to(dev, non_blocking=nb).float(), sm[:, 3:4]], 1)
+    if nb:                                                     # this pinned set is free again once the copies are done
+        pin["ev"] = torch.cuda.Event()
+        pin["ev"].record()
     ac_t = sm[:, 4].long()
     ls = st.get("learner") == "linesight"                       # Linesight learner (new runs; see LR_LS)
     lr = lr_at(st.get("learner"), steps) * st.get("lr_scale", 1.0)    # lr_scale: halved by the blow-up guard
@@ -1001,11 +1089,8 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
     if ls:                                                      # decoupled weight decay (Linesight: lr / 50 per update)
         with torch.no_grad():
             torch._foreach_mul_(st["pars"][1], 1.0 - lr * WD_RATIO)
-    if per:                                                     # new priorities: mean |TD| of each sample (one copy)
-        pn = (td.detach().abs().mean((1, 2)).cpu().numpy().astype(np.float64) + PER_EPS) ** PER_ALPHA
-        buf.p[idx] = pn.astype(np.float32)
-        # new samples enter at the RECENT max (decays), so one blow-up can't give every later sample a huge priority
-        buf.pm[0] = max(0.999 * float(buf.pm[0]), float(pn.max()))
+    if per:                                                     # new priorities: mean |TD| of each sample (per_defer)
+        per_defer(st, buf, td.detach().abs().mean((1, 2)), idx, dev)
     if norm_on and ctr[2] % NORM_EVERY == 0:                   # input statistics from replay samples
         net.norm.update(net.norm_part(x))
         tgt.norm.load_state_dict(net.norm.state_dict())
@@ -1279,6 +1364,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                         opt.load_state_dict(s["opt"])
                         if "sl" in s:
                             st["sl"].copy_(s["sl"])
+                        per_flush(st, buf)
                         with rlock:                         # forget the blown-up priorities
                             buf.pm[0] = 1.0
                             np.minimum(buf.p[:buf.n], 1.0, out=buf.p[:buf.n])
@@ -1292,6 +1378,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                 publish()
                 flush_stats(st, stats, wlock)
         flush_stats(st, stats, wlock)
+        per_flush(st, buf)
         save()
         buf.close()
     except Exception as e:
