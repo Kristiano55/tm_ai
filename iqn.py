@@ -47,6 +47,21 @@ def sched(points, x):
 
 
 LR = [(0, 1e-3), (3e6, 5e-5), (15e6, 1e-5)]
+# Linesight learner (iqn_learner "linesight", new runs): LR held at 5e-5 until 12M, log-linear between the points
+# (Linesight from_exponential_schedule); RAdam, weight decay lr/50 per update, target self-loss clamp ratio 4
+LR_LS = [(0, 1e-3), (3e6, 5e-5), (12e6, 5e-5), (15e6, 1e-5)]
+WD_RATIO, SL_CLAMP = 1 / 50, 4.0
+
+
+def sched_exp(points, x):
+    """Exponential (log-linear) schedule over env steps, constant outside the points (Linesight)."""
+    xs, ys = zip(*points)
+    return float(math.exp(np.interp(x, xs, np.log(ys))))
+
+
+def lr_at(learner, steps):
+    """Learning rate of the schedule this run's learner uses."""
+    return sched_exp(LR_LS, steps) if learner == "linesight" else sched(LR, steps)
 BOLTZ = [(0, 0.15), (3e6, 0.03)]
 GAMMA = [(0, 0.999), (2.5e6, 1.0)]
 MR_GROW = (3e6, 6e6)    # iqn_minirace_end_s: the mini-race grows from minirace_s to the run's mr_end over these steps
@@ -130,15 +145,36 @@ def nstep_target(r, k, end, c, tau, gamma, H, horizon="bootstrap"):
     boot = end == 0
     left2 = np.where(trunc, H, np.maximum(tau - k, 0))
     return R, boot, gamma ** k * boot, left2
-def boot_z(net, tgt, x2):
+def boot_z(net, tgt, x2, ret_tau=False):
     """Target quantiles [B, N_Q] at the bootstrap states: the ONLINE net picks the action (its own random taus), the
     target net values it with fresh taus (double DQN). Before, the target net picked AND valued with the same 8 taus,
     so the max over noisy estimates kept pushing values up; with 84 actions (iqn2_actions "analog") caelid_5's mean
     value went 19 -> 346 in 30 min (value loss 16 -> 141) while it drove at ~0.1 progress/step."""
     b = x2.shape[0]
     a2 = net(x2, torch.rand(b, N_Q, device=x2.device)).mean(1).argmax(1)
-    zt = tgt(x2, torch.rand(b, N_Q, device=x2.device))
-    return zt.gather(2, a2[:, None, None].expand(-1, N_Q, 1)).squeeze(2)
+    tau2 = torch.rand(b, N_Q, device=x2.device)
+    zt = tgt(x2, tau2).gather(2, a2[:, None, None].expand(-1, N_Q, 1)).squeeze(2)
+    return (zt, tau2) if ret_tau else zt
+
+
+def quantile_loss(tgt_z, z, taus):
+    """Per-sample IQN quantile Huber loss: tgt_z [B, Nt] targets, z [B, N] outputs at taus [B, N]. Also returns td."""
+    td = tgt_z[:, None, :] - z[:, :, None]
+    hub = torch.where(td.abs() <= KAPPA, 0.5 * td ** 2 / KAPPA, td.abs() - 0.5 * KAPPA)
+    return ((taus[:, :, None] - (td.detach() < 0).float()).abs() * hub).sum(1).mean(1), td
+
+
+def self_loss_clamp(tgt_z, tau2, sl):
+    """Linesight's target self-loss clamp (iqn.py train_on_batch): per-sample factor typical_clamped / correction,
+    where self loss = sqrt(quantile loss of the target against itself) measures how spread the target is.
+    sl: device tensor [typical, typical_clamped] (EMA 0.99, updated in place). Terminal samples (all target quantiles
+    equal) have self loss 0 and get the floor typical / 4 like in Linesight."""
+    s, _ = quantile_loss(tgt_z, tgt_z, tau2)
+    s = s.sqrt()
+    sl[0] = 0.99 * sl[0] + 0.01 * s.mean()
+    corr = s.clamp(min=sl[0] / SL_CLAMP)
+    sl[1] = 0.99 * sl[1] + 0.01 * corr.mean()
+    return sl[1] / corr
 
 
 TAU_B = 0.01
@@ -334,9 +370,13 @@ def layout_cfg(cfg, run_dir, quiet=False):
     # growing mini-race (horizon "minirace" only): new runs take iqn_minirace_end_s, existing runs iqn.json's (missing = 0)
     mr_end = float(meta.get("mr_end", 0.0)) if have else float(cfg.get("iqn_minirace_end_s", 8.0))
     mr_end = mr_end if lin["horizon"] == "minirace" else 0.0
+    # learner (optimizer, weight decay, self-loss clamp, LR schedule): new runs take iqn_learner, existing runs keep
+    # iqn.json's (missing = "classic", the learner they were trained with)
+    learner = meta.get("learner", "classic") if have else cfg.get("iqn_learner", "linesight")
+    learner = learner if learner in ("linesight", "classic") else "classic"
     return dict(cfg, _iqn_levels=lv, _iqn_modes=nm, _iqn_per=per, _iqn_greedy=greedy, _iqn_horizon=lin["horizon"],
                 _iqn_cut=lin["cut"], _iqn_tleft=lin["tleft"], _iqn_spawn_greedy=lin["spawn_greedy"],
-                _ghost_in=ghost_in, _recall=recall, _iqn_mr_end=mr_end)
+                _ghost_in=ghost_in, _recall=recall, _iqn_mr_end=mr_end, _iqn_learner=learner)
 
 
 def algo_conflict(cfg, run_dir):
@@ -848,20 +888,25 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
     x = torch.cat([torch.from_numpy(o16).to(dev).float(), sm[:, 2:3]], 1)      # on the GPU: float16 copy, converted there
     x2 = torch.cat([torch.from_numpy(o216).to(dev).float(), sm[:, 3:4]], 1)
     ac_t = sm[:, 4].long()
+    ls = st.get("learner") == "linesight"                       # Linesight learner (new runs; see LR_LS)
+    lr = lr_at(st.get("learner"), steps) * st.get("lr_scale", 1.0)    # lr_scale: halved by the blow-up guard
     for g in opt.param_groups:
-        g["lr"] = sched(LR, steps) * st.get("lr_scale", 1.0)    # lr_scale: halved by the blow-up guard
+        g["lr"] = lr
     scaler = st.get("scaler")                                  # mixed precision (CUDA, iqn_amp): forwards in fp16
     amp = scaler is not None
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16, enabled=amp):
-        z2 = boot_z(net, tgt, x2).float()                      # outputs back to fp32 before any target math
+        z2, tau2 = boot_z(net, tgt, x2, ret_tau=True)
+        z2 = z2.float()                                        # outputs back to fp32 before any target math
         tgt_z = sm[:, 0:1] + sm[:, 1:2] * z2
+        if ls:                                                 # Linesight: weight samples by target spread
+            slw = self_loss_clamp(tgt_z, tau2.float(), st["sl"])
     taus = torch.rand(BATCH, N_Q, device=dev)
     with torch.autocast("cuda", dtype=torch.float16, enabled=amp):
         zq = net(x, taus)
     z = zq.float().gather(2, ac_t[:, None, None].expand(-1, N_Q, 1)).squeeze(2)
-    td = tgt_z[:, None, :] - z[:, :, None]
-    hub = torch.where(td.abs() <= KAPPA, 0.5 * td ** 2 / KAPPA, td.abs() - 0.5 * KAPPA)
-    sample_loss = ((taus[:, :, None] - (td.detach() < 0).float()).abs() * hub).sum(1).mean(1)
+    sample_loss, td = quantile_loss(tgt_z, z, taus)
+    if ls:
+        sample_loss = sample_loss * slw
     loss = (sample_loss * isw).mean() if isw is not None else sample_loss.mean()
     opt.zero_grad()
     if amp:
@@ -874,6 +919,9 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
         loss.backward()
         nn.utils.clip_grad_norm_(net.parameters(), 30.0)
         opt.step()
+    if ls:                                                      # decoupled weight decay (Linesight: lr / 50 per update)
+        with torch.no_grad():
+            torch._foreach_mul_(st["pars"][1], 1.0 - lr * WD_RATIO)
     if per:                                                     # new priorities: mean |TD| of each sample (one copy)
         pn = (td.detach().abs().mean((1, 2)).cpu().numpy().astype(np.float64) + PER_EPS) ** PER_ALPHA
         buf.p[idx] = pn.astype(np.float32)
@@ -930,15 +978,16 @@ def blowup(hist, x):
     return len(hist) >= 10 and x > max(2.2 * float(np.median(hist[-60:])), 0.5)
 
 
-def cpu_snap(nets, opt):
-    """CPU copies of the state dicts of nets ({name: module}) and opt, for the blow-up guard."""
+def cpu_snap(nets, opt, sl=None):
+    """CPU copies of the state dicts of nets ({name: module}) and opt (+ the self-loss EMAs sl), for the blow-up
+    guard."""
     d = {k: {n: v.detach().cpu().clone() for n, v in m.state_dict().items()} for k, m in nets.items()}
     o = copy.deepcopy(opt.state_dict())
     for s in o["state"].values():
         for k, v in s.items():
             if torch.is_tensor(v):
                 s[k] = v.cpu()
-    return {**d, "opt": o, "t": time.time()}
+    return {**d, "opt": o, "t": time.time(), **({"sl": sl.detach().cpu().clone()} if sl is not None else {})}
 
 
 def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, stats, wbuf, wlock, stop_evt, ready_evt,
@@ -958,7 +1007,12 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
             T.say(f"IQN: could not put the network on the GPU ({type(e).__name__}: {str(e)[:100]}); learning on the CPU")
             dev = "cpu"
             net, tgt = make_net(cfg.get("_net"), n_in, n_act), make_net(cfg.get("_net"), n_in, n_act)
-        opt = torch.optim.Adam(net.parameters(), lr=1e-3, eps=1e-4)
+        learner = cfg.get("_iqn_learner") or "classic"   # fixed per run (iqn.json "learner"; missing = classic)
+        if learner == "linesight":
+            opt = torch.optim.RAdam(net.parameters(), lr=1e-3, eps=1e-4, betas=(0.9, 0.999))
+        else:
+            opt = torch.optim.Adam(net.parameters(), lr=1e-3, eps=1e-4)
+        sl_sd = None
         ckpt = run_dir / "latest.pt"
         meta = T.read_json(run_dir / "iqn.json")
         steps0, resumed = 0, False
@@ -978,7 +1032,16 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                     d = torch.load(src, map_location=dev)
                     load_net(net, d["net"])
                     load_net(tgt, d["tgt"])
-                    opt.load_state_dict(d["opt"])
+                    if d.get("learner", "classic") != learner:   # never Adam state into RAdam (or back)
+                        T.say(f"IQN: the saved optimizer belongs to the {d.get('learner', 'classic')} learner; "
+                              f"starting a fresh {learner} optimizer")
+                    else:
+                        try:
+                            opt.load_state_dict(d["opt"])
+                        except Exception as e:
+                            T.say(f"IQN: could not load the optimizer state ({type(e).__name__}: {str(e)[:100]}); "
+                                  "starting it fresh")
+                    sl_sd = d.get("sl")
                     steps0, resumed = int(d.get("steps", 0)), True
                     ema_sd = d.get("ema")
                     T.say(f"Resumed IQN from {src.name} ({steps0:,} steps)" + (
@@ -1026,6 +1089,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                                             "ghost_in": bool(cfg.get("_ghost_in", True)),
                                             "spawn_greedy": bool(cfg.get("_iqn_spawn_greedy", False)),
                                             "recall": bool(cfg.get("_recall", False)),
+                                            "learner": learner,
                                             **({"mr_end": float(cfg["_iqn_mr_end"])} if cfg.get("_iqn_mr_end") else {}),
                                             **({"net": cfg["_net"]} if cfg.get("_net") else {})})
         ctr[0], ctr[1], ctr[2] = steps0, max(0, steps0 - WARMUP) * cfg["iqn_reuse"], 0
@@ -1043,6 +1107,8 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
             d = {"net": net.state_dict(), "tgt": tgt.state_dict(), "opt": opt.state_dict(), "steps": int(ctr[0])}
             if ema is not None:
                 d["ema"] = ema.state_dict()
+            if learner != "classic":
+                d["learner"], d["sl"] = learner, st["sl"].tolist()
             try:
                 T.atomic_save(ckpt, lambda p: torch.save(d, p))      # tmp + rename, previous kept as latest.prev.pt
             except Exception as e:
@@ -1061,6 +1127,12 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
               "scaler": torch.amp.GradScaler("cuda") if amp else None}
         if amp:
             T.say("IQN learner: half precision on the GPU (iqn_amp)")
+        st["learner"] = learner
+        if learner == "linesight":                       # self-loss EMAs [typical, typical clamped] (Linesight: 0.01)
+            st["sl"] = torch.tensor([float(v) for v in (sl_sd or (0.01, 0.01))], device=dev)
+            T.say("IQN learner: Linesight (RAdam, weight decay lr/50, self-loss clamp 4, LR 5e-5 until 12M)")
+        else:
+            T.say("IQN learner: classic (Adam, LR 5e-5 at 3M -> 1e-5 at 15M)")
         # blow-up guard: window mean losses (WIN updates each), CPU snapshots every 10 healthy windows.
         # shortcut: st["lr_scale"] is not saved in latest.pt, a resume learns at full speed again
         guard, WIN = bool(cfg.get("iqn_blowup_guard", True)), 700
@@ -1112,7 +1184,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                 if not blowup(hist, x):
                     hist.append(x)
                     if len(hist) % 30 == 0:                # ~10 min apart, keep two; restore the older (10-20 min back)
-                        snaps = (snaps + [cpu_snap(nets, opt)])[-2:]
+                        snaps = (snaps + [cpu_snap(nets, opt, st.get("sl"))])[-2:]
                 elif now - last_blow > 1200:               # at most once per 20 min
                     last_blow = now
                     if not snaps:
@@ -1123,6 +1195,8 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                         for k, m in nets.items():
                             m.load_state_dict(s[k])
                         opt.load_state_dict(s["opt"])
+                        if "sl" in s:
+                            st["sl"].copy_(s["sl"])
                         with rlock:                         # forget the blown-up priorities
                             buf.pm[0] = 1.0
                             np.minimum(buf.p[:buf.n], 1.0, out=buf.p[:buf.n])
