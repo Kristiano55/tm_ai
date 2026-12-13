@@ -253,6 +253,7 @@ const I={step:1}, F={
  obs_norm:['Input normalisation','PPO + IQN: inputs scaled by their running average/spread (clipped at 5). Saved with the run; older runs start at "no scaling" and blend in slowly.','checkbox',{more:1}],
  iqn_gamma_max:['Max discount (IQN)','IQN: the per-step discount ramps from 0.999 and never goes above this. 0.999 = the AI looks ~50 s ahead at 50 ms; 1 = the whole lap (caelid_3: values drifted and laps got worse after it reached 1). Default 0.999.','number',{min:0.99,max:1,step:0.0001,iqn:1,more:1}],
  iqn_risk_laps:['Risk laps (IQN)','IQN: this share of the training laps that are not exploitation laps picks each action by the best half of its predicted outcomes, so the car commits to lines that are fast when they work out (a whole lap of them, instead of single random 50 ms inputs). Champion tests are unchanged. Picked up on resume; 0 = off.','number',{min:0,max:1,step:0.05,iqn:1}],
+ iqn_burst:['Line bursts (IQN)','IQN: this share of the random-action budget is spent as 0.3-1 s steering bursts away from the AI\'s own line, so it can try different lines through a corner (instead of single random 50 ms inputs). Normal training laps only. Picked up on resume; 0 = off.','number',{min:0,max:1,step:0.05,iqn:1}],
  iqn_greedy_share:['Exploitation laps (IQN)','IQN: this share of training laps drives without any random actions (pure best guess), round-robin over the cars; they are learned from like any lap. NEW IQN runs only (existing runs keep 0).','number',{min:0,max:1,step:0.05,iqn:1}],
  iqn_rewards:['Rewards (IQN)','IQN: Linesight = a NEW IQN run saves its own rewards (progress 0.03 per m, time 0.06 per 50 ms, no checkpoint / finish / give-up bonuses), like the best Caelid run (45.187 s); the reward weights above then only apply to PPO. Settings = use the weights above. Existing runs keep what they have.','select',{iqn:1,more:1,opts:[['linesight','Linesight rewards (default)'],['settings','The weights in Settings']]}],
  iqn_amp:['Half-precision learner (IQN)','IQN: the learner computes in half precision on the GPU. Only worth trying on RTX cards (tensor cores): on a GTX 1650 it is about 5x SLOWER. Off (default) = full precision. Picked up at start, also by existing runs.','checkbox',{iqn:1,more:1}],
@@ -295,8 +296,10 @@ const I={step:1}, F={
  frontier_p:['Frontier starts (IQN v2)','IQN v2: share of training laps that start along the furthest drive so far (also before any finish); champion tests always drive from the start.','number',{min:0,max:0.9,step:'any',iqn:1}],
  extra_obs:['Extra inputs','Turbo, grip, wall hits, ghost speed, line offset, surfaces, ice.','checkbox'],
  steer_mode:['Steering levels','Progressive = fine near the centre, coarse at the edges.','select',{opts:[['progressive','Progressive'],['uniform','Uniform (10 % steps)']]}],
+ iqn_minirace_end_s:['Mini-race grows to (s)','New IQN runs only: the look-ahead grows from Mini-race to this between 3M and 6M steps so the AI can learn exit speed (0 = fixed length; up to 15).','number',{min:0,max:15,step:'any',iqn:1}],
  minirace_s:['Mini-race (s)','IQN maximises progress over the next N seconds, then values what comes after (1..15).','number',{min:1,max:15,step:'any',iqn:1}],
  iqn_reuse:['Reuse','IQN learns from each experience about this often.','number',{min:1,max:256,...I,iqn:1}],
+ iqn_resume_fill:['Refill before learning (resume)','IQN: after a resume the AI drives this many steps with its saved network before it learns again, so it does not overfit a nearly empty replay memory. 0 = old behaviour (learn after the warm-up).','number',{min:0,max:2000000,...I,iqn:1}],
  iqn_buffer:['Replay size','IQN replay memory (experiences).','number',{min:1000,max:10000000,...I,iqn:1}],
  iqn_eps_full_steps:['Random steps','Fully random driving for the first N steps.','number',{min:0,max:1e10,...I,iqn:1}],
  iqn_eps_mid:['Random share (mid)','Random-action share reached at the next step count.','number',{min:0,max:1,step:'any',iqn:1}],
@@ -307,6 +310,8 @@ const I={step:1}, F={
  iqn_mid_start_p:['PB/WR starts','Share of IQN laps that start along your PB/WR.','number',{min:0,max:1,step:'any',iqn:1}],
  iqn_gas_brake:['Gas + brake mode (IQN)','IQN: a 4th throttle choice, gas and brake together. NEW IQN runs only: an existing IQN run keeps its layout (IQN checkpoints can\'t be converted).','checkbox',{iqn:1}],
  iqn_steer_levels:['Steering levels (IQN)','IQN: 21, 31 or 41 steering levels (finer = more choices to learn). NEW IQN runs only. Analog steering is PPO-only.','select',{iqn:1,opts:[[21,'21 (default)'],[31,'31'],[41,'41']]}],
+ iqn_blowup_guard:['Blow-up guard (IQN)','If the learning loss suddenly jumps (values blowing up), the learner goes back to its state from a few minutes before and learns more gently. On for all IQN runs.','checkbox',{iqn:1}],
+ iqn_ema:['Smooth driver','IQN: cars and champion tests drive a slowly moving average of the learned weights, so one update can\'t flip the line. 0 = off. Applies to all IQN runs, also resumed ones.','number',{min:0,max:0.9999,step:0.001,iqn:1}],
  iqn_rollback:['Rollback','IQN: roll back to the champion after bad tests.','checkbox',{iqn:1}],
  iqn_device:['Learner device','Auto = GPU if PyTorch has CUDA, else CPU.','select',{iqn:1,opts:[['auto','Auto'],['cpu','CPU'],['cuda','GPU (CUDA)']]}],
  analog_steer:['Analog steering','PPO: steer anywhere from -127 to 127 (like a pad) instead of 21 fixed levels. Old runs convert and drive the same at first. Off = the 21 levels. IQN always uses levels.','checkbox'],
@@ -327,7 +332,7 @@ const SECTIONS=[
  ['base','Base driver',['base_name','map_pool','pool_rotate_laps','pool_cars','progress_norm_m']],
  ['hub','Sharing (hub)',['github_user','github_token','maps_folder','hub_repo','hub_index_url','hub_benchmark_url']],
  ['note','Notifications',['discord_webhook','discord_every_min']],
- ['adv','Advanced',['algo','extra_obs','steer_mode','minirace_s','iqn_reuse','iqn_buffer','iqn_eps_full_steps','iqn_eps_mid','iqn_eps_mid_steps','iqn_eps_end','iqn_eps_end_steps','iqn_warm_run','iqn_mid_start_p','iqn_gas_brake','iqn_steer_levels','iqn_greedy_share','iqn_risk_laps','iqn_gamma_max','iqn_horizon','iqn_rewards','iqn_net','iqn_amp','iqn_act_taus','iqn_ghost_inputs','iqn_per','iqn_rollback','iqn_device','cam_w','cam_h','cam_fov','iqn2_actions','iqn2_head','frontier_p','reward_v']],
+ ['adv','Advanced',['algo','extra_obs','steer_mode','minirace_s','iqn_minirace_end_s','iqn_reuse','iqn_buffer','iqn_resume_fill','iqn_eps_full_steps','iqn_eps_mid','iqn_eps_mid_steps','iqn_eps_end','iqn_eps_end_steps','iqn_warm_run','iqn_mid_start_p','iqn_gas_brake','iqn_steer_levels','iqn_greedy_share','iqn_risk_laps','iqn_burst','iqn_gamma_max','iqn_horizon','iqn_rewards','iqn_net','iqn_amp','iqn_act_taus','iqn_ghost_inputs','iqn_per','iqn_blowup_guard','iqn_ema','iqn_rollback','iqn_device','cam_w','cam_h','cam_fov','iqn2_actions','iqn2_head','frontier_p','reward_v']],
 ];
 let DEF={}, BASE={}, WMETA=[], LINES={}, cfgLoaded=false, DIRTY=false, BAD=new Set();
 const meta=k=>{const f=F[k]||[k,'','text'];return {k,label:f[0],hint:f[1],type:f[2],o:f[3]||{}}};

@@ -787,6 +787,180 @@ def greedy_laps_start_at_spawn():
     env.close()
 
 
+@test
+def blowup_guard():
+    import iqn
+    assert mkcfg()["iqn_blowup_guard"] is True
+    early = [0.6, 0.8, 1.2, 0.7, 0.9, 1.0, 0.65, 0.75, 1.1, 0.8]
+    assert iqn.blowup(early, 21.8) and not iqn.blowup(early, 1.5)
+    late = [0.33, 0.35, 0.42, 0.38, 0.36, 0.4, 0.34, 0.37, 0.41, 0.39, 0.35]
+    assert iqn.blowup(late, 0.92) and iqn.blowup(late, 1.9)   # caelid_12 late: 0.42 -> 0.92 -> 1.9
+    healthy = [0.2, 0.35, 0.25, 0.3, 0.22, 0.33, 0.28, 0.31, 0.24, 0.27]
+    assert not any(iqn.blowup(healthy, x) for x in (0.2, 0.35, 0.45))
+    assert not iqn.blowup(late[:9], 5.0)                 # fewer than 10 windows: no verdict
+    pm = 50.0                                             # PER new-sample priority forgets an old spike
+    for _ in range(5000):
+        pm = max(0.999 * pm, 0.8)
+    assert pm == 0.8
+
+
+@test
+def iqn_ema_driver():
+    import torch, iqn
+    assert mkcfg()["iqn_ema"] == 0.998 and mkcfg(iqn_ema=0.5)["iqn_ema"] == 0.9 and mkcfg(iqn_ema=-1)["iqn_ema"] == 0
+    net, ema = iqn.make_net(None, 10, 4), iqn.make_net(None, 10, 4)
+    assert not iqn.ema_init(ema, net)                      # old checkpoint without "ema": start from net
+    with torch.no_grad():
+        for p in net.parameters():
+            p.add_(1.0)
+        for b in net.buffers():
+            if b.is_floating_point():
+                b.add_(3.0)
+    pp = iqn.ema_pairs(ema, net)
+    for _ in range(3000):
+        iqn.ema_update(pp, 0.998)
+    iqn.ema_sync(ema, net)
+    for a, b in zip(ema.parameters(), net.parameters()):
+        assert torch.allclose(a, b, atol=0.01), (a - b).abs().max()
+    for a, b in zip(ema.buffers(), net.buffers()):
+        assert torch.equal(a, b)
+    e2 = iqn.make_net(None, 10, 4)
+    assert iqn.ema_init(e2, iqn.make_net(None, 10, 4), ema.state_dict())   # checkpoint with "ema": restored
+    for a, b in zip(e2.state_dict().values(), ema.state_dict().values()):
+        assert torch.equal(a, b)
+
+
+@test
+def resume_fill_gate():
+    import iqn
+    c = mkcfg(algo="iqn")
+    assert c["iqn_resume_fill"] == 100000
+    assert mkcfg(iqn_resume_fill=-5)["iqn_resume_fill"] == 0 and mkcfg(iqn_resume_fill=9e9)["iqn_resume_fill"] == 2000000
+    W = iqn.WARMUP
+    assert not iqn.learn_ready(W - 1, False, c) and iqn.learn_ready(W, False, c)
+    assert not iqn.learn_ready(max(W, 99999), True, c) and iqn.learn_ready(100000, True, c)
+    small = dict(c, iqn_buffer=50000)
+    assert iqn.learn_ready(max(W, 50000), True, small)          # capped at the replay size
+    assert iqn.learn_ready(W, True, dict(c, iqn_resume_fill=0))  # 0 = old behaviour
+
+
+@test
+def mr_end_growing_minirace():
+    import iqn
+    c = dict(mkcfg(algo="iqn", run="mrg", minirace_s=5.0), _iqn_horizon="minirace", _iqn_mr_end=8.0)
+    st = lambda sec: int(round(sec * 100 / c["ticks_per_step"]))
+    assert iqn.mr_len(c, 0) == (st(5), st(8)), iqn.mr_len(c, 0)
+    assert iqn.mr_len(c, 4.5e6) == (st(6.5), st(8)), iqn.mr_len(c, 4.5e6)
+    assert iqn.mr_len(c, 7e6) == (st(8), st(8))
+    assert abs(iqn.act_frac(c, 0) - st(5) / st(8)) < 1e-9 and iqn.act_frac(c, 7e6) == 1.0
+    # new run stores the setting; old iqn.json without mr_end keeps the fixed mini-race
+    rd = TMP / "runs" / "mrg"
+    rd.mkdir(parents=True, exist_ok=True)
+    assert iqn.layout_cfg(mkcfg(algo="iqn", run="mrg"), rd, quiet=True)["_iqn_mr_end"] == 8.0
+    (rd / "latest.pt").write_bytes(b"x")
+    (rd / "iqn.json").write_text(json.dumps({"n_in": 10, "n_act": 63, "levels": 21, "modes": 3,
+                                             "horizon": "minirace"}))
+    o = iqn.layout_cfg(mkcfg(algo="iqn", run="mrg", minirace_s=5.0), rd, quiet=True)
+    assert o["_iqn_mr_end"] == 0.0 and iqn.mr_len(o, 0) == iqn.mr_len(o, 7e6) == (st(5), st(5))
+    assert iqn.act_frac(o, 0) == 1.0
+    # learner: tau sampled in H(steps), inputs normalised by H_max
+    seen = {}
+
+    class Buf:
+        n = 10 ** 6
+
+        def sample_raw(self, b, idx):
+            z = np.zeros((b, 4), np.float16)
+            return (z, np.zeros(b, np.int64), np.zeros((b, iqn.N_STEP), np.float32), np.full(b, iqn.N_STEP),
+                    z, np.zeros(b, np.int64), np.zeros(b, np.float32))
+
+    class Stop(Exception):
+        pass
+
+    def fake_boot(net, tgt, x):
+        seen["x2"] = x[:, -1].numpy()
+        raise Stop
+
+    def fake_tau(H, b, ls):
+        seen["H"] = H
+        return np.full(b, H)
+    old = iqn.boot_z, iqn.sample_tau
+    iqn.boot_z, iqn.sample_tau = fake_boot, fake_tau
+    try:
+        import threading
+        iqn.learn_step(None, None, type("O", (), {"param_groups": []})(), Buf(), threading.Lock(), c, 0, st(5), False,
+                       True, "minirace", True, {"ctr": [0, 0, 0, 0]}, "cpu")
+    except Stop:
+        pass
+    finally:
+        iqn.boot_z, iqn.sample_tau = old
+    assert seen["H"] == st(5), seen
+    assert np.allclose(seen["x2"], (st(5) - iqn.N_STEP) / st(8)), seen["x2"][:3]
+
+
+@test
+def iqn_line_bursts():
+    import torch
+    import iqn
+    nm, lv, B = 3, 21, 4
+    iqn.NM[0] = nm
+    q = np.zeros((B, lv * nm), np.float32)
+    best = [10 * nm + 0, 3 * nm + 1, 18 * nm + 0, 0 * nm + 2]
+    for i, b in enumerate(best):
+        q[i, b] = 1.0
+    old = iqn._act_q
+    iqn._act_q = lambda net, x, lo, mode: torch.from_numpy(q[:len(x)].copy())
+    try:
+        obs = np.zeros((B, 5), np.float32)
+        # bursts=None == before: same actions, same rng sequence
+        r1, r2 = np.random.default_rng(1), np.random.default_rng(1)
+        a1 = iqn.choose(None, obs, 0.3, 0.1, r1)
+        a2 = iqn.choose(None, obs, 0.3, 0.1, r2, bursts=None)
+        assert (a1 == a2).all() and r1.random() == r2.random()
+        rz = []                                                        # warm-up (eps above BURST_MAX_EPS): no bursts
+        iqn.choose(None, obs, 1.0, 0.0, np.random.default_rng(4), rnd=rz, bursts=iqn.Bursts(B, np.random.default_rng(5), 1.0), rows=[0, 1, 2, 3])
+        br = iqn.Bursts(B, np.random.default_rng(2), 1.0)
+        rng = np.random.default_rng(3)
+        greedy = [False, False, True, False]
+        seen, runs = {0: [], 1: [], 3: []}, 0
+        for _ in range(3000):
+            rnd, ng = [], []
+            a = iqn.choose(None, obs, iqn.BURST_MAX_EPS, 0.0, rng, greedy=greedy, rnd=rnd, ng=ng, bursts=br, rows=[0, 1, 2, 3])
+            assert a[2] == best[2] and not rnd[2] and not ng[2]           # greedy rows untouched
+            for i in (0, 1, 3):
+                s, m = divmod(int(a[i]), nm)
+                assert 0 <= s < lv and rnd[i] == ng[i]                    # share 1: random steps = burst steps
+                if not rnd[i]:                                            # no burst: plain argmax (eps*(1-1) = 0)
+                    assert a[i] == best[i]
+                    continue
+                seen[i].append((s - best[i] // nm, m, br.left[i]))
+        for i in (0, 1, 3):
+            for (d0, m0, l0), (d1, m1, l1) in zip(seen[i], seen[i][1:]):
+                if l1 == l0 - 1:                                          # same burst: constant offset + mode
+                    assert d1 == d0 and m1 == m0, (i, d0, d1)
+                    runs += 1
+        for o in br.off:
+            assert o == 0 or 2 <= abs(o) <= max(3, lv // 5)
+        assert runs > 100, runs
+        br.end(0)
+        assert br.left[0] == 0
+    finally:
+        iqn._act_q = old
+
+
+@test
+def replay_fits_ram():
+    import iqn
+    per = iqn.replay_bytes(1, 622)
+    assert 2400 < per < 2600, per
+    assert iqn.replay_fit(1200000, 622, avail=8e9) == 1200000                  # 3 GB fits in 8 GB free
+    small = iqn.replay_fit(1200000, 622, avail=3e9)                            # 2 GB room after the headroom
+    assert 300000 <= small < 1200000 and small * per <= 2e9, small
+    assert iqn.replay_fit(1200000, 622, avail=2.2e9) == 470000                  # caelid_11: 2.2 GB free
+    assert iqn.replay_fit(1200000, 622, avail=1e9) == 300000                    # never below the old default
+    assert iqn.replay_fit(200000, 622, avail=1e9) == 200000                     # a small asked size stays
+
+
 if __name__ == "__main__":
     want = set(sys.argv[1:])
     bad = 0

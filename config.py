@@ -35,8 +35,10 @@ DEFAULTS = {
     "iqn2_actions": "keys12",  # IQN v2: "keys12" (no steer / full left / full right x 4 throttle) or "analog" (21 x 4)
     "frontier_p": 0.5,         # IQN v2: share of training laps that start just before the furthest point reached
     "minirace_s": 7.0,         # IQN: the AI maximises progress over the next N seconds (Linesight: 7)
+    "iqn_minirace_end_s": 8.0,  # IQN new runs (horizon minirace): mini-race grows to N s between 3M-6M steps; 0 = fixed
     "iqn_reuse": 16,           # IQN: how often each experience is learned from on average
     "iqn_buffer": 300000,      # IQN: replay memory size (experiences)
+    "iqn_resume_fill": 100000,  # IQN: after a resume, drive this many steps (saved net) before learning again; 0 = off
     "iqn_eps_full_steps": 10000,    # IQN: fully random driving for the first N steps
     "iqn_eps_mid": 0.1,             # IQN: random-action share reached at iqn_eps_mid_steps
     "iqn_eps_mid_steps": 300000,    # Linesight-like (was 100k)
@@ -81,7 +83,10 @@ DEFAULTS = {
     "collapse_guard": True,    # finish rate 60%+ -> under 25% for 10 min: restore last good line + champion
     "promote_min_finish": 0.5, # a test time becomes champion only if this share of its tries finished
     "obs_norm": True,          # PPO + IQN: inputs normalised by running mean/std (clipped +-5), saved with the run
+    "iqn_blowup_guard": True,  # IQN: loss jumps -> learner rolls back a few minutes and halves its learning rate
+    "iqn_ema": 0.998,          # IQN: cars / tests drive an EMA of the learner weights (0 = off, raw weights)
     "iqn_gamma_max": 0.999,    # IQN: discount per step never above this (0.999 = ~50 s horizon at 50 ms; 1 = whole lap)
+    "iqn_burst": 0.5,          # IQN: share of the random-action budget spent as 0.3-1 s steering bursts (0 = off)
     "iqn_risk_laps": 0.25,     # IQN: share of the other training laps that pick by the best half of the outcomes
     "iqn_greedy_share": 0.2,   # IQN: share of training laps driven without random actions (new IQN runs; old: 0)
     "iqn_horizon": "minirace", # IQN: "minirace" = mini-race end is terminal (Linesight) / "bootstrap"; new runs only
@@ -233,7 +238,13 @@ def coerce(cfg):
     out["promote_min_finish"] = min(1.0, max(0.0, out["promote_min_finish"]))
     out["iqn_greedy_share"] = min(max(out["iqn_greedy_share"], 0.0), 1.0)
     out["iqn_risk_laps"] = min(max(out["iqn_risk_laps"], 0.0), 1.0)
+    out["iqn_resume_fill"] = min(max(int(out["iqn_resume_fill"]), 0), 2000000)
+    out["iqn_burst"] = min(max(float(out["iqn_burst"]), 0.0), 1.0)
     out["minirace_s"] = min(max(out["minirace_s"], 1.0), 15.0)
+    e = float(out.get("iqn_ema", 0) or 0)
+    out["iqn_ema"] = 0.0 if e <= 0 else min(max(e, 0.9), 0.9999)
+    me = float(out["iqn_minirace_end_s"])
+    out["iqn_minirace_end_s"] = 0.0 if me <= 0 else min(max(me, out["minirace_s"]), 15.0)
     out["iqn_gamma_max"] = min(max(out["iqn_gamma_max"], 0.99), 1.0)
     out["mid_jitter_s"] = min(max(out["mid_jitter_s"], 0.0), 3.0)
     out["mid_jitter_steer"] = min(max(out["mid_jitter_steer"], 0.0), 127.0)

@@ -43,6 +43,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   (`ppo_test_worker`, fed EMA weights by the callback; rollback via `ROLLBACK` file), `_make_callback`,
   `prepare_guide`, base runs, `train`, `run_episode`, `replay_champion`, `drive`, `transfer`.
 - `cli.py` — `selftest`, `check`, `diagnose` (+ shared `run_trial`), `pack_cli`, `main()`.
+- `lossmap.py` — loss map (view only, numpy): where the AI loses time to the PB (sectors, per-50 m delta/speed/line
+  offset, top 5 zones + cause) -> `lossmap.txt` + `lossmap.json`; `python tm_ai.py lossmap [run]`, also at IQN train end.
 - `boot.py` — light entry points of the spawned car / IQN learner processes (report import errors such as 1455).
 - `iqn.py` — Linesight-style learner: IQN (dueling, 64-dim cos embedding, N=8/K=32, kappa 5e-3), replay buffer
   (float16), 3-step returns, 7 s **mini-races** (time-left input appended, random per sample, gamma 0.999 -> 1),
@@ -206,6 +208,15 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   lap. Lap events carry `greedy: 1` and `rnd` (random / Boltzmann actions this lap, 0 on greedy laps); the 5-min
   profile adds "exploitation laps: N, X % finished, best Y s"; the dashboard lap chart draws them green
   ("No-random laps", `glaps`). Champion tests unchanged.
+- **IQN resume refill** (`iqn_resume_fill` 100000, 0 = off): after any resume (latest.pt/prev/champion.pt) the learner
+  waits until the replay holds min(fill, iqn_buffer) experiences (`learn_ready`; cars drive the loaded net, latest.pt
+  still saved), then sets ctr[1] = (steps - WARMUP) * reuse (no catch-up burst). Why: caelid_7/10 got worse after
+  resumes (learning at reuse x16 on a tiny one-policy replay). The 5-min "learner is the limit" warning skips refill.
+- **Replay vs RAM** (`replay_fit`, all IQN runs): before the shared replay is made, its size (`replay_bytes`: ~2.5 KB per experience at 622 inputs) is checked against free RAM minus `REPLAY_HEADROOM_GB` 1 (cars already run); too big -> shrunk, never below min(asked, `REPLAY_FLOOR` 300k) (a 3 GB headroom shrank caelid_11's resume to 100k with 2.2 GB free and it collapsed in 20 min) with a message; the size + GB is logged. caelid runs plateaued after ~2 h on a 300k replay (~4 min of driving); Kris has 16 GB and allows ~8 GB, so caelid uses 1.2M (~3 GB).
+- **IQN line bursts** (`iqn_burst` 0.5, 0 = off = old behaviour, picked up on resume): `Bursts` (owned by train,
+  `choose(bursts=, rows=)`) spends that share of epsilon as 6-20 step runs steering a constant 2..levels/5 levels off
+  the argmax (argmax throttle; 20 % hold a random GAS_P mode); single random actions get eps*(1-share). Normal laps
+  only (not greedy / risk rows); burst steps count as rnd + cut the n-step return; a lap end ends the burst.
 - **IQN risk laps** (`iqn_risk_laps` 0.25, iqn + iqn2, picked up on resume, 0 = off): that share of the NON-greedy
   training laps (round-robin, `next_risk`) picks every action by the mean of the upper half of the predicted outcomes
   (`net.q(lo=RISK_LO)` = taus 0.5..1; still epsilon / Boltzmann). Why: caelid_6 at 3 h explored almost nothing:
@@ -214,6 +225,17 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   sectors 44.72 (S1 4.49 from the spawn vs 5.19 in the champion). A whole lap that trusts the good outcomes commits
   to faster lines. Lap events `risk: 1`, 5-min profile "risk laps (best-half outcomes): N, X % finished, best".
   Champion tests unchanged (risk-neutral argmax). Test `risk_laps_pick_by_best_outcomes` + smoke share check.
+- **IQN smoothed driver** (`iqn_ema` 0.998, 0 = off, all IQN runs incl. resumed): the learner keeps `ema`, an EMA of
+  net's float params updated after every learn_step (`iqn.ema_update`); buffers (norm stats) copied at publish. publish()
+  writes the EMA into the shared weights, so cars, tests and champion.pt use it. latest.pt has "ema" (missing = from net);
+  rollback resets it to the champion.
+- **IQN blow-up guard** (`iqn_blowup_guard`, default on, all IQN runs): learner_proc averages the loss over 700-update
+  windows, only after 2M steps (the early loss swing is normal: caelid_9 too); `iqn.blowup` (window > max(2.2 x median
+  of the last 60 healthy windows, 0.5), after 10; checked on caelid_9/10/11 upd events: no false alarm, catches caelid_12
+  at 0.92 and caelid_11's 100k-replay resume) -> restore the older of two CPU snapshots (net/tgt/opt/ema, one per 30
+  healthy windows ~10 min), new baseline after it, clip PER priorities to 1, halve `st["lr_scale"]`
+  (floor 0.125, not saved: a resume is back at 1), at most once per 20 min. caelid_12 blew up twice (loss 0.7 -> 21.8;
+  0.4 -> 2.5). PER new-sample priority `pm[0]` decays x0.999 per update instead of keeping the all-time max.
 - **IQN prioritized replay** (`iqn_per`, default on, NEW IQN runs only: iqn.json `per`; runs from before keep
   uniform): replay field `p` (= (|TD| + 1e-3)^0.6, new samples get the max `pm`), stratified sampling over a cumsum
   refreshed every 10 updates (`per_sample`), IS weights (n P)^-beta / max with beta 0.4 -> 1 over 3M steps
@@ -355,7 +377,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   in 50 min (caelid_4 keys12: v 104, loss 20, 159 finishes per 10 min at the same time). Noise-only test: old 2.58,
   new -0.02 (true 0). Costs one extra online-net forward pass per update. 125 is about the true rest-of-lap return
   (~0.19 reward/step x ~1000-1400 steps / 2), so the values themselves are not wrong; with gamma 1 there is no
-  discount to damp the max-operator bias over ~1400-step laps; the cap limits that (rerun to confirm). Failed races unchanged (time cost for the rest of the mini-race). `minirace_s` 1..15. Fake fork
+  discount to damp the max-operator bias over ~1400-step laps; the cap limits that (rerun to confirm). Failed races unchanged (time cost for the rest of the mini-race). `minirace_s` 1..15.
+- `iqn_minirace_end_s` (default 8, 0 = off; new runs with horizon "minirace", stored as iqn.json `mr_end`, missing = old fixed H): the mini-race grows linearly from minirace_s to it between 3M and 6M steps (`MR_GROW`, `mr_len`); tau is sampled in the current H, time-left inputs are / H_max, the car acts with H/H_max. Lets the value see exit speed (caelid lost ~0.2 s in 2 places to a 5 s horizon). Fake fork
   test (`TICKGYM_FAKE_FORK=1`: tight branch 0.2 s sooner to z=500 but 30 % slower after): last third of 3 min, 61 %
   fast-exit laps vs 48 % with the old target. Lateral offset: progress paid and lap rules are identical with the line
   0 / 15 / 20 / 25 m to the side (no change needed).

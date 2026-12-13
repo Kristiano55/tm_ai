@@ -576,7 +576,20 @@ def main():
         raise
 
 
+def lossmap_cli(argv):
+    """tm_ai.py lossmap [run]: where the AI loses time to the PB (writes lossmap.txt/.json, prints the report)."""
+    import lossmap
+    cfg = cfgmod.load()
+    if argv:
+        cfg["run"], cfg["run_type"] = argv[0], "map"
+    text = lossmap.write_report(cfgmod.run_dir(cfg))
+    print(text or "No loss map: the run needs pb_trace.npy and champ_trace.npy or best_trace.npy.")
+
+
 def _main():
+    if len(sys.argv) > 1 and sys.argv[1] == "lossmap":
+        lossmap_cli(sys.argv[2:])
+        raise SystemExit(0)
     if len(sys.argv) > 1 and sys.argv[1] in ("hub", "publish", "verify", "benchmark", "export", "import"):
         pack_cli(sys.argv[1:])
         raise SystemExit(0)

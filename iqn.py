@@ -10,6 +10,7 @@ IQN learner for the Trackmania AI, modelled on Linesight (the TMNF AI that beat 
 
 Started by tm_ai.py when the "algo" setting is "iqn".
 """
+import copy
 import json
 import math
 import multiprocessing as mp
@@ -48,6 +49,24 @@ def sched(points, x):
 LR = [(0, 1e-3), (3e6, 5e-5), (15e6, 1e-5)]
 BOLTZ = [(0, 0.15), (3e6, 0.03)]
 GAMMA = [(0, 0.999), (2.5e6, 1.0)]
+MR_GROW = (3e6, 6e6)    # iqn_minirace_end_s: the mini-race grows from minirace_s to the run's mr_end over these steps
+
+
+def mr_len(cfg, steps):
+    """(H, H_max): mini-race length now and at its longest, in steps. Runs with mr_end (iqn.json, horizon "minirace")
+    grow linearly from minirace_s to mr_end seconds over MR_GROW; others: fixed H = H_max."""
+    st = lambda sec: max(N_STEP + 1, int(round(sec * 100 / cfg["ticks_per_step"])))
+    s0, e = float(cfg["minirace_s"]), float(cfg.get("_iqn_mr_end") or 0.0)
+    if e <= 0 or cfg.get("_iqn_horizon") != "minirace":
+        return st(s0), st(s0)
+    f = min(max((steps - MR_GROW[0]) / (MR_GROW[1] - MR_GROW[0]), 0.0), 1.0)
+    return st(s0 + (e - s0) * f), st(e)
+
+
+def act_frac(cfg, steps):
+    """Time left the car acts with (fraction of H_max): H(steps) / H_max (1.0 without mr_end)."""
+    h, hm = mr_len(cfg, steps)
+    return h / hm
 
 
 def gamma_at(cfg, steps):
@@ -312,9 +331,12 @@ def layout_cfg(cfg, run_dir, quiet=False):
     # recall inputs (IQN v1 only): fixed per run; new runs take the setting, existing runs keep iqn.json's (missing = off)
     recall = bool(meta.get("recall", False)) if have else bool(cfg.get("recall", False))
     recall = recall and cfg.get("algo") == "iqn"
+    # growing mini-race (horizon "minirace" only): new runs take iqn_minirace_end_s, existing runs iqn.json's (missing = 0)
+    mr_end = float(meta.get("mr_end", 0.0)) if have else float(cfg.get("iqn_minirace_end_s", 8.0))
+    mr_end = mr_end if lin["horizon"] == "minirace" else 0.0
     return dict(cfg, _iqn_levels=lv, _iqn_modes=nm, _iqn_per=per, _iqn_greedy=greedy, _iqn_horizon=lin["horizon"],
                 _iqn_cut=lin["cut"], _iqn_tleft=lin["tleft"], _iqn_spawn_greedy=lin["spawn_greedy"],
-                _ghost_in=ghost_in, _recall=recall)
+                _ghost_in=ghost_in, _recall=recall, _iqn_mr_end=mr_end)
 
 
 def algo_conflict(cfg, run_dir):
@@ -350,6 +372,38 @@ def freeze_iqn2_rewards(run_dir):
     T.write_json(f, {"preset": "iqn2", "weights": w, "t": time.time()})
 
 
+REPLAY_HEADROOM_GB = 1.0   # RAM kept free for the learner, the tester and Windows (the cars are already running)
+REPLAY_FLOOR = 300000      # never shrunk below this (the old default; caelid_11 collapsed on a shrunk 100k replay)
+
+
+def replay_bytes(cap, dim):
+    """RAM of a SharedReplay: two float16 observations + action, rewards, steps, end, cost, priority per experience."""
+    return int(cap) * (2 * 2 * dim + 8 + 4 * N_STEP + 8 + 1 + 4 + 4)
+
+
+def replay_fit(cap, dim, avail=None):
+    """Replay size that fits the free RAM (keeps REPLAY_HEADROOM_GB free); logs the size and the RAM it takes. A too
+    big replay on Windows ends in error 1455 (paging file too small), so it is shrunk with a message instead."""
+    if avail is None:
+        try:
+            import psutil
+            avail = psutil.virtual_memory().available
+        except Exception:
+            avail = None
+    per = replay_bytes(1, dim)
+    if avail is not None:
+        room = max(0.0, avail - REPLAY_HEADROOM_GB * 1e9)
+        if cap * per > room:
+            new = max(min(cap, REPLAY_FLOOR), int(room // per) // 10000 * 10000)
+            if new < cap:
+                T.say(f"IQN: replay memory {cap:,} needs ~{cap * per / 1e9:.1f} GB but only {avail / 1e9:.1f} GB "
+                      f"of RAM is free; using {new:,} experiences (~{new * per / 1e9:.1f} GB). For the full size close "
+                      f"other programs (browser, game) or use one car fewer.")
+                cap = new
+    T.say(f"IQN: replay memory {cap:,} experiences (~{cap * per / 1e9:.1f} GB of RAM)")
+    return cap
+
+
 def per_sample(p, cum, b, beta, rng):
     """Prioritized replay: b indices with P(i) = p_i / sum p (stratified over the cumulative sum) and their
     importance-sampling weights (n P(i))^-beta / max."""
@@ -359,6 +413,42 @@ def per_sample(p, cum, b, beta, rng):
     pr = np.maximum(p[idx].astype(np.float64), 1e-12) / tot
     w = (nb * pr) ** (-beta)
     return idx, (w / w.max()).astype(np.float32)
+
+
+def ema_init(ema, net, sd=None):
+    """Smoothed driver weights: start from a saved EMA state dict when there is one, else from net."""
+    if sd is not None:
+        try:
+            load_net(ema, sd)
+            return True
+        except Exception as e:
+            T.say(f"IQN: saved smoothed weights not usable ({str(e)[:60]}); starting them from the network")
+    ema.load_state_dict(net.state_dict())
+    return False
+
+
+def ema_pairs(ema, net):
+    """Floating-point parameters of (ema, net), in matching order, for ema_update."""
+    pe, pn = [], []
+    for a, b in zip(ema.parameters(), net.parameters()):
+        if a.is_floating_point():
+            pe.append(a)
+            pn.append(b)
+    return pe, pn
+
+
+def ema_update(pairs, d):
+    """ema = d * ema + (1 - d) * net for the parameters (buffers are copied at publish time, see ema_sync)."""
+    with torch.no_grad():
+        torch._foreach_mul_(pairs[0], d)
+        torch._foreach_add_(pairs[0], pairs[1], alpha=1.0 - d)
+
+
+def ema_sync(ema, net):
+    """Buffers (input normalisation statistics etc.) are copied from net, not averaged."""
+    with torch.no_grad():
+        for a, b in zip(ema.buffers(), net.buffers()):
+            a.copy_(b)
 
 
 def load_net(net, sd):
@@ -399,6 +489,38 @@ def _act_q(net, x, lo, tau_mode):
     return net.q(x, k=ACT_GRID, lo=lo, grid=True)
 
 
+BURST_MAX_EPS = 0.2  # line bursts start once exploration is down to this (early runs: plain random gas-heavy actions)
+
+
+class Bursts:
+    """Line bursts (iqn_burst): per car, a 0.3-1 s run of steps steering a constant offset away from the argmax
+    (temporally correlated exploration, so a different line through a corner gets tried). share = part of the
+    random-action budget spent on bursts."""
+    LEN = (6, 20)
+
+    def __init__(self, n_env, rng, share):
+        self.rng, self.share = rng, float(share)
+        self.left, self.off, self.mode = [0] * n_env, [0] * n_env, [-1] * n_env   # mode -1 = argmax's throttle
+
+    def end(self, i):
+        self.left[i] = 0
+
+    def start(self, i, levels):
+        r = self.rng
+        self.left[i] = int(r.integers(self.LEN[0], self.LEN[1] + 1))
+        self.off[i] = int(r.choice((-1, 1))) * int(r.integers(2, max(3, levels // 5) + 1))
+        nm = NM[0]
+        self.mode[i] = int(r.choice(nm, p=GAS_P.get(nm, None))) if r.random() < 0.2 else -1
+
+    def step(self, i, best):
+        """Burst action for car i around argmax index best (decrements its steps left)."""
+        nm = NM[0]
+        levels = self.n_act // nm
+        s, m = divmod(int(best), nm)
+        self.left[i] -= 1
+        return int(np.clip(s + self.off[i], 0, levels - 1)) * nm + (m if self.mode[i] < 0 else self.mode[i])
+
+
 def _gap(qi):
     """best minus 2nd-best action value of one row (small = the choice barely matters)."""
     t = np.partition(np.asarray(qi, np.float64), -2)[-2:]
@@ -406,15 +528,16 @@ def _gap(qi):
 
 
 def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None, risk=None, ng=None, tau_mode="random32",
-           gaps=None):
+           gaps=None, tau_frac=1.0, bursts=None, rows=None):
     """obs [B, dim] -> action indices; full mini-race ahead when acting. greedy[i] = pure argmax for row i (an
     exploitation lap: no epsilon, no Boltzmann). risk[i] = row i is on a risk lap: it picks by the upper half of the
     predicted outcomes (still with epsilon / Boltzmann). rnd (list) gets True per row whose action was not the
     argmax pick. ng (list) gets True per row whose action differs from the argmax (n-step cut). tau_mode: see
     act_tau_mode (pass the run's mode from cfg). gaps (list) gets, per row that took the argmax (greedy or no random
-    / Boltzmann pick), the value gap between the best and 2nd-best action (fragility gauge; view only)."""
+    / Boltzmann pick), the value gap between the best and 2nd-best action (fragility gauge; view only). bursts (Bursts) +
+    rows (car id per row): line bursts on non-greedy, non-risk rows; None = off."""
     with torch.no_grad():
-        x = torch.from_numpy(with_tau(obs, 1.0))
+        x = torch.from_numpy(with_tau(obs, tau_frac))
         q = _act_q(net, x, 0.0, tau_mode).numpy()
         ri = [i for i in range(len(obs)) if risk is not None and risk[i]]
         if ri:
@@ -430,14 +553,30 @@ def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None, ris
             if gaps is not None:
                 gaps.append(_gap(q[i]))
             continue
+        if bursts is not None and bursts.share > 0 and eps <= BURST_MAX_EPS and not (risk is not None and risk[i]):
+            car = rows[i] if rows is not None else i
+            bursts.n_act = q.shape[1]
+            levels = q.shape[1] // NM[0]
+            if bursts.left[car] <= 0 and bursts.rng.random() < eps * bursts.share / (sum(Bursts.LEN) / 2):
+                bursts.start(car, levels)
+            if bursts.left[car] > 0:
+                out[i] = bursts.step(car, best[i])
+                if rnd is not None:
+                    rnd.append(True)
+                if ng is not None:
+                    ng.append(True)
+                continue
+            e = eps * (1.0 - bursts.share)
+        else:
+            e = eps
         u = rng.random()
-        if u < eps:
+        if u < e:
             out[i] = random_action(q.shape[1], rng)
-        elif u < eps + beps:
+        elif u < e + beps:
             out[i] = int(np.argmax(q[i] + TAU_B * rng.gumbel(size=q.shape[1])))
         if rnd is not None:
-            rnd.append(u < eps + beps)
-        if gaps is not None and u >= eps + beps:
+            rnd.append(u < e + beps)
+        if gaps is not None and u >= e + beps:
             gaps.append(_gap(q[i]))
         if ng is not None:
             ng.append(bool(out[i] != best[i]))
@@ -480,7 +619,7 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None):
                 done, info = False, {}
                 while not done:
                     a = choose(net, obs[None], 0.0 if sd is None else 0.02, 0.0, rng,
-                               tau_mode=act_tau_mode(cfg))[0]
+                               tau_mode=act_tau_mode(cfg), tau_frac=act_frac(cfg, msg.get("steps", 1e12)))[0]
                     obs, _, term, trunc, info = env.step(act_index(a))
                     done = term or trunc
                 tr = {"info": info, "seed": sd, "hist": list(env.hist), "acts": list(env.acts), "rec": env.g.export()}
@@ -691,6 +830,9 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
         isw = torch.from_numpy(w).to(dev)
     with rlock:
         o16, ac, r, k, o216, end, c = buf.sample_raw(BATCH, idx)
+    Hn = H
+    if cfg.get("_iqn_mr_end"):                                 # growing mini-race: H now, inputs / H_max
+        H, Hn = mr_len(cfg, steps)
     tau = sample_tau(H, BATCH, tl_ls)                          # time left in this sample's mini-race
     # horizon "minirace" (Linesight, new runs): a mini-race that ends inside these k steps stops there (no
     # bootstrap). "bootstrap" (runs from before): such a sample takes its full k steps and bootstraps.
@@ -699,7 +841,7 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
     # one packed host array -> one copy: [R, gamma^k * boot, time left / H, time left after / H, action]
     small = np.empty((BATCH, 5), np.float32)
     small[:, 0], small[:, 1] = R, gk
-    small[:, 2], small[:, 3], small[:, 4] = tau / H, left2 / H, ac
+    small[:, 2], small[:, 3], small[:, 4] = tau / Hn, left2 / Hn, ac
     sm = torch.from_numpy(small).to(dev)
     if dev == "cpu":                                           # float16 -> float32 is slow on most CPUs: convert here
         o16, o216 = o16.astype(np.float32), o216.astype(np.float32)
@@ -707,7 +849,7 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
     x2 = torch.cat([torch.from_numpy(o216).to(dev).float(), sm[:, 3:4]], 1)
     ac_t = sm[:, 4].long()
     for g in opt.param_groups:
-        g["lr"] = sched(LR, steps)
+        g["lr"] = sched(LR, steps) * st.get("lr_scale", 1.0)    # lr_scale: halved by the blow-up guard
     scaler = st.get("scaler")                                  # mixed precision (CUDA, iqn_amp): forwards in fp16
     amp = scaler is not None
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16, enabled=amp):
@@ -735,7 +877,8 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
     if per:                                                     # new priorities: mean |TD| of each sample (one copy)
         pn = (td.detach().abs().mean((1, 2)).cpu().numpy().astype(np.float64) + PER_EPS) ** PER_ALPHA
         buf.p[idx] = pn.astype(np.float32)
-        buf.pm[0] = max(float(buf.pm[0]), float(pn.max()))
+        # new samples enter at the RECENT max (decays), so one blow-up can't give every later sample a huge priority
+        buf.pm[0] = max(0.999 * float(buf.pm[0]), float(pn.max()))
     if norm_on and ctr[2] % NORM_EVERY == 0:                   # input statistics from replay samples
         net.norm.update(net.norm_part(x))
         tgt.norm.load_state_dict(net.norm.state_dict())
@@ -772,6 +915,32 @@ def flush_stats(st, stats, wlock):
 # --- learner process ----------------------------------------------------------------------------------
 # ctr (int64): 0 steps driven (main writes), 1 samples learned, 2 updates, 3 weights version
 # stats (double): 0 loss sum, 1 q sum, 2 count, 3 busy seconds
+def learn_ready(buf_n, resumed, cfg):
+    """May the learner learn? Needs WARMUP experiences; after a resume (resumed = a checkpoint was loaded) also
+    min(iqn_resume_fill, iqn_buffer), so the loaded net isn't overfitted to a nearly empty replay memory."""
+    need = WARMUP
+    if resumed:
+        need = max(need, min(int(cfg.get("iqn_resume_fill", 0)), int(cfg["iqn_buffer"])))
+    return buf_n >= need
+
+
+def blowup(hist, x):
+    """True when the window mean loss x jumps far above the healthy windows of the last ~20 min (values blowing up).
+    2.2 x median of 60: no hit after 2M steps on caelid_9/10/11's healthy hours, hits caelid_12's drift at 0.92."""
+    return len(hist) >= 10 and x > max(2.2 * float(np.median(hist[-60:])), 0.5)
+
+
+def cpu_snap(nets, opt):
+    """CPU copies of the state dicts of nets ({name: module}) and opt, for the blow-up guard."""
+    d = {k: {n: v.detach().cpu().clone() for n, v in m.state_dict().items()} for k, m in nets.items()}
+    o = copy.deepcopy(opt.state_dict())
+    for s in o["state"].values():
+        for k, v in s.items():
+            if torch.is_tensor(v):
+                s[k] = v.cpu()
+    return {**d, "opt": o, "t": time.time()}
+
+
 def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, stats, wbuf, wlock, stop_evt, ready_evt,
                  errq):
     import traceback
@@ -792,7 +961,8 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
         opt = torch.optim.Adam(net.parameters(), lr=1e-3, eps=1e-4)
         ckpt = run_dir / "latest.pt"
         meta = T.read_json(run_dir / "iqn.json")
-        steps0 = 0
+        steps0, resumed = 0, False
+        ema_sd = None
         if cfg["resume"] and ckpt.exists() and meta and (meta.get("n_in"), meta.get("n_act")) != (n_in, n_act):
             ckpt.replace(run_dir / "latest.old_layout.pt")      # never load under a wrong layout, never lose it
             if (run_dir / "latest.prev.pt").exists():
@@ -809,7 +979,8 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                     load_net(net, d["net"])
                     load_net(tgt, d["tgt"])
                     opt.load_state_dict(d["opt"])
-                    steps0 = int(d.get("steps", 0))
+                    steps0, resumed = int(d.get("steps", 0)), True
+                    ema_sd = d.get("ema")
                     T.say(f"Resumed IQN from {src.name} ({steps0:,} steps)" + (
                         f" because latest.pt could not be loaded ({errs[0]})" if errs else ""))
                     if errs and ckpt.exists():             # keep the broken file for a look, never as the backup
@@ -828,6 +999,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                 sd = torch.load(run_dir / "champion.pt", map_location=dev)
                 load_net(net, sd)
                 load_net(tgt, sd)
+                resumed = True
                 T.say("!" * 12 + " Resumed IQN from champion.pt because latest.pt is missing " + "!" * 12)
             except Exception as e:
                 T.say("!" * 12 + f" STARTING FROM SCRATCH because champion.pt could not be loaded ({str(e)[:80]}) "
@@ -837,6 +1009,13 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
             if not cfg["resume"] and (ckpt.exists() or (run_dir / "champion.pt").exists()):
                 T.say("!" * 12 + " STARTING FROM SCRATCH because 'Resume from latest checkpoint' is off " + "!" * 12)
             tgt.load_state_dict(net.state_dict())
+        ema_d = float(cfg.get("iqn_ema", 0) or 0)
+        ema = None
+        if ema_d > 0:                                    # smoothed copy of net that the cars / tests drive
+            ema = make_net(cfg.get("_net"), n_in, n_act).to(dev)
+            ema_init(ema, net, ema_sd)
+            ema_pp = ema_pairs(ema, net)
+            T.say(f"IQN: cars drive a smoothed copy of the network (iqn_ema {ema_d:g})")
         T.write_json(run_dir / "iqn.json", {"n_in": n_in, "n_act": n_act, "levels": int(cfg.get("_iqn_levels") or 21),
                                             "modes": int(cfg.get("_iqn_modes") or 3),
                                             "per": bool(cfg.get("_iqn_per", False)),
@@ -847,6 +1026,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                                             "ghost_in": bool(cfg.get("_ghost_in", True)),
                                             "spawn_greedy": bool(cfg.get("_iqn_spawn_greedy", False)),
                                             "recall": bool(cfg.get("_recall", False)),
+                                            **({"mr_end": float(cfg["_iqn_mr_end"])} if cfg.get("_iqn_mr_end") else {}),
                                             **({"net": cfg["_net"]} if cfg.get("_net") else {})})
         ctr[0], ctr[1], ctr[2] = steps0, max(0, steps0 - WARMUP) * cfg["iqn_reuse"], 0
         buf = SharedReplay(cfg["iqn_buffer"], dim, names=rnames)
@@ -854,11 +1034,15 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
 
         def publish():
             with wlock:
-                sd_to_flat(net.state_dict(), wnp)
+                if ema is not None:
+                    ema_sync(ema, net)
+                sd_to_flat((ema if ema is not None else net).state_dict(), wnp)
                 ctr[3] += 1
 
         def save():
             d = {"net": net.state_dict(), "tgt": tgt.state_dict(), "opt": opt.state_dict(), "steps": int(ctr[0])}
+            if ema is not None:
+                d["ema"] = ema.state_dict()
             try:
                 T.atomic_save(ckpt, lambda p: torch.save(d, p))      # tmp + rename, previous kept as latest.prev.pt
             except Exception as e:
@@ -877,8 +1061,22 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
               "scaler": torch.amp.GradScaler("cuda") if amp else None}
         if amp:
             T.say("IQN learner: half precision on the GPU (iqn_amp)")
+        # blow-up guard: window mean losses (WIN updates each), CPU snapshots every 10 healthy windows.
+        # shortcut: st["lr_scale"] is not saved in latest.pt, a resume learns at full speed again
+        guard, WIN = bool(cfg.get("iqn_blowup_guard", True)), 700
+        hist, snaps, lsum, ln, last_blow = [], [], torch.zeros((), device=dev), 0, 0.0
+        st["lr_scale"] = 1.0
+        nets = {"net": net, "tgt": tgt, **({"ema": ema} if ema is not None else {})}
+        fill = min(cfg.get("iqn_resume_fill", 0), cfg["iqn_buffer"]) if resumed else 0
+        refilling = fill > WARMUP
+        if refilling:                                   # cars drive the loaded weights meanwhile (nothing published)
+            T.say(f"Resume: refilling the replay memory with {fill:,} experiences before learning")
         while not stop_evt.is_set():
             now = time.time()
+            if refilling and learn_ready(buf.n, resumed, cfg):
+                refilling = False                       # no burst: reuse counts from here, not from steps0
+                ctr[1] = max(0, int(ctr[0]) - WARMUP) * cfg["iqn_reuse"]
+                T.say(f"Resume: replay memory refilled ({buf.n:,} experiences), learning again")
             if now - last_chk > 2.0:
                 last_chk = now
                 if (run_dir / "ROLLBACK").exists():
@@ -886,6 +1084,8 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                         sd = torch.load(run_dir / "champion.pt", map_location=dev)
                         load_net(net, sd)
                         load_net(tgt, sd)
+                        if ema is not None:
+                            ema.load_state_dict(net.state_dict())
                         publish()
                     except Exception as e:
                         T.say(f"Rollback failed ({str(e)[:60]})")
@@ -894,10 +1094,44 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                 last_save = now
                 save()
             steps = int(ctr[0])
-            if buf.n < WARMUP or ctr[1] >= (steps - WARMUP) * cfg["iqn_reuse"]:
+            if refilling or buf.n < WARMUP or ctr[1] >= (steps - WARMUP) * cfg["iqn_reuse"]:
                 time.sleep(0.002)                         # ahead of the target: wait for more driving
                 continue
-            learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, tl_ls, st, dev)
+            loss = learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, tl_ls, st, dev)
+            if ema is not None:
+                ema_update(ema_pp, ema_d)
+            if guard:
+                lsum += loss.detach().float()
+                ln += 1
+            if guard and ln == WIN and steps < 2e6:          # early learning swings are normal (caelid_9 too)
+                ln = 0
+                lsum.zero_()
+            elif guard and ln == WIN:
+                x, ln = float(lsum.item()) / WIN, 0
+                lsum.zero_()
+                if not blowup(hist, x):
+                    hist.append(x)
+                    if len(hist) % 30 == 0:                # ~10 min apart, keep two; restore the older (10-20 min back)
+                        snaps = (snaps + [cpu_snap(nets, opt)])[-2:]
+                elif now - last_blow > 1200:               # at most once per 20 min
+                    last_blow = now
+                    if not snaps:
+                        T.say(f"IQN: learning blew up (loss {hist[-1]:.2f} -> {x:.2f}) but there is no earlier "
+                              "state to go back to yet")
+                    else:
+                        s = snaps[0]
+                        for k, m in nets.items():
+                            m.load_state_dict(s[k])
+                        opt.load_state_dict(s["opt"])
+                        with rlock:                         # forget the blown-up priorities
+                            buf.pm[0] = 1.0
+                            np.minimum(buf.p[:buf.n], 1.0, out=buf.p[:buf.n])
+                        st["cum"] = None
+                        st["lr_scale"] = max(0.125, st["lr_scale"] / 2)
+                        publish()
+                        T.say(f"IQN: learning blew up (loss {hist[-1]:.2f} -> {x:.2f}): learner rolled back "
+                              f"~{(time.time() - s['t']) / 60:.0f} min and now learns at x{st['lr_scale']:g} speed")
+                        hist, snaps = [], [s]                      # new baseline after the rollback
             if ctr[2] % PUBLISH_EVERY == 0:                            # fresh weights for the cars, stats
                 publish()
                 flush_stats(st, stats, wlock)
@@ -1021,6 +1255,7 @@ def train(cfg):
     time_cost = float((T.run_rewards(run_dir) or cfg).get("w_time", cfg["w_time"])) * cfg["ticks_per_step"] / 5.0
     EPS_PTS = eps_points(cfg)
 
+    cfg["iqn_buffer"] = replay_fit(int(cfg["iqn_buffer"]), dim)
     ctx = mp.get_context("spawn")
     buf = SharedReplay(cfg["iqn_buffer"], dim)
     act = make_net(cfg.get("_net"), n_in, n_act)
@@ -1130,6 +1365,7 @@ def train(cfg):
                     RS["fin"] += 1
                     RS["best"] = min(RS["best"] or 10 ** 9, int(info["race_ms"]))
             lap_rnd[i] = 0
+            bursts.end(i)
             if spawn_g:                                      # decided a lap ahead: the car has already reset
                 greedy_lap[i], next_g[i] = next_g[i], next_greedy()
                 pool.control(i, {"spawn": next_g[i]})
@@ -1190,6 +1426,7 @@ def train(cfg):
 
     greedy_lap, lap_rnd = [next_greedy() for _ in range(n_env)], [0] * n_env
     risk_lap = [(not g) and next_risk() for g in greedy_lap]
+    bursts = Bursts(n_env, np.random.default_rng(int(rng.integers(2 ** 31))), cfg.get("iqn_burst", 0.5))
     # exploitation laps start from the spawn like champion tests (new runs): the car resets by itself when a lap
     # ends, so its NEXT lap is decided one lap ahead and sent to it ({"spawn": True} = no mid-track start)
     spawn_g, next_g = bool(cfg.get("_iqn_spawn_greedy")) and g_share > 0, [False] * n_env
@@ -1225,7 +1462,8 @@ def train(cfg):
         rnd, ng = [], []
         out = choose(act, obs_b, sched(EPS_PTS, steps), sched(BOLTZ, steps), rng,
                      greedy=[greedy_lap[i] for i in ids], rnd=rnd, risk=[risk_lap[i] for i in ids], ng=ng,
-                     tau_mode=tau_mode, gaps=GAPS if len(GAPS) < 200000 else None)
+                     tau_mode=tau_mode, gaps=GAPS if len(GAPS) < 200000 else None,
+                     tau_frac=act_frac(cfg, steps), bursts=bursts, rows=ids)
         for i, r_, n_ in zip(ids, rnd, ng):
             lap_rnd[i] += int(r_)
             cur_ng[i] = n_
@@ -1244,6 +1482,9 @@ def train(cfg):
               f"it counts (Linesight); discount {g0:.4f} per step"
               + (f" -> 1 by {GAMMA[-1][0] / 1e6:g}M steps" if g0 < 1.0 else "")
               + f" (iqn_gamma_max {float(cfg.get('iqn_gamma_max', 0.999)):g} is not used with this horizon).")
+        if cfg.get("_iqn_mr_end"):
+            T.say(f"IQN horizon: mini-race grows from {cfg['minirace_s']:g} s to {cfg['_iqn_mr_end']:g} s between "
+                  f"{MR_GROW[0] / 1e6:g}M and {MR_GROW[1] / 1e6:g}M steps (new runs; lets the AI see exit speed)")
     else:
         T.say(f"IQN horizon: mini-race {cfg['minirace_s']:g} s (time-left input), then the value of the next mini-race "
               f"(bootstrapped at its end); discount {g0:.4f} per step = ~{hz:.0f} s now"
@@ -1261,6 +1502,7 @@ def train(cfg):
     T.freeze_guard(run_dir)
     mt = {"act": 0.0, "collect": 0.0, "wait": 0.0}
     ctr_p, st_p, ts_p = np.array(ctr[:]), np.array(stats[:]), np.array(tstat[:])
+    learned_p = False                       # learner learned in the previous window (not refilling after a resume)
     laps_p = 0
     slow_warn_t = -1e9                                   # "learner is the limit" warning: at most every 30 min
     try:
@@ -1295,7 +1537,8 @@ def train(cfg):
             if C["since"] >= cfg["test_every_laps"] and not busy.value and C["full"]:
                 busy.value = 1
                 C["since"] = 0
-                inbox.put({"sd": {k: v.clone() for k, v in act.state_dict().items()}, "lap_n": C["laps"]})
+                inbox.put({"sd": {k: v.clone() for k, v in act.state_dict().items()}, "lap_n": C["laps"],
+                           "steps": int(ctr[0])})
             now = time.time()
             if now - last_log > 20 and stats[2] > 0:
                 with wlock:
@@ -1340,12 +1583,15 @@ def train(cfg):
                           + (f", best {RS['best'] / 1000:.3f} s" if RS["best"] else ""))
                     RS.update(n=0, fin=0, best=None)
                 tgt_r = float(cfg["iqn_reuse"])
-                if int(c[0]) > WARMUP and lrn["reuse"] < 0.8 * tgt_r and now - slow_warn_t > 1800:  # learner is the limit
+                learning = c[2] > ctr_p[2]          # no updates in this or the last window: resume refill, no warning
+                if (int(c[0]) > WARMUP and learning and learned_p and lrn["reuse"] < 0.8 * tgt_r
+                        and now - slow_warn_t > 1800):  # learner is the limit
                     slow_warn_t = now
                     T.say(f"Warning: the learner is the limit: it reaches reuse x{lrn['reuse']:g} of x{tgt_r:g} "
                           f"(busy {lrn['busy']}%). More cars still add fresh laps; to match the target, lower Reuse "
                           f"(iqn_reuse) to about x{lrn['reuse']:g}, or close programs using the GPU.")
                 mt = {k: 0.0 for k in mt}
+                learned_p = learning
                 ctr_p, st_p, ts_p, last_prof = c, s_, ts, now
             if now - last_chk > 2.0:
                 last_chk = now
@@ -1396,6 +1642,11 @@ def train(cfg):
             pass
         pool.close()
         buf.close()
+        try:
+            import lossmap
+            lossmap.write_report(run_dir)
+        except Exception as e:
+            T.say(f"Loss map not written: {str(e)[:100]}")
 
 
 def drive(cfg):
@@ -1421,7 +1672,8 @@ def drive(cfg):
     obs, _ = env.reset()
     done, info = False, {}
     while not done:
-        a = choose(net, obs[None], 0.0 if sd is None else 0.02, 0.0, rng, tau_mode=act_tau_mode(cfg))[0]
+        a = choose(net, obs[None], 0.0 if sd is None else 0.02, 0.0, rng, tau_mode=act_tau_mode(cfg),
+                   tau_frac=act_frac(cfg, 1e12))[0]
         obs, _, term, trunc, info = env.step(act_index(a))
         done = term or trunc
     res = {"t": time.time(), "finished": bool(info["finished"]), "end": info["end"], "ms": None, "file": None}
