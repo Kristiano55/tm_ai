@@ -45,6 +45,10 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
 - `cli.py` — `selftest`, `check`, `diagnose` (+ shared `run_trial`), `pack_cli`, `main()`.
 - `lossmap.py` — loss map (view only, numpy): where the AI loses time to the PB (sectors, per-50 m delta/speed/line
   offset, top 5 zones + cause) -> `lossmap.txt` + `lossmap.json`; `python tm_ai.py lossmap [run]`, also at IQN train end.
+- `timeline.py` — run timeline (view only, stdlib + numpy): `python tm_ai.py timeline <run> [<run> ...] [--every 20]
+  [--runs-dir DIR]` -> per resume segment and N-min bucket: steps, no-random laps from the spawn (finished/total,
+  median, p10, best), test best/median, v, value loss, marks C (promoted) K (kick) B (blow-up in train.log); settings
+  that differ between the runs; median at 1h/2h/3h. Also written to runs/_timeline.txt. Judge runs by these medians.
 - `boot.py` — light entry points of the spawned car / IQN learner processes (report import errors such as 1455).
 - `iqn.py` — Linesight-style learner: IQN (dueling, 64-dim cos embedding, N=8/K=32, kappa 5e-3), replay buffer
   (float16), 3-step returns, 7 s **mini-races** (time-left input appended, random per sample, gamma 0.999 -> 1),
@@ -421,6 +425,21 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     the device and read by `flush_stats` every PUBLISH_EVERY updates, `_foreach` soft update). Same math: 
     `python tests/bench_learner.py` checks 5 updates against 437df17's loop (0 difference) and prints updates/s
     (GTX 1650, hid 512: ~34 -> ~44/s). Next win: `ObsNorm.forward`'s `float(self.active)` syncs the GPU each forward.
+- **caelid_13 update (2026-12-13, plan docs/plans/caelid_13_update.md):** caelid_11 (= caelid_10 + growing mini-race,
+  line bursts, smoothed driver) had a 0.3-0.5 s worse no-random median; caelid_12 blew up DURING the 3M-6M growth
+  (so the 710k replay was not proven guilty). New-run defaults are back to caelid_10: `iqn_minirace_end_s` 0,
+  `iqn_burst` 0, `iqn_ema` 0 (settings kept; caelid_11/12 keep growth via iqn.json `mr_end`, ema/burst via their config).
+  - **Linesight learner** (`iqn_learner` "linesight" for NEW IQN v1/v2 runs, iqn.json `learner`; missing = "classic"
+    = bit-identical old learner, tests/test_iqn_learner.py): RAdam (eps 1e-4), decoupled weight decay x(1 - lr/50)
+    per update on the online net (norm buffers excluded), target self-loss clamp ratio 4 (`self_loss_clamp`, EMAs in
+    latest.pt `sl` + blow-up snapshots), LR `LR_LS` log-linear: 1e-3 -> 5e-5 at 3M, held to 12M, 1e-5 at 15M
+    (`lr_at`). Why: every good caelid run flattened at 5-10M steps while our LR kept falling; Linesight (main,
+    checked 2026-12-13) holds 5e-5. A saved optimizer of the other learner type is never loaded (fresh, logged).
+  - **Plateau kick** (`iqn_kick_flat_min` 45, 0 = off, all IQN runs): `KickWatch` (main) — after 5M steps, >= 30
+    no-random laps from the spawn in the last 20 min, median not 0.05 s better for N min, no kick in 60 min ->
+    `KICK` file, log "Plateau kick: ...", event k=kick. Learner `apply_kick`: Linesight shrink-and-perturb, every
+    param 1 % toward a fresh net, last head layers (adv[2], val[2], adv_s/adv_m) a further 20 %; target net,
+    optimizer, ObsNorm, champion untouched; EMA restarts. tests/test_kick.py.
 - **IQN speed (2026-12-08, plan v2 after caelid_8: main driving process saturated at 0.66 ms network time per step,
   cars waited 3.8 ms; learner 99% busy at 38 updates/s):**
   - `iqn_act_taus` ("grid8" default / "random32"): `choose(tau_mode=...)` -> `IQNNet.q(grid=True)` = mean over the 8

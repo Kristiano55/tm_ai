@@ -814,7 +814,7 @@ def blowup_guard():
 @test
 def iqn_ema_driver():
     import torch, iqn
-    assert mkcfg()["iqn_ema"] == 0.998 and mkcfg(iqn_ema=0.5)["iqn_ema"] == 0.9 and mkcfg(iqn_ema=-1)["iqn_ema"] == 0
+    assert mkcfg()["iqn_ema"] == 0 and mkcfg(iqn_ema=0.998)["iqn_ema"] == 0.998 and mkcfg(iqn_ema=0.5)["iqn_ema"] == 0.9 and mkcfg(iqn_ema=-1)["iqn_ema"] == 0
     net, ema = iqn.make_net(None, 10, 4), iqn.make_net(None, 10, 4)
     assert not iqn.ema_init(ema, net)                      # old checkpoint without "ema": start from net
     with torch.no_grad():
@@ -863,7 +863,7 @@ def mr_end_growing_minirace():
     # new run stores the setting; old iqn.json without mr_end keeps the fixed mini-race
     rd = TMP / "runs" / "mrg"
     rd.mkdir(parents=True, exist_ok=True)
-    assert iqn.layout_cfg(mkcfg(algo="iqn", run="mrg"), rd, quiet=True)["_iqn_mr_end"] == 8.0
+    assert iqn.layout_cfg(mkcfg(algo="iqn", run="mrg", iqn_minirace_end_s=8.0), rd, quiet=True)["_iqn_mr_end"] == 8.0
     (rd / "latest.pt").write_bytes(b"x")
     (rd / "iqn.json").write_text(json.dumps({"n_in": 10, "n_act": 63, "levels": 21, "modes": 3,
                                              "horizon": "minirace"}))
