@@ -84,6 +84,7 @@ DEFAULTS = {
     "promote_min_finish": 0.5, # a test time becomes champion only if this share of its tries finished
     "obs_norm": True,          # PPO + IQN: inputs normalised by running mean/std (clipped +-5), saved with the run
     "iqn_blowup_guard": True,  # IQN: loss jumps -> learner rolls back a few minutes and halves its learning rate
+    "iqn_kick_flat_min": 45,   # IQN: no-random median flat (< 0.05 s better) this many minutes after 5M steps -> shrink-and-perturb the network (0 = off)
     "iqn_ema": 0.998,          # IQN: cars / tests drive an EMA of the learner weights (0 = off, raw weights)
     "iqn_gamma_max": 0.999,    # IQN: discount per step never above this (0.999 = ~50 s horizon at 50 ms; 1 = whole lap)
     "iqn_burst": 0.5,          # IQN: share of the random-action budget spent as 0.3-1 s steering bursts (0 = off)
@@ -239,6 +240,7 @@ def coerce(cfg):
     out["iqn_greedy_share"] = min(max(out["iqn_greedy_share"], 0.0), 1.0)
     out["iqn_risk_laps"] = min(max(out["iqn_risk_laps"], 0.0), 1.0)
     out["iqn_resume_fill"] = min(max(int(out["iqn_resume_fill"]), 0), 2000000)
+    out["iqn_kick_flat_min"] = min(max(int(out["iqn_kick_flat_min"]), 0), 600)
     out["iqn_burst"] = min(max(float(out["iqn_burst"]), 0.0), 1.0)
     out["minirace_s"] = min(max(out["minirace_s"], 1.0), 15.0)
     e = float(out.get("iqn_ema", 0) or 0)
