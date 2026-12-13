@@ -877,7 +877,7 @@ def mr_end_growing_minirace():
     class Stop(Exception):
         pass
 
-    def fake_boot(net, tgt, x):
+    def fake_boot(net, tgt, x, **kw):
         seen["x2"] = x[:, -1].numpy()
         raise Stop
 
