@@ -173,6 +173,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   "lap limit"), `v_end`, `hits` (wall hits this lap), `off` (m off the line), `dp4` (m gained along the line in the
   last 4 s). `diag_metrics` (check / diagnose) summarises them for the stuck laps (`stuck_rules`, `stuck_v_end`,
   `stuck_with_wall_hit`).
+- **Lap start point** (lap events `s0`, PPO + IQN, view only): m along the line where the lap started (0 = spawn;
+  `TMEnv.start_s` set in reset(), lap info `start_s`). tests/test_start_s.py.
 - **`python tm_ai.py check [map] [--pb file]`** (~3 min, real game): PASS / FAIL per line -> `runs/_check/check.json`
   (exit 1 if anything failed): car accelerates, forward speed, up vector, lidar hits, route/checkpoints (+ dropped start
   block), wheel surface ids (+ INFO: missing telemetry fields), determinism (a scripted drive twice = same finish /

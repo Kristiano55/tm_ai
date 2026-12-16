@@ -1238,6 +1238,7 @@ class TMEnv(gym.Env):
         self._s = self._global_progress(pos, self.taken) if self.start_i is not None else self._progress(pos, 0)
         self.phi = self._phi(self._s, tick)
         self.cov_s0 = self.cov_max = float(self._s)
+        self.start_s = self.cov_s0 if self.start_i is not None else 0.0    # m along the line where this lap started
         self.vcp_i = int(np.searchsorted(self.vcp_s, self._s, side="right"))
         self.hist = [[*pos, tick, self.taken]]
         self.s4 = [float(self._s)]              # paid progress over the last 4 s (window starts at the spawn / start point)
@@ -1391,7 +1392,7 @@ class TMEnv(gym.Env):
                 "cp": taken, "tick": tick, "end": end, "mid": self.start_i is not None, "cp0": self.cp0,
                 "shake": self.shake_n if self.start_i is not None else 0,
                 "secs_wr": list(self.sec_wr), "map": self.slug, "pool": 1 if self.pool_car else 0,
-                "n_seg": int(self.n_seg),
+                "n_seg": int(self.n_seg), "start_s": round(self.start_s, 1),
                 "x": round(float(pos[0]), 1), "z": round(float(pos[2]), 1)}
         c2 = time.perf_counter()
         obs = self._obs(t, s)
