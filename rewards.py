@@ -26,6 +26,11 @@ from common import _f, _cp_cuts, _wp_kind, _vocab_load, _VOCAB, _hang_file, _HAN
 def reward_notice(run_dir):
     """Log once at the start which reward weights this run uses: frozen ones (rewards.json) + any legacy terms on."""
     w = run_rewards(run_dir)
+    if not cfgmod.load().get("progress_on_line_only", True):
+        say("Progress is also paid off the line (progress_on_line_only off: the old payment).")
+    else:
+        say("Progress is paid only within 15 m of the line (progress_on_line_only; this also changes the rewards of "
+            "resumed runs compared with before 2026-12-16).")
     linesight = bool(w) and read_json(Path(run_dir) / "rewards.json").get("preset") == "iqn_linesight"
     _reward_warnings(w or _settings_weights(), break_even=not linesight)
     if not w:

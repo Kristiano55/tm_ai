@@ -320,6 +320,7 @@ class TMEnv(gym.Env):
         # mid-start shake (training only): after restoring a start point, drive 0..mid_jitter_s of the snapshot's last
         # action + steering noise, so the same snapshot doesn't hand every lap the identical state. 0 = off (old)
         # iqn2: no shake (its frontier start prefix would miss the shake steps)
+        self.on_line_only = bool(cfg.get("progress_on_line_only", True))   # no progress paid > NEAR_LINE off the line
         self.jit_s = float(cfg.get("mid_jitter_s", 0.5)) if role == "training" and cfg.get("algo") != "iqn2" else 0.0
         self.jit_steer = float(cfg.get("mid_jitter_steer", 25.0))
         self.shake_n = 0
@@ -1268,12 +1269,16 @@ class TMEnv(gym.Env):
         speed = float(t.vehicle.speed)
         dp = s - self._s                      # _s = progress already paid; a skipped stretch is paid at
         dp = self._paid_dp(dp)
+        held = self.on_line_only and self.off_line > self.NEAR_LINE   # Saphire: fell off the road, paid by projection
+        if held:
+            dp = 0.0
         r, phi, kn, ck = RW.step_terms(self, r, t, pos, s, dp, speed, steer, mode, taken, tick)   # all per-step terms
         if self.starts and (self.prof is not None or self.pbprof is not None) and self.mid_p > 0:
             self._track_loss(s, self._loss_phi(s, tick, phi))
         tf = self.tf
         self.prev_speed = speed
-        self._s = self._s + dp if s >= self._s else s
+        if not held:                          # off the line: paid progress frozen both ways until it rejoins
+            self._s = self._s + dp if s >= self._s else s
         self._dfin = min(self._dfin, float(np.linalg.norm(pos - self.route[-1])))
         if self.iqn2 and self._s > self._smax:
             self._smax, self._smax_n = float(self._s), len(self.acts)
