@@ -334,6 +334,7 @@ class TMEnv(gym.Env):
         self.cprof, self._cprof_key = None, None
         self.pbprof, self._pbprof_key = None, None     # PB pace on the current line (start points' time loss, PB runs)
         self.cp_arc, self.off_line, self.far, self.pbuf, self.nbuf = None, 0.0, 0, [], []
+        self.off_dy = 0.0
         self.hit_factor, self._ramp_m = 1.0, None
         self.stall, self.cp0, self.seg0, self.sec_wr, self._wr_max = 0, 0, None, [], 0.0
         self.sec_rate, self.sec_mode, self._sec_m, self.pb_dense, self.pb_cut = [], [], None, None, None
@@ -964,8 +965,9 @@ class TMEnv(gym.Env):
             s = float(np.clip(s, max(lo, 0.0), hi))
             self.di = min(j, int(np.searchsorted(cum, s)) + 1)
             self.off_line = off
+            self.off_dy = abs(float(pos[1] - pts[j][1]))   # height difference to the matched line point
             return s
-        self.off_line = 0.0
+        self.off_line = self.off_dy = 0.0
         if self.multilap:
             laps, i = divmod(taken, self.n_seg)
         else:
@@ -1269,7 +1271,8 @@ class TMEnv(gym.Env):
         speed = float(t.vehicle.speed)
         dp = s - self._s                      # _s = progress already paid; a skipped stretch is paid at
         dp = self._paid_dp(dp)
-        held = self.on_line_only and self.off_line > self.NEAR_LINE   # Saphire: fell off the road, paid by projection
+        # Saphire: fell off the road (sideways, then onto a road 19 m below the line) and was paid by projection
+        held = self.on_line_only and float(np.hypot(self.off_line, self.off_dy)) > self.NEAR_LINE
         if held:
             dp = 0.0
         r, phi, kn, ck = RW.step_terms(self, r, t, pos, s, dp, speed, steer, mode, taken, tick)   # all per-step terms

@@ -291,11 +291,14 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     the line is re-acquired anywhere in that section. Progress already paid is `_s`: a skipped stretch is paid out at
     <= 10 m per step when the car rejoins further on, a backward jump costs once (-10 m max).
   - **Progress only on the line** (`progress_on_line_only`, default on, ALL runs incl. resumed, read at start, logged by
-    `reward_notice`): while `off_line` > `NEAR_LINE` (15 m, after the re-acquire search) `dp` = 0 and `_s` is frozen both
+    `reward_notice`): while hypot(`off_line`, `off_dy`) > `NEAR_LINE` (15 m; horizontal distance after the re-acquire
+    search + height difference to the matched line point) `dp` = 0 and `_s` is frozen both
     ways (TMEnv.step); `s` still feeds the inputs. Rejoin pays the skipped stretch at <= 10 m/step; > 15 m off for 4 s ends
     the lap "no progress" (also tests / verify; section fallback can't learn routes that far off). Saphire (2026-12-16):
     every lap skipped the PB's first left turn, dropped 11 m to a lower surface and was paid by projection 45-94 m off
     the line up to the CP1 clamp (3 of 24k spawn laps passed CP1). The detour fallback test needs it off.
+    After that fix it found the vertical loophole: it dropped onto a road 19 m BELOW the PB road and crawled under it to
+    right beneath CP1 (horizontally 4 m off = paid; 28k laps, CP1 never taken), hence `off_dy`.
     tests/test_on_line_only.py.
   - **IQN lap cuts:** the stall rule (on the line, moving, no progress for 4 s) and "far off line" do NOT end IQN laps
     (they cut mini-races short); the car keeps paying the time cost each step. Standing still / < 3 m driven in 2 s

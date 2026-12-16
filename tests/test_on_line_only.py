@@ -33,8 +33,8 @@ def run(on, plan):
     it = iter(plan)
 
     def fake(pos, taken):
-        s, off = next(it)
-        env.off_line = off
+        s, off, *dy = next(it)
+        env.off_line, env.off_dy = off, (dy[0] if dy else 0.0)
         return s
     env._progress = fake
     out = []
@@ -54,5 +54,8 @@ check("rejoin: skipped stretch paid at <= 10 m per step", all(b - a <= 10.0 + 1e
 off = run(False, plan)
 check("setting off: old payment (paid while off the line)", off[3] > off[1], off)
 check("on the line both agree", on[:2] == off[:2], (on[:2], off[:2]))
+under = run(True, [(5, 1), (10, 2), (30, 4, 19), (60, 3, 19), (90, 2, 19), (100, 2, 0), (105, 2, 0)])
+check("19 m below the line (horizontally on it): nothing paid", under[2] == under[3] == under[4] == under[1], under)
+check("back up on the line: paid again", under[5] > under[4], under)
 print("ALL PASS" if not FAILS else f"{len(FAILS)} FAILED")
 sys.exit(1 if FAILS else 0)
