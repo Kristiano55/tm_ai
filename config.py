@@ -82,6 +82,7 @@ DEFAULTS = {
     "target_check": True,      # after a new champion rebuilds the line/ghost: go back if the next tests crash
     "collapse_guard": True,    # finish rate 60%+ -> under 25% for 10 min: restore last good line + champion
     "promote_min_finish": 0.5, # a test time becomes champion only if this share of its tries finished
+    "promote_margin_ms": 0,    # a test time becomes champion only if it beats the champion by more than this (ms, 0 = any gain)
     "obs_norm": True,          # PPO + IQN: inputs normalised by running mean/std (clipped +-5), saved with the run
     "iqn_blowup_guard": True,  # IQN: loss jumps -> learner rolls back a few minutes and halves its learning rate
     "iqn_kick_flat_min": 45,   # IQN: no-random median flat (< 0.05 s better) this many minutes after 5M steps -> shrink-and-perturb the network (0 = off)
@@ -238,6 +239,7 @@ def coerce(cfg):
     out["iqn_steer_levels"] = min((21, 31, 41), key=lambda n: abs(n - out["iqn_steer_levels"]))
     out["own_line_s"] = max(0.0, out["own_line_s"])
     out["promote_min_finish"] = min(1.0, max(0.0, out["promote_min_finish"]))
+    out["promote_margin_ms"] = min(max(int(out["promote_margin_ms"]), 0), 1000)
     out["iqn_greedy_share"] = min(max(out["iqn_greedy_share"], 0.0), 1.0)
     out["iqn_risk_laps"] = min(max(out["iqn_risk_laps"], 0.0), 1.0)
     out["iqn_resume_fill"] = min(max(int(out["iqn_resume_fill"]), 0), 2000000)
