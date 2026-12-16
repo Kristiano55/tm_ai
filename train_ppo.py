@@ -343,9 +343,10 @@ def ppo_test_worker(cfg, run_dir, inbox, busy, maps=None):
             n_fin = sum(1 for x in tries if x["info"]["finished"])
             better = bool(fin and (champ is None or ms < champ))
             refused = better and champ is not None and not promote_ok(n_fin, len(tries), mcfg)   # the first champion always counts
+            short = promote_margin_note(ms, champ, mcfg) if better and not refused else ""   # within the margin
             if fin:
                 best.setdefault("first_test_ms", ms)
-            if better and not refused:
+            if better and not refused and not short:
                 promoted, bad = True, 0
                 target_promote_begin(R, mcfg, ms)      # proven target saved BEFORE anything is overwritten
                 model.save(R / "champion_tmp.zip")         # champion = the smoothed weights
@@ -400,6 +401,7 @@ def ppo_test_worker(cfg, run_dir, inbox, busy, maps=None):
             say(f"Champion test {tests}{' on ' + slug if slug else ''} (best of {n_try}): "
                 + (f"{ms / 1000:.3f} s" if fin else f"no finish ({info.get('end')})")
                 + (f" (only {n_fin}/{len(tries)} tries finished: not promoted)" if refused else "")
+                + short
                 + (" -> NEW CHAMPION" if promoted else "") + (" -> rolling back to champion" if rolled else ""))
             if drop_env and env is not None:
                 env.close()

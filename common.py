@@ -544,6 +544,15 @@ def promote_ok(n_fin, n_tries, cfg):
     return n_fin >= float((cfg or {}).get("promote_min_finish", 0.5)) * n_tries
 
 
+def promote_margin_note(ms, champ, cfg):
+    """promote_margin_ms: a faster test must beat the champion by MORE than this many ms. Returns '' when it may be
+    promoted (also with no champion yet: the first champion always counts), else the log text."""
+    m = int((cfg or {}).get("promote_margin_ms", 0))
+    if champ is None or ms is None or champ - ms > m:
+        return ""
+    return f" ({champ - ms} ms faster than the champion: not promoted (margin {m} ms))"
+
+
 def line_try(tries, best):
     """Line / ghost / champ_trace come from the no-random try (tries[0], seed None) when it finished within
     LINE_TOL_MS of the best try, else from the best try. champion_ms, champion actions and seed always come from best.

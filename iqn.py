@@ -758,9 +758,10 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None):
             promoted = rolled = reverted = drop_env = False
             better = bool(fin and (champ is None or ms < champ))
             refused = better and champ is not None and not T.promote_ok(n_fin, len(tries), cfg)   # the first champion always counts
+            short = T.promote_margin_note(ms, champ, cfg) if better and not refused else ""   # within the margin
             if fin:
                 best.setdefault("first_test_ms", ms)
-            if better and not refused:
+            if better and not refused and not short:
                 promoted, bad = True, 0
                 T.target_promote_begin(run_dir, cfg, ms)     # proven target saved BEFORE anything is overwritten
                 best["champion_ms"], best["champion_seed"] = ms, tr["seed"]
@@ -810,6 +811,7 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None):
                 tries=len(tries), finished_tries=n_fin, reverted=reverted)
             T.say(f"Champion test {tests}: " + (f"{ms / 1000:.3f} s" if fin else f"no finish ({info.get('end')})")
                   + (f" (only {n_fin}/{len(tries)} tries finished: not promoted)" if refused else "")
+                  + short
                   + (" -> NEW CHAMPION" if promoted else "") + (" -> rolling back to champion" if rolled else ""))
             if drop_env:
                 env.close()

@@ -469,6 +469,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     finished (the FIRST champion always counts); log "(only 2/8 tries finished: not promoted)". `line_try`: line /
     ghost / champ_trace from the no-random try when it finished within 0.3 s of the best try; champion_ms,
     champion_actions, champion.txt, seed from the best try. best.json is written before the line rebuild (labels).
+  - **Champion margin** (`promote_margin_ms` 0 = any gain, 0..1000; both testers, `common.promote_margin_note`): a faster test must beat the champion by MORE than this (first champion always counts); else log "(N ms faster than the champion: not promoted (margin M ms))", never a bad test for rollback. tests/test_promote_margin.py.
   - **Collapse guard** (`collapse_guard`, on; guard.py `CollapseGuard`, main process, PPO + IQN; PPO skips pool laps and
     base runs): full laps (IQN: exploitation laps when any), 5-min rolling finish rate (>= 20 laps); healthy once
     >= 60 %; then < 25 % for 5 min -> `restore_target` + `ROLLBACK` file, at most once per hour (`collapse.json`),
