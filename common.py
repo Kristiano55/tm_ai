@@ -172,7 +172,8 @@ def freeze_guard(run_dir, seconds=180):
 # --- surface vocabulary: material / gameplay ids -> fixed one-hot slots, shared by ALL runs -------------------
 N_SURF = 16                                   # slots per vocabulary; slot 16 = "other" (any id beyond the first 16)
 VOCAB_FILE = cfgmod.ROOT / "runs" / "_materials.json"
-_VOCAB = {"material": {}, "gameplay": {}, "camera": {}, "m": None}   # camera: IQN v2's own (scenery ids)
+_VOCAB = {"material": {}, "gameplay": {}, "camera": {}, "material2": {}, "m": None}   # camera: IQN v2's own (scenery ids)
+# material2 = second material page (surf_more runs): 16 more slots for ids that are "other" on the full first page
 
 
 def _vocab_load():
@@ -183,7 +184,7 @@ def _vocab_load():
     if m == _VOCAB["m"]:
         return
     d = read_json(VOCAB_FILE)
-    for kind in ("material", "gameplay", "camera"):
+    for kind in ("material", "gameplay", "camera", "material2"):
         _VOCAB[kind] = {int(k): int(v) for k, v in (d.get(kind) or {}).items()}
     _VOCAB["m"] = m
 
@@ -259,10 +260,13 @@ def remember_map(uid, path, sha=None, run_dir=None):
 
 
 def onehot_ids(kind, ids, valid=None):
-    """[len(ids) * 17] one-hots; rows where valid is False stay all zero (e.g. a ray that hit nothing)."""
+    """[len(ids) * 17] one-hots; rows where valid is False stay all zero (e.g. a ray that hit nothing).
+    kind "material2" (second page): only ids that are "other" on the first material page get a slot there."""
     out = np.zeros((len(ids), N_SURF + 1), np.float32)
     for i, sid in enumerate(ids):
         if valid is None or valid[i]:
+            if kind == "material2" and surface_slot("material", sid) < N_SURF:
+                continue
             out[i, surface_slot(kind, sid)] = 1.0
     return out.ravel()
 
