@@ -49,7 +49,13 @@ def sched(points, x):
 LR = [(0, 1e-3), (3e6, 5e-5), (15e6, 1e-5)]
 # Linesight learner (iqn_learner "linesight", new runs): LR held at 5e-5 until 12M, log-linear between the points
 # (Linesight from_exponential_schedule); RAdam, weight decay lr/50 per update, target self-loss clamp ratio 4
-LR_LS = [(0, 1e-3), (3e6, 5e-5), (12e6, 5e-5), (15e6, 1e-5)]
+def ls_points(hold_m=12):
+    """Linesight LR points: 5e-5 from 3M until hold_m million steps, then 3M steps down to 1e-5 (iqn_lr_hold_m)."""
+    h = float(hold_m) * 1e6
+    return [(0, 1e-3), (3e6, 5e-5), (h, 5e-5), (h + 3e6, 1e-5)]
+
+
+LR_LS = ls_points(12)       # = [(0, 1e-3), (3e6, 5e-5), (12e6, 5e-5), (15e6, 1e-5)]
 WD_RATIO, SL_CLAMP = 1 / 50, 4.0
 
 
@@ -59,9 +65,9 @@ def sched_exp(points, x):
     return float(math.exp(np.interp(x, xs, np.log(ys))))
 
 
-def lr_at(learner, steps):
-    """Learning rate of the schedule this run's learner uses."""
-    return sched_exp(LR_LS, steps) if learner == "linesight" else sched(LR, steps)
+def lr_at(learner, steps, hold_m=12):
+    """Learning rate of the schedule this run's learner uses (hold_m: iqn_lr_hold_m, Linesight learner only)."""
+    return sched_exp(ls_points(hold_m), steps) if learner == "linesight" else sched(LR, steps)
 BOLTZ = [(0, 0.15), (3e6, 0.03)]
 GAMMA = [(0, 0.999), (2.5e6, 1.0)]
 MR_GROW = (3e6, 6e6)    # iqn_minirace_end_s: the mini-race grows from minirace_s to the run's mr_end over these steps
@@ -1058,7 +1064,7 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
         pin["ev"].record()
     ac_t = sm[:, 4].long()
     ls = st.get("learner") == "linesight"                       # Linesight learner (new runs; see LR_LS)
-    lr = lr_at(st.get("learner"), steps) * st.get("lr_scale", 1.0)    # lr_scale: halved by the blow-up guard
+    lr = lr_at(st.get("learner"), steps, st.get("lr_hold", 12)) * st.get("lr_scale", 1.0)    # lr_scale: halved by the blow-up guard
     for g in opt.param_groups:
         g["lr"] = lr
     scaler = st.get("scaler")                                  # mixed precision (CUDA, iqn_amp): forwards in fp16
@@ -1296,7 +1302,9 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
         st["learner"] = learner
         if learner == "linesight":                       # self-loss EMAs [typical, typical clamped] (Linesight: 0.01)
             st["sl"] = torch.tensor([float(v) for v in (sl_sd or (0.01, 0.01))], device=dev)
-            T.say("IQN learner: Linesight (RAdam, weight decay lr/50, self-loss clamp 4, LR 5e-5 until 12M)")
+            st["lr_hold"] = hold = float(cfg.get("iqn_lr_hold_m", 12))
+            T.say(f"IQN learner: Linesight (RAdam, weight decay lr/50, self-loss clamp 4, LR 1e-3 -> 5e-5 at 3M, "
+                  f"held to {hold:g}M, 1e-5 at {hold + 3:g}M)")
         else:
             T.say("IQN learner: classic (Adam, LR 5e-5 at 3M -> 1e-5 at 15M)")
         # blow-up guard: window mean losses (WIN updates each), CPU snapshots every 10 healthy windows.

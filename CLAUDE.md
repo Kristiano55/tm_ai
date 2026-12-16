@@ -438,6 +438,9 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     latest.pt `sl` + blow-up snapshots), LR `LR_LS` log-linear: 1e-3 -> 5e-5 at 3M, held to 12M, 1e-5 at 15M
     (`lr_at`). Why: every good caelid run flattened at 5-10M steps while our LR kept falling; Linesight (main,
     checked 2026-12-13) holds 5e-5. A saved optimizer of the other learner type is never loaded (fresh, logged).
+    `iqn_lr_hold_m` (12, 3..100, all Linesight-learner runs, read at every start; classic ignores it): million steps
+    the 5e-5 hold ends, then 3M steps down to 1e-5 (`ls_points`; 12 = the old schedule exactly). caelid_13 went flat
+    when the LR hit 1e-5 at 15M: A/B a later floor. The learner logs the schedule at start.
   - **Plateau kick** (`iqn_kick_flat_min` 45, 0 = off, all IQN runs): `KickWatch` (main) — after 5M steps, >= 30
     no-random laps from the spawn in the last 20 min, median not 0.05 s better for N min, no kick in 60 min ->
     `KICK` file, log "Plateau kick: ...", event k=kick. Learner `apply_kick`: Linesight shrink-and-perturb, every

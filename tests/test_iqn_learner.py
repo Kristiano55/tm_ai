@@ -166,6 +166,20 @@ def t_lr_schedule():
                                                                                [1e-3, 5e-5, 1e-5]))
 
 
+
+def t_lr_hold():
+    import config as cfgmod
+    old = [(0, 1e-3), (3e6, 5e-5), (12e6, 5e-5), (15e6, 1e-5)]        # the schedule before iqn_lr_hold_m
+    for x in (0, 1.5e6, 3e6, 12e6, 13.5e6, 15e6, 20e6):
+        assert iqn.lr_at("linesight", x, cfgmod.DEFAULTS["iqn_lr_hold_m"]) == iqn.sched_exp(old, x), x
+    assert all(abs(iqn.lr_at("linesight", x, 24) - 5e-5) < 1e-15 for x in (20e6, 24e6))   # still held
+    assert abs(iqn.lr_at("linesight", 25.5e6, 24) - math.sqrt(5e-5 * 1e-5)) < 1e-15
+    assert abs(iqn.lr_at("linesight", 27e6, 24) - 1e-5) < 1e-15 and iqn.lr_at("linesight", 26e6, 24) > 1e-5
+    assert iqn.lr_at("classic", 20e6, 24) == iqn.lr_at("classic", 20e6)    # classic learner ignores it
+    assert cfgmod.coerce(dict(cfgmod.DEFAULTS, iqn_lr_hold_m=500))["iqn_lr_hold_m"] == 100
+    assert cfgmod.coerce(dict(cfgmod.DEFAULTS, iqn_lr_hold_m=1))["iqn_lr_hold_m"] == 3
+
+
 def t_layout():
     import config as cfgmod
     assert cfgmod.DEFAULTS["iqn_learner"] == "linesight"
@@ -203,6 +217,7 @@ check("classic learner = learner before the change (weights, target, priorities,
 check("weight decay: params x (1 - lr/50) per update, buffers untouched", t_weight_decay)
 check("self-loss clamp matches Linesight's lines (EMAs, terminal floor)", t_clamp_math)
 check("Linesight LR schedule (log-linear, 5e-5 until 12M)", t_lr_schedule)
+check("iqn_lr_hold_m: default = old schedule, 24 -> 1e-5 floor at 27M", t_lr_hold)
 check("layout: new runs linesight, iqn.json without learner = classic", t_layout)
 check("blow-up snapshot carries the self-loss EMAs", t_snapshot)
 print(f"{sum(RESULTS)}/{len(RESULTS)} passed")
