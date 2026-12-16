@@ -20,9 +20,9 @@ button{font:inherit;border:0;border-radius:var(--r);padding:8px 14px;color:var(-
 button:hover:not(:disabled){background:#343a44}button.p{background:var(--blue);color:#fff}button.p:hover:not(:disabled){background:#4a97f0}
 button.sm{padding:4px 10px;font-size:var(--f-s)}button.link{background:none;color:#6fb1ff;padding:0;font-size:var(--f-s)}button:disabled{opacity:.4;cursor:default}a.sm{display:inline-block;padding:4px 10px;font-size:var(--f-s);border:1px solid var(--line);border-radius:5px;color:#6fb1ff;text-decoration:none}.mono{font-family:Consolas,'Cascadia Mono',monospace;font-size:12px;line-height:1.35;white-space:pre;overflow:auto}
 main{padding:14px 18px 24px;display:grid;gap:var(--gap)}
-.grp{display:grid;gap:var(--gap)}.gh{margin:6px 0 -4px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);font-weight:600}
+.grp{display:grid;gap:var(--gap)}.gh{margin:6px 0 -4px;padding-top:10px;border-top:1px solid var(--line);font-size:12px;color:var(--mut);font-weight:600}.grp:first-of-type>.gh{border-top:0;padding-top:0}
 .row{display:grid;gap:var(--gap)}.r2{grid-template-columns:2fr 1.2fr}.r3{grid-template-columns:1.3fr 1fr 1fr}.r11{grid-template-columns:1fr 1fr}
-.kpi{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
+.kpi{grid-template-columns:repeat(6,1fr)}@media(max-width:1300px){.kpi{grid-template-columns:repeat(3,1fr)}}@media(max-width:700px){.kpi{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:1000px){.r2,.r3,.r11{grid-template-columns:1fr}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;min-width:0}
 .card>.ch{display:flex;align-items:baseline;gap:8px;margin:0 0 8px}.card>.ch h3{flex:1}
@@ -126,29 +126,15 @@ tr.tot td{border-top:1px solid #3a414c;font-weight:600}
   <div class="card" data-c="laps"><div class="ch"><h3>Lap times <small>every finished full training lap, lower is faster</small></h3><span class="gap" id="lapGap"></span></div>
     <div class="lg" style="margin-bottom:6px"><span><b style="background:var(--blue)"></b>Training laps</span><span><b style="background:#6fb1ff"></b>20-lap average</span><span><b style="background:var(--org)"></b>Champion (tests)</span><span title="IQN exploitation laps: driven without random actions"><b style="background:#46c37b"></b>No-random laps</span><span title="The ghost (reward target) was rebuilt from a new champion"><em style="color:#c9a227;font-style:normal;font-weight:700;margin-right:4px">G</em> ghost rebuilt</span><span title="A section's target route switched between your PB and the AI's own route"><em style="color:#a06be0;font-style:normal;font-weight:700;margin-right:4px">S</em> section target switched</span><span class="mut" id="presetTxt"></span></div>
     <div class="ctl"><button type="button" class="sm" id="lzIn" title="Zoom in on the lap axis">+</button><button type="button" class="sm" id="lzOut" title="Zoom out">−</button><button type="button" class="sm" id="lzReset">Reset view</button>
-      <select id="lFilter" aria-label="Which laps to show"><option value="all">All finished full laps</option><option value="greedy">No-random laps only</option><option value="tests">Champion tests only</option></select>
+      <select id="lFilter" aria-label="Which laps to show"><option value="all">All finished full laps</option><option value="greedy">No-random laps only</option><option value="tests">Champion tests only</option><option value="whole">Whole run (all tests)</option></select>
       <button type="button" class="sm" id="lClear" title="Hide the laps finished so far (view only: nothing is deleted, training is not touched)">Clear dots</button><button type="button" class="sm" id="lAll">Show all</button>
-      <span class="mut" id="lInfo"></span><span class="mut hint">wheel: zoom · drag: scroll · double-click: reset · hover a dot for details</span></div>
+      <span class="mut" id="lInfo"></span><span class="mut hint">Ctrl + wheel: zoom · drag: scroll · double-click: reset · hover a dot for details</span></div>
     <canvas id="c1" class="t" style="cursor:grab;touch-action:none"></canvas></div>
   <div class="row r3">
     <div class="card" data-c="tests"><div class="ch"><h3>Champion tests <small>↑ promoted · ↺ rolled back</small></h3></div>
       <div class="lg" style="margin-bottom:6px"><span><b style="background:var(--blue)"></b>Current driver</span><span><b style="background:var(--org)"></b>Champion</span></div><canvas id="c2"></canvas></div>
     <div class="card" data-c="v"><div class="ch"><h3>Value estimate <small>average V</small></h3></div><canvas id="c3"></canvas></div>
     <div class="card" data-c="vl"><div class="ch"><h3>Value loss</h3></div><canvas id="c4"></canvas><div class="mut" id="vlTxt" style="margin-top:6px"></div></div>
-  </div></section>
-
-  <section class="grp" aria-label="Rewards and where laps end"><div class="gh">Rewards &amp; where laps end</div>
-  <div class="row r11">
-    <div class="card" data-c="rb"><div class="ch"><h3>Reward breakdown <small>per step, recent updates · red costs, green pays</small></h3></div>
-      <div id="rbBars" class="mut">no data yet</div><div class="mut" id="rbSum" style="margin-top:8px"></div></div>
-    <div class="card" data-c="ends"><div class="ch"><h3>Where laps end <small>full laps bright, mid-track faint · wheel / buttons to zoom, drag to pan, double-click to reset</small></h3></div>
-      <div class="lg" style="margin-bottom:6px"><span><b style="background:#e5484d"></b>stuck / off-zone</span><span><b style="background:#e8a33a"></b>cut / timeout</span>
-        <span><b style="background:#39c46a;border-radius:2px"></b>start</span><span><b style="background:#3b8bea"></b>checkpoint</span><span><b style="background:#ef5b60;border-radius:2px"></b>finish</span>
-        <span class="mapc"><button type="button" class="sm" id="mzIn" title="Zoom in">+</button><button type="button" class="sm" id="mzOut" title="Zoom out">−</button><button type="button" class="sm" id="mzReset">Reset view</button>
-        <label class="mut"><input type="checkbox" id="mFull"> full laps only</label>
-        <button type="button" class="sm" id="mClear" title="Hide the dots of laps that ended so far (view only: nothing is deleted, training is not touched)">Clear dots</button><button type="button" class="sm" id="mAll">Show all</button>
-        <span class="mut" id="mInfo"></span></span></div>
-      <canvas id="cMap" style="height:340px;cursor:grab;touch-action:none"></canvas></div>
   </div></section>
 
   <section class="grp" aria-label="Sections and base maps"><div class="gh">Sections &amp; base maps</div>
@@ -159,6 +145,20 @@ tr.tot td{border-top:1px solid #3a414c;font-weight:600}
   <div class="card" data-c="secs"><div class="ch"><h3>Sections <small>CP to CP: PB/WR split, AI best, failures, target in use</small></h3></div>
     <div class="tw"><table class="sec" id="secT"><tr><td class="mut">no data yet</td></tr></table></div></div>
   </section>
+
+  <section class="grp" aria-label="Rewards and where laps end"><div class="gh">Rewards &amp; where laps end</div>
+  <div class="row">
+    <div class="card" data-c="rb"><div class="ch"><h3>Reward breakdown <small>per step, recent updates · red costs, green pays</small></h3></div>
+      <div id="rbBars" class="mut">no data yet</div><div class="mut" id="rbSum" style="margin-top:8px"></div></div>
+    <div class="card" data-c="ends"><div class="ch"><h3>Where laps end <small>full laps bright, mid-track faint · Ctrl + wheel / buttons to zoom, drag to pan, double-click to reset</small></h3></div>
+      <div class="lg" style="margin-bottom:6px"><span><b style="background:var(--red)"></b>stuck / off-zone</span><span><b style="background:#e8a33a"></b>cut / timeout</span>
+        <span><b style="background:#39c46a;border-radius:2px"></b>start</span><span><b style="background:#3b8bea"></b>checkpoint</span><span><b style="background:#ef5b60;border-radius:2px"></b>finish</span>
+        <span class="mapc"><button type="button" class="sm" id="mzIn" title="Zoom in">+</button><button type="button" class="sm" id="mzOut" title="Zoom out">−</button><button type="button" class="sm" id="mzReset">Reset view</button>
+        <label class="mut"><input type="checkbox" id="mFull"> full laps only</label>
+        <button type="button" class="sm" id="mClear" title="Hide the dots of laps that ended so far (view only: nothing is deleted, training is not touched)">Clear dots</button><button type="button" class="sm" id="mAll">Show all</button>
+        <span class="mut" id="mInfo"></span></span></div>
+      <canvas id="cMap" style="height:420px;cursor:grab;touch-action:none"></canvas></div>
+  </div></section>
 
   <section class="grp" aria-label="Speed"><div class="gh">Speed</div>
   <div class="card" data-c="time"><div class="ch"><h3>Where the time goes <small>one car step, last 5-minute summary</small></h3></div>
@@ -446,13 +446,23 @@ const runKey=n=>String(n).toLowerCase().replace(/[^a-z0-9]/g,'');
 function runLabel(r){ return [r.map_name||'map not recorded yet', r.champion_ms?'champion '+(r.champion_ms/1000).toFixed(3)+' s':'no champion', (r.steps||0).toLocaleString()+' steps', r.last?'trained '+new Date(r.last*1000).toLocaleString():''].filter(Boolean).join(' · ') }
 function runInfo(){ const e=$('runInfo'); if(!e||!$('f_run')) return; const r=RUNS.find(x=>runKey(x.name)==runKey($('f_run').value));
   e.textContent=r?(r.name!=$('f_run').value.trim()?`= existing run "${r.name}": `:'existing run: ')+runLabel(r):'new run (starts from scratch unless a run of this map exists)' }
-async function post(p,b){ const r=await fetch(p,{method:'POST',body:JSON.stringify(b||{})}); const j=await r.json(); if(r.status>=400) alert(j.message); setTimeout(tick,300) }
+let MDONE=null;
+function mClose(v){ $('modal').classList.add('hide'); const f=MDONE; MDONE=null; if(f) f(v) }
+$('modal').onclick=e=>{ if(e.target.id=='modal') mClose(null) };
+document.addEventListener('keydown',e=>{ if(e.key=='Escape'&&!$('modal').classList.contains('hide')) mClose(null) });
+function ask(html,{input,ok='OK',cancel='Cancel'}={}){ return new Promise(res=>{ if(MDONE) MDONE(null); MDONE=v=>res(input!=null?v:!!v);
+  $('modalBox').innerHTML=`<p>${html}</p>`+(input!=null?'<p><input id="mIn" style="width:100%"></p>':'')+`<p><button class="p" id="mOk">${ok}</button>${cancel?` <button id="mNo">${cancel}</button>`:''}</p>`;
+  const inp=$('mIn'); if(inp){ inp.value=input; inp.onkeydown=e=>{ if(e.key=='Enter') mClose(inp.value) } }
+  $('mOk').onclick=()=>mClose(inp?inp.value:true); if(cancel) $('mNo').onclick=()=>mClose(inp?null:false);
+  $('modal').classList.remove('hide'); (inp||$('mOk')).focus() }) }
+const note=msg=>ask(esc(msg),{cancel:''});
+async function post(p,b){ const r=await fetch(p,{method:'POST',body:JSON.stringify(b||{})}); const j=await r.json(); if(r.status>=400) note(j.message); setTimeout(tick,300) }
 $('bOpen').onclick=()=>post('/api/open');
 $('bStart').onclick=()=>startTraining(false);
 async function startTraining(fresh){
   const r=await fetch('/api/start',{method:'POST',body:JSON.stringify({new:fresh})}); const j=await r.json();
   if(r.status==409&&j.choice){ showChoice(j); return }
-  if(r.status>=400) alert(j.message); setTimeout(tick,300) }
+  if(r.status>=400) note(j.message); setTimeout(tick,300) }
 function showChoice(j){
   const esc=t=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   $('modalBox').innerHTML=`<h3>A trained run for this map exists</h3><p class="mut">Run "${esc(j.run)}" has no model yet. Starting it would train this map again from zero.</p>`+
@@ -463,16 +473,16 @@ function showChoice(j){
     const c=await (await fetch('/api/state')).json(); await fetch('/api/config',{method:'POST',body:JSON.stringify({...c.config,run:r.name})});
     $('modal').classList.add('hide'); startTraining(false) };
   $('mNew').onclick=()=>{ $('modal').classList.add('hide'); startTraining(true) };
-  $('mCancel').onclick=()=>$('modal').classList.add('hide') } $('bTr').onclick=()=>{const m=prompt('Map path for the transfer test (a map NOT in the pool):'); if(m) post('/api/transfer',{map:m})}; $('bDiag').onclick=()=>{if(confirm('Run the PPO diagnosis on the current map now (5 trials of 4 min, about 22 minutes; training stops meanwhile)? The report goes to the log and runs/_diag/diagnose.json.'))post('/api/diagnose')}; $('bBench').onclick=()=>{if(confirm('Run the car benchmark now (about 3 minutes, no training)?'))post('/api/bench')}; $('bStop').onclick=()=>post('/api/stop'); $('bPlay').onclick=()=>post('/api/play');
+  $('mCancel').onclick=()=>$('modal').classList.add('hide') } $('bTr').onclick=async()=>{const m=await ask('Map path for the transfer test (a map NOT in the pool):',{input:''}); if(m) post('/api/transfer',{map:m})}; $('bDiag').onclick=async()=>{if(await ask('Run the PPO diagnosis on the current map now (5 trials of 4 min, about 22 minutes; training stops meanwhile)? The report goes to the log and runs/_diag/diagnose.json.'))post('/api/diagnose')}; $('bBench').onclick=async()=>{if(await ask('Run the car benchmark now (about 3 minutes, no training)?'))post('/api/bench')}; $('bStop').onclick=()=>post('/api/stop'); $('bPlay').onclick=()=>post('/api/play');
 const VIEWS={n1:'dash',n2:'set',n3:'hubv'}; let VIEW='n1', PENDING=null;
 function show(n){ VIEW=n; for(const m in VIEWS){$(m).className=m==n?'on':''; $(m).setAttribute('aria-current',m==n?'page':'false'); $(VIEWS[m]).classList.toggle('hide',m!=n)}
-  $('saveBar').classList.toggle('hide',n!='n2'); if(n=='n3') loadHub(false); if(n!='n2') tick() }
+  $('saveBar').classList.toggle('hide',n!='n2'); if(n=='n3') loadHub(false); if(n=='n1'){CH={};if(S_LAST)render(S_LAST)} if(n!='n2') tick() }
 for(const n in VIEWS) $(n).onclick=()=>{ if(VIEW=='n2'&&n!='n2'&&DIRTY){ PENDING=n; $('leave').classList.remove('hide'); $('lvStay').focus(); return } show(n) };
 $('lvSave').onclick=async()=>{ if(await saveSettings()){ $('leave').classList.add('hide'); show(PENDING) } };
 $('lvDrop').onclick=()=>{ discard(); $('leave').classList.add('hide'); show(PENDING) };
 $('lvStay').onclick=()=>$('leave').classList.add('hide');
 // collapsible dashboard cards (remembered per browser)
-const CLOSED=new Set(store.get('closed',[]));
+const CLOSED=new Set(store.get('closed',['time','inputs']));
 for(const c of document.querySelectorAll('#dash .card[data-c]')){ const h=c.querySelector('.ch'); const b=document.createElement('button');
   b.className='tog'; b.type='button'; const set=()=>{const cl=CLOSED.has(c.dataset.c); c.classList.toggle('closed',cl); b.textContent=cl?'▸':'▾'; b.setAttribute('aria-expanded',String(!cl));
     b.setAttribute('aria-label',(cl?'Expand ':'Collapse ')+h.textContent.trim())};
@@ -503,11 +513,11 @@ function drawHub(){
     `<td>${p.benchmark_score??'–'}</td><td>${p.votes||0}</td>`+
     `<td style="white-space:nowrap"><button data-imp="${esc(p.pack_id)}" data-kind="${esc(p.kind)}" ${p.status=='quarantined'||HUB.busy?'disabled':''}>Import</button> <button data-rep="${esc(p.pack_id)}">Report</button></td></tr>`).join('')
     :'<tr><td class="mut">no packs match</td></tr>';
-  for(const b of document.querySelectorAll('[data-imp]')) b.onclick=()=>{const id=b.dataset.imp, base=b.dataset.kind=='base';
-    const name=prompt((base?'Import as base model. Base name:':'Import into a new run. Run name:'),id); if(name) post('/api/hub/import',{id,name,base}).then(()=>setTimeout(()=>loadHub(false),1500))};
+  for(const b of document.querySelectorAll('[data-imp]')) b.onclick=async()=>{const id=b.dataset.imp, base=b.dataset.kind=='base';
+    const name=await ask((base?'Import as base model. Base name:':'Import into a new run. Run name:'),{input:id}); if(name) post('/api/hub/import',{id,name,base}).then(()=>setTimeout(()=>loadHub(false),1500))};
   for(const b of document.querySelectorAll('[data-rep]')) b.onclick=()=>window.open(`https://github.com/${HUB.repo}/issues/new?template=report.yml&title=${encodeURIComponent('Report: '+b.dataset.rep)}&pack=${encodeURIComponent(b.dataset.rep)}`,'_blank','noopener');
 }
-$('hRef').onclick=()=>loadHub(true); $('hVer').onclick=()=>{if(confirm('Verify every unverified pack you have the maps for? (replays + best-of-3 drives; result pages open in the browser)')) post('/api/hub/verify_pending').then(()=>setTimeout(()=>loadHub(false),1500))};
+$('hRef').onclick=()=>loadHub(true); $('hVer').onclick=async()=>{if(await ask('Verify every unverified pack you have the maps for? (replays + best-of-3 drives; result pages open in the browser)')) post('/api/hub/verify_pending').then(()=>setTimeout(()=>loadHub(false),1500))};
 for(const id of ['hMap','hBench','hSort','hOnlyV','hLin']) $(id).oninput=$(id).onchange=drawHub;
 function drawBase(s){
   const on=!!s.maps; $('baseCard').classList.toggle('hide',!on); if(!on) return;
@@ -524,10 +534,10 @@ function drawSections(rows){
   if(!rows||!rows.length){$('secT').innerHTML='<tr><td class="mut">no data yet (filled in as laps end)</td></tr>';return}
   const f=v=>v==null?'–':v.toFixed(2)+' s';
   const sp=rows.reduce((a,r)=>a+(r.pb||0),0), sa=rows.every(r=>r.ai!=null)?rows.reduce((a,r)=>a+r.ai,0):null;
-  $('secT').innerHTML='<tr><th>Section</th><th>PB / WR</th><th>AI best</th><th>Difference</th><th title="Of the laps that reached this section, how many failed in it (stuck, off-zone, far off line, behind ghost, timeout); last 200">Fail rate (of laps reaching it)</th><th>Target in use</th></tr>'+
+  $('secT').innerHTML='<tr><th>Section</th><th>PB / WR</th><th>AI best</th><th>Difference</th><th title="Of the laps that reached this section, how many failed in it (stuck, off-zone, far off line, behind ghost, timeout); last 200">Fail rate <span class="mut">(of the last 200 laps reaching it)</span></th><th>Target in use</th></tr>'+
     rows.map(r=>{const d=(r.ai!=null&&r.pb!=null)?r.ai-r.pb:null, rt=r.rate;
       return `<tr><td>CP ${r.k-1} → ${r.k}</td><td>${f(r.pb)}</td><td>${f(r.ai)}</td><td class="${d==null?'':d>0?'bad':'ok'}">${d==null?'–':(d>0?'+':'')+d.toFixed(2)+' s'}</td>`+
-      `<td class="${rt==null?'':rt>0.7?'bad':rt<0.2?'ok':''}">${rt==null?'–':Math.round(rt*100)+'%'} <span class="mut">(of the last ${r.laps} laps reaching it${r.practice_only?'; reached by practice starts only':''})</span></td><td class="${r.target.startsWith('AI')?'fb':''}">${r.target}</td></tr>`}).join('')+
+      `<td class="${rt>0?'bad':'mut'}" title="of the last ${r.laps} laps reaching it${r.practice_only?'; reached by practice starts only':''}">${rt==null?'–':Math.round(rt*100)+'%'}${r.practice_only?' <span class="mut">(practice starts only)</span>':''}</td><td class="${r.target.startsWith('AI')?'fb':''}">${r.target}</td></tr>`}).join('')+
     `<tr class="tot"><td>Best case (sum of AI bests)</td><td>${sp?f(sp):'–'}</td><td>${f(sa)}</td><td class="${sa==null||!sp?'':sa>sp?'bad':'ok'}">${sa==null||!sp?'–':(sa>sp?'+':'')+(sa-sp).toFixed(2)+' s'}</td><td></td><td class="mut">AI bests can come from different laps</td></tr>`
 }
 function drawTime(s){
@@ -575,10 +585,10 @@ function drawRb(rb){
   $('rbBars').innerHTML=ks.map(k=>{const v=rb[k],w=Math.abs(v)/mx*48;
     return `<div style="display:grid;grid-template-columns:90px 1fr 70px;align-items:center;gap:8px;margin:3px 0;font-size:12px"><span>${k}</span>
     <div style="position:relative;height:12px"><div style="position:absolute;left:50%;top:0;bottom:0;width:1px;background:#3a4048"></div>
-    <div style="position:absolute;top:1px;height:10px;border-radius:2px;background:${v<0?'#e5484d':'#39c46a'};${v<0?`right:50%;width:${w}%`:`left:50%;width:${w}%`}"></div></div>
+    <div style="position:absolute;top:1px;height:10px;border-radius:2px;background:${v<0?'#ef5b60':'#39c46a'};${v<0?`right:50%;width:${w}%`:`left:50%;width:${w}%`}"></div></div>
     <span style="text-align:right;color:#c9ced6">${v.toFixed(4)}</span></div>`}).join('');
   const run=ks.filter(k=>!['finish','end','checkpoint'].includes(k)).reduce((a,k)=>a+rb[k],0);
-  $('rbSum').innerHTML=hitTxt(S_LAST)+`While driving: <b style="color:${run<0?'#e5484d':'#39c46a'}">${run>=0?'+':''}${run.toFixed(4)}</b> per step`+(run<0?' – negative: stopping can look attractive to the AI':'')}
+  $('rbSum').innerHTML=hitTxt(S_LAST)+`While driving: <b style="color:${run<0?'#ef5b60':'#39c46a'}">${run>=0?'+':''}${run.toFixed(4)}</b> per step`+(run<0?' – negative: stopping can look attractive to the AI':'')}
 /* view state of this page (localStorage, never config / training) */
 function vst(k,v,set){ try{ if(set){localStorage.setItem('tmai.'+k,v);return v} return localStorage.getItem('tmai.'+k)??v }catch(e){return v} }
 let CH={};                                          /* last drawn data per card: redraw only when it changed */
@@ -587,6 +597,7 @@ function tip(e,t){ const el=$('tip'); if(!t){el.style.display='none';return} el.
   const r=el.getBoundingClientRect(); el.style.left=Math.min(e.clientX+12,innerWidth-r.width-8)+'px'; el.style.top=Math.max(e.clientY-r.height-10,4)+'px' }
 function hoverPts(cv,e,rad){ const r=cv.getBoundingClientRect(), x=e.clientX-r.left, y=e.clientY-r.top; let best=null,bd=(rad||7)**2;
   for(const p of cv._pts||[]){ const d=(p[0]-x)**2+(p[1]-y)**2; if(d<bd){bd=d;best=p} } return best }
+let WT=null; function wheelOk(e){ if(e.ctrlKey||e.metaKey){e.preventDefault();return true} tip(e,'Ctrl + wheel to zoom'); clearTimeout(WT); WT=setTimeout(()=>tip(e,null),1200); return false }
 
 /* lap chart: x-zoom on the lap axis, drag to scroll, filters, clear dots, hover */
 const LV={r:null};                                   /* visible lap range [a, b]; null = all */
@@ -600,19 +611,20 @@ function drawLaps(){ const s=S_LAST, D=lapData(); if(!D) return; const cv=$('c1'
   const layers=[];
   if(D.f!='tests'){ const nr=D.laps.filter(l=>!l[2]), g=D.laps.filter(l=>l[2]);
     layers.push({t:'d',p:nr.map(l=>[l[0],l[1]]),c:'#3b8bea',info:nr.map(l=>`Lap ${n0(l[0])} · ${l[1].toFixed(3)} s · finished`)});
-    if(D.f=='all') layers.push({t:'l',p:movAvg(pts,20),c:'#6fb1ff'});
+    if(D.f=='all'||D.f=='whole') layers.push({t:'l',p:movAvg(pts,20),c:'#6fb1ff'});
     layers.push({t:'d',p:g.map(l=>[l[0],l[1]]),c:'#46c37b',r:3,info:g.map(l=>`Lap ${n0(l[0])} · ${l[1].toFixed(3)} s · finished (no-random lap)`)}) }
   layers.push({t:'d',p:D.f=='tests'?tp:tp.filter((p,i)=>D.tests[i].promoted),c:'#e8622a',r:4,info:D.f=='tests'?tl:tl.filter((x,i)=>D.tests[i].promoted)});
   if(ch) layers.push({t:'h',y:ch/1000,c:'#e8622a',s:'champion '+sec(ch/1000)});
   layers.push({t:'m',ch:'G',c:'#c9a227',x:(s.targets||[]).filter(t=>t.k=='target').map(t=>t.lap)},{t:'m',ch:'S',c:'#a06be0',x:(s.targets||[]).filter(t=>t.k=='section').map(t=>t.lap)});
-  draw(cv,layers,v=>v.toFixed(3)+' s',{xr:LV.r,L:62});
+  let xr=LV.r; if(!xr&&D.f!='tests'&&D.f!='whole'&&D.laps.length){ const n=D.laps.map(l=>l[0]), a=Math.min(...n), b=Math.max(...n), pd=(b-a)*.02||1; xr=[a-pd,b+pd] }
+  draw(cv,layers,v=>v.toFixed(3)+' s',{xr,L:62});
   const inV=p=>!LV.r||(p[0]>=LV.r[0]&&p[0]<=LV.r[1]), shown=(D.f=='tests'?tp:pts).filter(inV).length;
   $('lInfo').textContent=`${n0(shown)} ${D.f=='tests'?'tests':'laps'} shown`+(D.clr?' (cleared earlier ones)':'')+(LV.r?` · laps ${n0(Math.round(LV.r[0]))}–${n0(Math.round(LV.r[1]))}`:'')+(D.all>=2000&&D.f!='tests'?' · the last 2,000 finished laps':'') }
 function lapZoom(f,frac){ const ax=$('c1')._ax; if(!ax) return; const a=LV.r?LV.r[0]:ax.x0, b=LV.r?LV.r[1]:ax.x1, c=a+(b-a)*(frac??0.5), half=(b-a)/f/2;
   const lo=Math.max(ax.x0-1e9,c-(b-a)/f*(frac??0.5)), hi=lo+(b-a)/f; LV.r=f<1&&LV.r&&hi-lo>=fullSpan()?null:[lo,hi]; drawLaps() }
 function fullSpan(){ const l=(S_LAST&&S_LAST.laps)||[]; return l.length?l[l.length-1][0]-l[0][0]:1 }
 (function lapCtl(){ const cv=$('c1');
-  cv.addEventListener('wheel',e=>{e.preventDefault(); const ax=cv._ax; if(!ax) return; const r=cv.getBoundingClientRect(); const frac=Math.min(Math.max((e.clientX-r.left-ax.L)/(ax.w-ax.L-ax.R),0),1); lapZoom(e.deltaY<0?1.25:0.8,frac)},{passive:false});
+  cv.addEventListener('wheel',e=>{if(!wheelOk(e)) return; const ax=cv._ax; if(!ax) return; const r=cv.getBoundingClientRect(); const frac=Math.min(Math.max((e.clientX-r.left-ax.L)/(ax.w-ax.L-ax.R),0),1); lapZoom(e.deltaY<0?1.25:0.8,frac)},{passive:false});
   let drag=null; cv.addEventListener('pointerdown',e=>{drag=e.clientX;cv.setPointerCapture(e.pointerId);cv.style.cursor='grabbing'});
   cv.addEventListener('pointermove',e=>{ if(drag!=null&&cv._ax){ const ax=cv._ax, dx=(e.clientX-drag)/(ax.w-ax.L-ax.R)*(ax.x1-ax.x0); if(dx){ if(!LV.r) LV.r=[ax.x0,ax.x1]; LV.r=[LV.r[0]-dx,LV.r[1]-dx]; drag=e.clientX; drawLaps() } tip(e,null); return }
     const p=hoverPts(cv,e); tip(e,p?p[2]:null) });
@@ -626,7 +638,7 @@ function fullSpan(){ const l=(S_LAST&&S_LAST.laps)||[]; return l.length?l[l.leng
 const LOG_W=/warning|hint|starting from scratch|out of memory|no finish|rolling back|error|failed|crash|stopped unexpectedly/i,
       LOG_C=/new champion/i, LOG_S=/^\S*\s*section \d+ \(checkpoint/i;
 let LOGW=vst('log.warn','0')=='1', LOGPAUSE=false;
-function drawLog(lines){ const el=$('log'), esc2=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+function drawLog(lines){ const el=$('log'), sel=getSelection(); if(sel&&!sel.isCollapsed&&el.contains(sel.anchorNode)){CH.log=null;return} const esc2=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;');
   const cls=t=>LOG_C.test(t)?'c':LOG_W.test(t)?'w':LOG_S.test(t.replace(/^\d\d:\d\d:\d\d\s*/,''))?'s':'';
   const rows=lines.map(t=>[t,cls(t)]).filter(([t,c])=>!LOGW||c=='w');
   el.innerHTML=rows.length?rows.map(([t,c])=>c?`<span class="${c}">${esc2(t)}</span>`:esc2(t)).join('\n'):'<span class="mut">'+(LOGW?'no warnings in the last 200 lines':'no log yet')+'</span>';
@@ -645,7 +657,7 @@ function mapZoom(f,px,py){ const cv=$('cMap'); if(MV.cx==null) return; px=px??MV
   const wx=MV.cx+(px-MV.w/2)/(MV.sc*MV.k), wz=MV.cz+(py-MV.h/2)/(MV.sc*MV.k);
   MV.k=Math.min(Math.max(MV.k*f,1),60); MV.cx=wx-(px-MV.w/2)/(MV.sc*MV.k); MV.cz=wz-(py-MV.h/2)/(MV.sc*MV.k); mapRedraw() }
 function mapInit(){ const cv=$('cMap'); if(cv.dataset.mi) return; cv.dataset.mi=1;
-  cv.addEventListener('wheel',e=>{e.preventDefault(); const r=cv.getBoundingClientRect(); mapZoom(e.deltaY<0?1.25:0.8,e.clientX-r.left,e.clientY-r.top)},{passive:false});
+  cv.addEventListener('wheel',e=>{if(!wheelOk(e)) return; const r=cv.getBoundingClientRect(); mapZoom(e.deltaY<0?1.25:0.8,e.clientX-r.left,e.clientY-r.top)},{passive:false});
   let drag=null; cv.addEventListener('pointerdown',e=>{drag=[e.clientX,e.clientY];cv.setPointerCapture(e.pointerId);cv.style.cursor='grabbing'});
   cv.addEventListener('pointermove',e=>{ if(!drag||MV.cx==null){ const p=hoverPts(cv,e,9); tip(e,p?p[2]:null); return } tip(e,null); MV.cx-=(e.clientX-drag[0])/(MV.sc*MV.k); MV.cz-=(e.clientY-drag[1])/(MV.sc*MV.k); drag=[e.clientX,e.clientY]; mapRedraw() });
   const up=()=>{drag=null;cv.style.cursor='grab'}; cv.addEventListener('pointerup',up); cv.addEventListener('pointercancel',up);
@@ -670,7 +682,7 @@ function drawMap(cv,track,ends){
   if(track.length){g.strokeStyle='#4a5260';g.lineWidth=3;g.beginPath();track.forEach((p,i)=>i?g.lineTo(X(p[0]),Z(p[1])):g.moveTo(X(p[0]),Z(p[1])));g.stroke();
     g.fillStyle='#39c46a';g.beginPath();g.arc(X(track[0][0]),Z(track[0][1]),4,0,7);g.fill()}
   const rr=Math.min(2.2*Math.sqrt(MV.k),6);
-  for(const e of ends){g.globalAlpha=e[3]?0.15:0.45;g.fillStyle=(e[2]=='stuck'||e[2]=='off-zone')?'#e5484d':'#e8a33a';
+  for(const e of ends){g.globalAlpha=e[3]?0.15:0.45;g.fillStyle=(e[2]=='stuck'||e[2]=='off-zone')?'#ef5b60':'#e8a33a';
     g.beginPath();g.arc(X(e[0]),Z(e[1]),rr,0,7);g.fill()} g.globalAlpha=1;
   cv._pts=[]; g.font='600 11px Segoe UI';           /* start / checkpoints / finish (from the PB or champion trace) */
   const mk=(S_LAST&&S_LAST.marks)||[], st=mk.find(m=>m.k=='start'), fi=mk.find(m=>m.k=='finish');
@@ -757,7 +769,7 @@ async function loadInp(s,w){
 }
 function paintInp(s,w){
   const p=INPW[w].p, ic=s.inputs, has=w==='best'?ic.has_best:ic.has_champ, t=INP.key===inpKey(s)?INP.txt[w]:undefined;
-  const ta=$(p+'Tx'); ta.value=!has?'(no file saved for this run yet)':(t===undefined?'loading …':(t===null?'could not be loaded':t));
+  const ta=$(p+'Tx'), v=!has?'(no file saved for this run yet)':(t===undefined?'loading …':(t===null?'could not be loaded':t)); if(ta.value!==v) ta.value=v;
   const dl=$(p+'D'); dl.href='/api/inputs?run='+encodeURIComponent(s.config.run)+'&which='+w; dl.setAttribute('download',INPW[w].f);
   $(p+'C').disabled=!has; $(p+'D').classList.toggle('hide',!has);
 }
@@ -779,7 +791,13 @@ for(const w of ['best','champion']){ const p=INPW[w].p;
   $(p+'C').onclick=e=>inpCopy(w,e.currentTarget);
   $(p+'X').onclick=e=>{ const ta=$(p+'Tx'); ta.rows=ta.rows===4?24:4; e.currentTarget.textContent=ta.rows===4?'Expand':'Collapse' } }
 
-async function tick(){ if(BUSY) return; BUSY=true; try{ render(await (await fetch('/api/state')).json()) }catch(e){} BUSY=false }
+let FAILS=0, LAST_OK=null, HAVE={};   /* hashes of the big parts we already hold: the server leaves those out */
+async function tick(){ if(BUSY) return; BUSY=true; let s=null;
+  try{ s=await (await fetch('/api/state?have='+Object.entries(HAVE).map(([k,h])=>k+':'+h).join(','))).json() }catch(e){}
+  if(s){ const h=s._h||{}; HAVE={}; for(const k in h){ if(!(k in s)&&S_LAST&&k in S_LAST) s[k]=S_LAST[k]; if(k in s) HAVE[k]=h[k] }
+ FAILS=0; LAST_OK=new Date(); try{ render(s) }catch(e){ console.error(e) } }
+  else if(++FAILS>=2){ $('dot').className='dot err'; $('st').textContent='Disconnected'; $('why').textContent=LAST_OK?'last update '+LAST_OK.toLocaleTimeString([],{hour12:false}):'no update yet' }
+  BUSY=false }
 function pollEvery(){ return Number(vst('poll','5'))||5 }
 function startPoll(){ stopPoll(); if(document.hidden) return; tick(); POLL=setInterval(tick,pollEvery()*1000) }
 function stopPoll(){ if(POLL){clearInterval(POLL);POLL=null} }
