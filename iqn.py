@@ -1902,7 +1902,8 @@ def train(cfg):
 
 
 def drive(cfg):
-    """Play champion for IQN: the same best-of-N lap the champion test kept (same weights + same seed)."""
+    """Play champion for IQN: the same best-of-N lap the champion test kept (same weights + same seed).
+    No champion yet: one greedy lap of latest.pt -> latest_play.txt (also when it does not finish)."""
     run_dir = cfgmod.run_dir(cfg)
     cfg = layout_cfg(cfg, run_dir, quiet=True)
     if cfg["algo"] == "iqn2":
@@ -1913,21 +1914,40 @@ def drive(cfg):
         T.write_json(run_dir / "play_result.json", res)
         env.close()
         return
-    T.say("No recorded champion lap (champion_actions.json): driving the champion network instead.")
     meta = T.read_json(run_dir / "iqn.json")
     net = make_net(meta.get("net"), meta["n_in"], meta["n_act"])
-    load_net(net, torch.load(run_dir / "champion.pt", map_location="cpu"))
-    sd = T.read_json(run_dir / "best.json").get("champion_seed")
+    champ = (run_dir / "champion.pt").exists()
+    if champ:
+        T.say("No recorded champion lap (champion_actions.json): driving the champion network instead.")
+        load_net(net, torch.load(run_dir / "champion.pt", map_location="cpu"))
+        sd, steps = T.read_json(run_dir / "best.json").get("champion_seed"), 1e12
+        T.say("Driving the champion (simulated in the background; load play.txt in TICK to watch) ...")
+    elif (run_dir / "latest.pt").exists():            # no champion yet: watch what the cars drive now, no random actions
+        d = torch.load(run_dir / "latest.pt", map_location="cpu")
+        load_net(net, d.get("ema") or d["net"])
+        sd, steps = None, int(d.get("steps", 0))
+        T.say(f"No champion yet: driving latest.pt ({steps:,} steps) without random actions ...")
+    else:
+        T.say("No champion and no latest.pt yet: nothing to drive.")
+        env.close()
+        return
     rng = np.random.default_rng(sd)
     torch.manual_seed(0 if sd is None else sd)
-    T.say("Driving the champion (simulated in the background; load play.txt in TICK to watch) ...")
     obs, _ = env.reset()
     done, info = False, {}
     while not done:
         a = choose(net, obs[None], 0.0 if sd is None else 0.02, 0.0, rng, tau_mode=act_tau_mode(cfg),
-                   tau_frac=act_frac(cfg, 1e12))[0]
+                   tau_frac=act_frac(cfg, steps))[0]
         obs, _, term, trunc, info = env.step(act_index(a))
         done = term or trunc
+    if not champ:                                     # inputs even when it does not finish; no play.txt / play_result.json
+        out = run_dir / "latest_play.txt"
+        T.InputText.write(str(out), env.g.export().actions)
+        how = "finished" if info["finished"] else f"ended '{info['end']}'"
+        T.say(f"Latest net lap {how} after checkpoint {info.get('cp', 0)} at x={info.get('x')} z={info.get('z')}, "
+              f"{info['race_ms'] / 1000:.2f} s -> {out}")
+        env.close()
+        return
     res = {"t": time.time(), "finished": bool(info["finished"]), "end": info["end"], "ms": None, "file": None}
     if info["finished"]:
         rec = env.g.export()

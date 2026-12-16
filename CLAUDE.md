@@ -626,6 +626,9 @@ SharedReplay, learner/tester processes, mini-races, PER and the schedules of iqn
   the time (27.7 vs 20.6 s): its inputs (ghost, line, section rates) changed since the test and IQN samples its
   quantiles with unseeded torch.rand (tests + network fallback now `torch.manual_seed`). Network drive only when no
   recording exists (or `--model`).
+- IQN `drive` with no champion yet (no champion_actions.json, no champion.pt): one greedy lap (eps 0) of latest.pt
+  (`ema` if saved, else `net`) -> `latest_play.txt` even when it does not finish, one line "ended '<why>' after
+  checkpoint N at x/z, race s"; no play.txt / play_result.json. Test: `python tests/test_drive_latest.py`.
 - IQN device: `pick_device` test-allocates on the GPU; unavailable/busy/OOM -> CPU with one message (main process
   decides, learner gets `_iqn_dev`; falls back again if moving the net to the GPU fails).
 - Log hygiene: mid-start build logged once per rebuild (`starts_logged.json`, cleared at train start); shared
