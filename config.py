@@ -97,6 +97,7 @@ DEFAULTS = {
     "iqn_net": "wide",         # IQN v1: "wide" = 512 + shared steering/throttle head (new runs) / "classic" 256
     "iqn_learner": "linesight",  # IQN NEW runs: "linesight" = RAdam + weight decay + self-loss clamp + LR 5e-5 to 12M / "classic"
     "progress_on_line_only": True,  # no progress paid while > 15 m off the line (all runs, read at start); off = old payment
+    "fall_end_s": 1.0,         # end the lap after this many s on the ground > 15 m below the line (needs progress_on_line_only; 0 = off)
     "iqn_lr_hold_m": 12,       # IQN Linesight learner: LR stays 5e-5 until this many million steps, then drops to 1e-5 over 3M (all runs, read at start)
     "iqn_amp": False,          # IQN: learner in half precision on the GPU (5x SLOWER on a GTX 1650; RTX cards only)
     "iqn_act_taus": "grid8",   # IQN: driving picks from 8 fixed outcome levels ("grid8") / 32 random ("random32")
@@ -249,6 +250,7 @@ def coerce(cfg):
     out["iqn_kick_flat_min"] = min(max(int(out["iqn_kick_flat_min"]), 0), 600)
     out["iqn_lr_hold_m"] = min(max(int(out["iqn_lr_hold_m"]), 3), 100)
     out["iqn_burst"] = min(max(float(out["iqn_burst"]), 0.0), 1.0)
+    out["fall_end_s"] = min(max(out["fall_end_s"], 0.0), 5.0)
     out["minirace_s"] = min(max(out["minirace_s"], 1.0), 15.0)
     e = float(out.get("iqn_ema", 0) or 0)
     out["iqn_ema"] = 0.0 if e <= 0 else min(max(e, 0.9), 0.9999)

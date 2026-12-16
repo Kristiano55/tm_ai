@@ -300,6 +300,14 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     After that fix it found the vertical loophole: it dropped onto a road 19 m BELOW the PB road and crawled under it to
     right beneath CP1 (horizontally 4 m off = paid; 28k laps, CP1 never taken), hence `off_dy`.
     tests/test_on_line_only.py.
+  - **End lap after a fall** (`fall_end_s` 1.0, 0 = off = old behaviour; all runs incl. resumed, read at start, logged by
+    `reward_notice`): only while progress is held (`progress_on_line_only` on and the car > 15 m off the line), the car
+    is more than `NEAR_LINE` below the matched line point (`off_dy_s`, signed) and a wheel touches the ground, `fall`
+    counts ticks; airborne steps keep the count (bounces after landing don't restart it), anything else resets it.
+    After fall_end_s the lap ends "stuck", why "fell", same give-up cost as stuck (IQN: end code 2). Why: after the height
+    fix Saphire flew off the turn after the ramp onto a road 19 m below every lap and drove there ~4 s until "no
+    progress": ending ~2.5 s sooner = ~1.4x more spawn laps through that turn per hour. The 3D-matched line point
+    reads the full drop (fake ramp line: -19 m until ~5 m before the line itself descends). tests/test_fall_end.py.
   - **IQN lap cuts:** the stall rule (on the line, moving, no progress for 4 s) and "far off line" do NOT end IQN laps
     (they cut mini-races short); the car keeps paying the time cost each step. Standing still / < 3 m driven in 2 s
     still ends the lap "stuck" for both algorithms, and so does "no progress" (below).

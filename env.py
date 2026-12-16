@@ -321,6 +321,7 @@ class TMEnv(gym.Env):
         # action + steering noise, so the same snapshot doesn't hand every lap the identical state. 0 = off (old)
         # iqn2: no shake (its frontier start prefix would miss the shake steps)
         self.on_line_only = bool(cfg.get("progress_on_line_only", True))   # no progress paid > NEAR_LINE off the line
+        self.fall_end_s = float(cfg.get("fall_end_s", 1.0))   # end the lap this long on the ground below the line (0 = off)
         self.jit_s = float(cfg.get("mid_jitter_s", 0.5)) if role == "training" and cfg.get("algo") != "iqn2" else 0.0
         self.jit_steer = float(cfg.get("mid_jitter_steer", 25.0))
         self.shake_n = 0
@@ -334,7 +335,8 @@ class TMEnv(gym.Env):
         self.cprof, self._cprof_key = None, None
         self.pbprof, self._pbprof_key = None, None     # PB pace on the current line (start points' time loss, PB runs)
         self.cp_arc, self.off_line, self.far, self.pbuf, self.nbuf = None, 0.0, 0, [], []
-        self.off_dy = 0.0
+        self.off_dy = self.off_dy_s = 0.0       # height to the matched line point (abs / signed: < 0 = below it)
+        self.fall = 0
         self.hit_factor, self._ramp_m = 1.0, None
         self.stall, self.cp0, self.seg0, self.sec_wr, self._wr_max = 0, 0, None, [], 0.0
         self.sec_rate, self.sec_mode, self._sec_m, self.pb_dense, self.pb_cut = [], [], None, None, None
@@ -965,9 +967,10 @@ class TMEnv(gym.Env):
             s = float(np.clip(s, max(lo, 0.0), hi))
             self.di = min(j, int(np.searchsorted(cum, s)) + 1)
             self.off_line = off
-            self.off_dy = abs(float(pos[1] - pts[j][1]))   # height difference to the matched line point
+            self.off_dy_s = float(pos[1] - pts[j][1])     # height difference to the matched line point (< 0 = below)
+            self.off_dy = abs(self.off_dy_s)
             return s
-        self.off_line = self.off_dy = 0.0
+        self.off_line = self.off_dy = self.off_dy_s = 0.0
         if self.multilap:
             laps, i = divmod(taken, self.n_seg)
         else:
@@ -1187,6 +1190,7 @@ class TMEnv(gym.Env):
         self.pa_old = np.zeros(12)
         self.shake_n = 0
         self.sbuf, self.pbuf, self.nbuf, self.far, self.stall = [], [], [], 0, 0
+        self.fall = 0
         self.np_n = max(2, self.NP_TICKS // self.ticks)       # steps in the no-progress window (4 s)
         self.limit = self._limit_ticks()
         if self.pnorm > 0:                     # every map's full lap pays like a pnorm-metre lap (clipped 0.2..5 so
@@ -1275,6 +1279,11 @@ class TMEnv(gym.Env):
         held = self.on_line_only and float(np.hypot(self.off_line, self.off_dy)) > self.NEAR_LINE
         if held:
             dp = 0.0
+        if self.fall_end_s > 0:               # Saphire: flew off the turn after the ramp onto a road 19 m below
+            if not (held and self.off_dy_s < -self.NEAR_LINE):
+                self.fall = 0
+            elif np.any(np.asarray(t.wheels.contact, dtype=bool)):
+                self.fall += self.ticks       # on the ground below the line; airborne steps (bounces) keep the count
         r, phi, kn, ck = RW.step_terms(self, r, t, pos, s, dp, speed, steer, mode, taken, tick)   # all per-step terms
         if self.starts and (self.prof is not None or self.pbprof is not None) and self.mid_p > 0:
             self._track_loss(s, self._loss_phi(s, tick, phi))
@@ -1351,6 +1360,10 @@ class TMEnv(gym.Env):
                 terminated, end = True, "stuck"
                 self.why = ("slow" if self.slow >= 200 else "no move" if full and moved < 3.0
                             else "stall" if no_progress else "no progress")
+                r["end"] = -(W["w_stuck"] + give_up)
+            elif self.fall_end_s > 0 and self.fall >= self.fall_end_s * 100:   # landed below the line: give up
+                terminated, end = True, "stuck"
+                self.why = "fell"
                 r["end"] = -(W["w_stuck"] + give_up)
             elif self.far >= self.FAR_TICKS and not self.iqn:                  # lost, far off the line (PPO)
                 terminated, end = True, "far off line"
