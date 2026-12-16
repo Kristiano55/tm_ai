@@ -115,6 +115,8 @@ def export_pack(cfg, source, out_dir, author="anonymous", wr=None, note=""):
     mmeta.update(steer_levels=lv.get("steer"), obs_base=lv.get("obs_base"))
     if lv.get("recall"):
         raise SystemExit("Brain packs don't support recall inputs yet")
+    if lv.get("surf_more"):
+        raise SystemExit("Brain packs don't support the second surface page (surf_more) yet")
     if mmeta["obs_base"] == T.TMEnv.N_BASE + T.N_DEPTH:
         raise SystemExit("This run uses the depth picture: packs don't carry it yet (turn 'Depth picture' off, train "
                          "once so the model converts, then export).")

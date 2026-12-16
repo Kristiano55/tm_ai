@@ -191,7 +191,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   PPO only; IQN keeps 3). `GAS`/`BRAKE` mode sets + `MODE_VEC` (last-action inputs: gas+brake = [1,0,1], layout
   unchanged) everywhere (steps, mid-start replays). Conversion: new logit = brake logit - 3 (same argmax); `ticks_per_step` 5 (50 ms)
   default, 3 (30 ms) possible. Per-step costs scale with `tf = ticks/5` so they mean the same per second.
-- **Observations** (564 non-lidar [+ 256 depth picture] + 41 lidar): car-frame velocity/rotation/up, wheels, steer/gear, last actions, route
+- **Observations** (564 non-lidar [+ 16 recall] [+ 238 material page 2] [+ 256 depth picture] + 41 lidar): car-frame velocity/rotation/up, wheels, steer/gear, last actions, route
   lookahead, 41 extras (effects/runtime/ghost/line offset), track preview (10 pts), short history (5 steps),
   40-point 3D line preview every 10 m (Linesight), 3 older actions, lidar (32 fan + 4 down + 5 up).
   All route points of a step are interpolated in one batch (`_route_points`, `to_car_frame_many`): ~5x faster obs.
@@ -269,7 +269,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   rays + 6 centre fan rays (`SURF_RAYS`, 10x17, zero when no hit), ice (11). Gameplay + ice need extra_obs.
 - **Surface vocabulary** `runs/_materials.json` (shared by ALL runs, later base model / packs): separate
   "material" and "gameplay" maps id -> slot in order of first appearance, 16 slots + 16 = other; new ids are added
-  under a lock file (`_materials.lock`) and logged. Never reorder or edit it.
+  under a lock file (`_materials.lock`) and logged. Never reorder or edit it. "material2" (added under the same lock)
+  = the second material page of `surf_more` runs: only ids that are "other" on the first page get a slot there.
 - **Rewards** are a dict per step (`r[...]`), summed; per-term averages are logged (`rb`) for the dashboard's
   reward breakdown. Lessons learned the hard way:
   - Giving up must never pay: stuck/off-zone cost `w_stuck/w_offzone + w_progress * remaining metres` (PPO); with
@@ -561,6 +562,17 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   (sequence replay / rollouts / hidden state everywhere = ~10x code); upgrade only if recall wins and 2 s is the limit.
   Measure: `python tm_ai.py ab --maps <map>|<pb> --minutes 60 --set recall=true`. Tests: tests/test_recall.py,
   test_recall_layout.py, test_recall_gate.py (fake gate `TICKGYM_FAKE_RECALL`).
+- **Second material page (2026-12-16, new_map_plan P4, Kris-approved):** Kris's 16 material slots were full, so new
+  maps' surfaces (Saphire: ids 3, 12, 62) all read "other". Setting `surf_more` (default ON), NEW runs only, PPO + IQN
+  v1 (iqn2 never): `N_SURF2` 238 inputs = material one-hot per wheel + the same `SURF_RAYS` (`TMEnv._materials(t,
+  "material2")`) over 16 more slots (`_materials.json` "material2", slot 16 = beyond 32; ids with a first-page slot
+  are all-zero rows there). The first page reads exactly as before (those ids still set its "other"). Placed after
+  recall, before depth (`surf2_on`, `cfg["_surf2"]`). Fixed per run like recall: PPO levels.json `surf_more`
+  (`run_recall(cfg, rd, "surf_more", True)`), IQN iqn.json `surf_more` (`layout_cfg`); missing = off, so every run
+  from before resumes byte-identically (fake: old vs new code drive the old model with the same 275 actions).
+  `fit_layout` knows all 8 recall / page 2 / depth combos; depth toggling on a page-2 run still converts (prefix copy).
+  Packs refuse page-2 runs (pack format unchanged: no new fingerprint / CODE_VERSION); turn it off before training a
+  run meant for export. Test: tests/test_surf_more.py.
 - **IQN champion tries (2026-12-09, after caelid_9):** the IQN tester now uses `test_tries()` like PPO (best of
   `test_tries_close` once the champion is within `test_close_s` of the PB; before, IQN always used `test_tries`). The
   5-min exploitation line adds the median lap time. caelid_9 review: exploitation-lap median 45.11 s, 10th percentile

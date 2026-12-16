@@ -224,15 +224,26 @@ def recall_on(cfg):
     return bool(cfg.get("_recall")) and cfg.get("algo") != "iqn2"
 
 
+# Second material page (surf_more, new runs, PPO + IQN v1): one-hot per wheel + the same SURF_RAYS as the first
+# material block, over 16 more slots for the ids that are "other" on the (full) first page. After recall, before depth.
+N_SURF2 = (4 + 10) * (N_SURF + 1)       # 4 wheels + len(TMEnv.SURF_RAYS) rays
+
+
+def surf2_on(cfg):
+    """Whether this config's cars feed the second material page (PPO + IQN v1; IQN v2 never)."""
+    return bool(cfg.get("_surf2")) and cfg.get("algo") != "iqn2"
+
+
 def fit_layout(cfg, model):
-    """cfg with depth_view and _recall matching a saved PPO model's input layout (driving / transfer of models trained
-    with or without the recall block and the depth picture, whatever Settings say now)."""
+    """cfg with depth_view, _recall and _surf2 matching a saved PPO model's input layout (driving / transfer of models
+    trained with or without the recall block, the second material page and the depth picture, whatever Settings say)."""
     n = int(model.observation_space.shape[0])
     for rec in (0, 1):
-        for dep in (0, 1):
-            if n == TMEnv.N_BASE + rec * N_RECALL + dep * N_DEPTH + 41 + N_PRIV:
-                return dict(cfg, depth_view=bool(dep), _recall=bool(rec))
-    return dict(cfg, depth_view=False, _recall=False)
+        for s2 in (0, 1):
+            for dep in (0, 1):
+                if n == TMEnv.N_BASE + rec * N_RECALL + s2 * N_SURF2 + dep * N_DEPTH + 41 + N_PRIV:
+                    return dict(cfg, depth_view=bool(dep), _recall=bool(rec), _surf2=bool(s2))
+    return dict(cfg, depth_view=False, _recall=False, _surf2=False)
 
 
 fit_depth = fit_layout                  # old name, same behaviour (callers keep working)
@@ -292,8 +303,9 @@ class TMEnv(gym.Env):
         self.recall_on = recall_on(cfg)
         self._rlag = max(1, round(0.5 / (cfg["ticks_per_step"] * 0.01)))     # car steps per 0.5 s
         self._rdq = deque(maxlen=4 * self._rlag + 1)                          # recall samples, one per car step
-        self.N_BASE = (TMEnv.N_BASE + (N_RECALL if self.recall_on else 0)
-                       + (N_DEPTH if self.depth else 0))   # recall, then the depth picture, end the non-lidar block
+        self.surf2 = surf2_on(cfg)
+        self.N_BASE = (TMEnv.N_BASE + (N_RECALL if self.recall_on else 0) + (N_SURF2 if self.surf2 else 0)
+                       + (N_DEPTH if self.depth else 0))   # recall, material page 2, depth picture end the non-lidar block
         self._depth, self._depth_warned = np.zeros(N_DEPTH, np.float32), False
         self._scan, self._scan_n = None, 0
         self.tm = {"tick": 0.0, "obs": 0.0, "env": 0.0, "n": 0}        # time spent per part, this lap (profiling)
@@ -1005,18 +1017,15 @@ class TMEnv(gym.Env):
         """Surface inputs: per wheel material + gameplay surface (one-hot over the shared vocabulary), material of
         the road ahead seen by the downward / centre lidar rays, and the ice state. Gameplay + ice need RUNTIME
         (extra observations); without them those parts are 0."""
-        w, rt = t.wheels, getattr(t, "runtime", None)
-        mats = getattr(w, "material_id", None)
-        out = [onehot_ids("material", mats) if mats is not None else np.zeros(4 * (N_SURF + 1), np.float32)]
+        rt = getattr(t, "runtime", None)
+        wheels, ahead = self._materials(t, "material")
+        out = [wheels]
         if self.extra and rt is not None:
             gp = [int(_f(rt, f"{k}_surface_gameplay_id")) for k in self.WHEELS4]
             out.append(onehot_ids("gameplay", gp))
         else:
             out.append(np.zeros(4 * (N_SURF + 1), np.float32))
-        hit = self._lid[0]
-        rays = [i for i in self.SURF_RAYS if i < len(hit)]
-        ahead = onehot_ids("material", self._lid_mat[rays], hit[rays])
-        out.append(np.concatenate([ahead, np.zeros(len(self.SURF_RAYS) * (N_SURF + 1) - len(ahead), np.float32)]))
+        out.append(ahead)
         if self.extra and rt is not None:
             ice = [float(np.clip(_f(rt, f"{k}_icing_state"), -5, 5)) for k in self.WHEELS4]
             ice += [float(np.clip(_f(rt, f"{k}_icing_blend"), -5, 5)) for k in self.WHEELS4]
@@ -1026,6 +1035,16 @@ class TMEnv(gym.Env):
         else:
             out.append(np.zeros(self.N_ICE, np.float32))
         return np.concatenate(out)
+
+    def _materials(self, t, kind):
+        """Material one-hots of the 4 wheels and of the SURF_RAYS ahead (zero rows: no hit / ray missing)."""
+        mats = getattr(t.wheels, "material_id", None)
+        wheels = onehot_ids(kind, mats) if mats is not None else np.zeros(4 * (N_SURF + 1), np.float32)
+        hit = self._lid[0]
+        rays = [i for i in self.SURF_RAYS if i < len(hit)]
+        ahead = onehot_ids(kind, self._lid_mat[rays], hit[rays])
+        ahead = np.concatenate([ahead, np.zeros(len(self.SURF_RAYS) * (N_SURF + 1) - len(ahead), np.float32)])
+        return wheels, ahead
 
     def _extras(self, t, q, pos, s):
         """41 extra features (see EXTRA_NAMES). All zero when extra observations are switched off."""
@@ -1120,6 +1139,8 @@ class TMEnv(gym.Env):
         f += list(self._surface(t))                                  # what the wheels are on, what is ahead, ice
         if self.recall_on:
             f += self._recall_block()                                    # what the car did 0.5..2 s ago
+        if self.surf2:
+            f += list(np.concatenate(self._materials(t, "material2")))   # surfaces beyond the 16 first-page slots
         if self.depth:
             f += list(self._depth)                                   # depth picture ahead (end of the non-lidar block)
         hit, dist = self._lid
