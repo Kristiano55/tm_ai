@@ -1471,10 +1471,12 @@ class StuckWatch:
 
     def __init__(self, n=200):
         self.n, self.ends, self.last = n, [], 0.0
+        self.t0, self.spawn, self.last_cp = time.time(), [], 0.0
 
     def add(self, info):
         if info.get("x") is None:
             return
+        self._cp_check(info)
         self.ends = (self.ends + [(info.get("end", ""), float(info["x"]), float(info["z"]), int(info.get("cp", 0)))])[-self.n:]
         if len(self.ends) < self.n or time.time() - self.last < 600:
             return
@@ -1491,6 +1493,25 @@ class StuckWatch:
         say(f"Hint: {int(near.sum()) * 100 // self.n}% of the last {self.n} laps ended 'stuck' within 30 m of "
             f"x={mid[0]:.0f} z={mid[1]:.0f} (after checkpoint {max(set(cps), key=cps.count)}). Something there "
             "blocks progress (e.g. the AI's route leaves the target line).")
+
+    def _cp_check(self, info):
+        """Laps from the start line that never finish and mostly end before the same checkpoint (any end reason)."""
+        if info.get("mid"):
+            return
+        self.spawn = (self.spawn + [(bool(info.get("finished")), int(info.get("cp", 0)), float(info["x"]), float(info["z"]))])[-self.n:]
+        now = time.time()
+        if len(self.spawn) < self.n or now - self.t0 < 900 or now - self.last_cp < 600 or any(e[0] for e in self.spawn):
+            return
+        cps = [e[1] for e in self.spawn]
+        cp = max(set(cps), key=cps.count)
+        k = cps.count(cp)
+        if k < 0.8 * self.n:
+            return
+        mx, mz = np.median([[e[2], e[3]] for e in self.spawn if e[1] == cp], axis=0)
+        self.last_cp = now
+        say((f"{info['map']}: " if info.get("map") else "")
+            + f"Hint: {k * 100 // self.n}% of the last {self.n} laps from the start line ended before checkpoint "
+            f"{cp + 1} (median end x={mx:.0f} z={mz:.0f}). Watch one with `python tm_ai.py drive`.")
 
 
 def _make_env(cfg, run_dir):

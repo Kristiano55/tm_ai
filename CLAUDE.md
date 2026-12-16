@@ -296,6 +296,9 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     only after 4 more seconds (`STALL_TICKS`) if the car still moves (line over a gap/wall it can't take); otherwise
     stuck = < 3 m actually driven in 2 s (sum of movements). Speed < 1.5 m/s for 2 s as before. "far off line" ends a
     lap after 8 s continuously > 40 m off. `StuckWatch` logs a hint when >80% of the last 200 laps end stuck at one spot.
+    Separately (`_cp_check`): last 200 laps from the spawn (mid 0), none finished and >= 80 % ended with the same
+    `cp` (any end reason) -> "Hint: N% of the last 200 laps from the start line ended before checkpoint cp+1 (median
+    end x z) ..." (base runs: map prefix), once per 10 min, only after the watch is 15 min old. tests/test_stuck_cp.py.
   - **No progress** (`NP_TICKS` 400, `NP_M` 5, all algorithms, training + tests): paid line progress `_s` gains < 5 m
     over the last 4 s -> lap ends "stuck", why "no progress", same give-up cost as stuck (IQN: end code 2 = time cost
     for the rest of the mini-race). The window `s4` starts at the spawn / start point, so never in a lap's first 4 s
