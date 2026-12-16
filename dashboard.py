@@ -4,6 +4,8 @@ Control panel for the Trackmania AI.   python dashboard.py [--port 8765]
 Shows live training stats and starts/stops training from the browser. Needs no extra packages.
 """
 import argparse
+import gzip
+import hashlib
 import json
 import os
 import subprocess
@@ -661,6 +663,23 @@ def open_folder(path):
         pass
 
 
+# big parts of /api/state are left out when the page says it already has them (?have=key:hash,...)
+HEAVY = ("laps", "glaps", "ends", "track", "tests", "v", "vl", "log", "targets", "weights", "defaults", "runs", "marks", "sections")
+
+
+def state_delta(st, path):
+    q = (parse_qs(urlsplit(path).query).get("have") or [""])[0]
+    have = dict(x.split(":", 1) for x in q.split(",") if ":" in x)
+    hs = {}
+    for k in HEAVY:
+        if k in st:
+            hs[k] = hashlib.md5(json.dumps(st[k]).encode()).hexdigest()[:12]
+            if have.get(k) == hs[k]:
+                del st[k]
+    st["_h"] = hs
+    return st
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -668,6 +687,9 @@ class Handler(BaseHTTPRequestHandler):
     def send(self, code, body, ctype="application/json"):
         data = body if isinstance(body, bytes) else body.encode("utf-8")
         self.send_response(code)
+        if len(data) > 2048 and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+            data = gzip.compress(data, 5)
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", ctype + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
@@ -678,7 +700,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/", "/index.html"):
             self.send(200, (ROOT / "dashboard.html").read_bytes(), "text/html")
         elif self.path.startswith("/api/state"):
-            self.send(200, json.dumps(build_state()))
+            self.send(200, json.dumps(state_delta(build_state(), self.path)))
         elif self.path.startswith("/api/hub"):
             self.send(200, json.dumps(hub_state("refresh=1" in self.path)))
         elif self.path.startswith("/api/inputs"):
