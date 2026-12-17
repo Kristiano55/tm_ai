@@ -26,6 +26,7 @@ import torch.nn.functional as F
 
 import config as cfgmod
 import gpuinfo
+import search
 import tm_ai as T
 from guard import CollapseGuard
 
@@ -383,7 +384,11 @@ def layout_cfg(cfg, run_dir, quiet=False):
     # iqn.json's (missing = "classic", the learner they were trained with)
     learner = meta.get("learner", "classic") if have else cfg.get("iqn_learner", "linesight")
     learner = learner if learner in ("linesight", "classic") else "classic"
-    return dict(cfg, _iqn_levels=lv, _iqn_modes=nm, _iqn_per=per, _iqn_greedy=greedy, _iqn_horizon=lin["horizon"],
+    # search while training (IQN v1): new runs get iqn.json "search"; runs from before (missing) never search
+    srch = bool(meta.get("search", False)) if have else cfg.get("algo") == "iqn"
+    srch = srch and cfg.get("algo") == "iqn"
+    n_s = min(int(cfg.get("iqn_search_cars", 2)), int(cfg.get("envs", 1)) - 1) if srch else 0
+    return dict(cfg, _iqn_search_on=srch, _iqn_search=max(n_s, 0), _iqn_levels=lv, _iqn_modes=nm, _iqn_per=per, _iqn_greedy=greedy, _iqn_horizon=lin["horizon"],
                 _iqn_cut=lin["cut"], _iqn_tleft=lin["tleft"], _iqn_spawn_greedy=lin["spawn_greedy"],
                 _ghost_in=ghost_in, _recall=recall, _surf2=surf2, _iqn_mr_end=mr_end, _iqn_learner=learner)
 
@@ -1266,6 +1271,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                                             "recall": bool(cfg.get("_recall", False)),
                                             "surf_more": bool(cfg.get("_surf2", False)),
                                             "learner": learner,
+                                            **({"search": True} if cfg.get("_iqn_search_on") else {}),
                                             **({"mr_end": float(cfg["_iqn_mr_end"])} if cfg.get("_iqn_mr_end") else {}),
                                             **({"net": cfg["_net"]} if cfg.get("_net") else {})})
         ctr[0], ctr[1], ctr[2] = steps0, max(0, steps0 - WARMUP) * cfg["iqn_reuse"], 0
@@ -1581,38 +1587,73 @@ def train(cfg):
     tracker = T.SectionTracker(run_dir, cfg, T.n_sections(run_dir, pool.n_seg))
     ramp = T.HitRamp(run_dir, cfg)
 
-    def collect(i, o, a, nobs, rew, done, info, rows):
-        """One step of car i -> n-step samples (rows to add); log a finished lap."""
+    # search while training (plan docs/plans/search_update.md): the last n_s cars try several ways every 0.5 s
+    n_s = int(cfg.get("_iqn_search") or 0) if cfg["algo"] == "iqn" else 0
+    SC = set(range(n_env - n_s, n_env))
+    srch = SS = None
+    if n_s:
+        stp = lambda sec: max(1, int(round(sec * 100 / cfg["ticks_per_step"])))
+        srch = search.Search(sorted(SC), cfg["iqn_search_tries"], stp(search.H_S), stp(search.C_S), int(nvec[0]),
+                             int(nvec[1]), time_cost, np.random.default_rng(int(rng.integers(2 ** 31))),
+                             GAS_P.get(int(nvec[1])))
+        SS = {"n": 0, "fin": 0, "best": None}
+        tpend = {i: [] for i in SC}
+        seen = {i: [set(), set()] for i in SC}           # dedupe: first (obs, action) of rows over the last 2 branches
+        T.say(f"IQN search: {n_s} cars try {cfg['iqn_search_tries']} ways every {search.C_S:g} s (search laps drive "
+              "~25x fewer real laps; that's expected)")
+
+    def flush(p, last, end, rows):
+        """Every n-step window of p to its end (end code at the last step, bootstrapping from last)."""
+        for j in range(len(p)):
+            w = p[j:j + N_STEP]
+            kk = cut_steps(w, cut)
+            if kk < len(w):                               # a random action inside: bootstrap before it
+                rows.append((w[0][0], w[0][1], [x[2] for x in w[:kk]], kk, p[j + kk][0], 0, time_cost))
+                continue
+            ends_here = j + N_STEP >= len(p)
+            o2 = last if ends_here else p[j + N_STEP][0]
+            rows.append((w[0][0], w[0][1], [x[2] for x in w], len(w), o2, end if ends_here else 0, time_cost))
+
+    def collect(i, o, a, nobs, rew, done, info, rows, pq=None):
+        """One step of car i -> n-step samples (rows to add); log a finished lap. pq: a search try's own window
+        list (no lap accounting)."""
         nonlocal rb, rb_steps
         if info.get("end") == "car restarted":              # hung car replaced: drop its unfinished window
             pend[i] = []
             return
-        pend[i].append((o, int(a), float(rew), not cur_ng[i]))
-        if done:
-            last = info.get("terminal_observation", nobs)
-            end = end_code(info)                              # lap limit = not terminal (bootstrapped)
-            for j in range(len(pend[i])):                     # flush every window to the episode end
-                w = pend[i][j:j + N_STEP]
+        p = pend[i] if pq is None else pq
+        p.append((o, int(a), float(rew), not cur_ng[i]))
+        if pq is not None:
+            if len(p) > N_STEP and not done:
+                w = p[:N_STEP]
                 kk = cut_steps(w, cut)
-                if kk < len(w):                               # a random action inside: bootstrap before it
-                    rows.append((w[0][0], w[0][1], [x[2] for x in w[:kk]], kk, pend[i][j + kk][0], 0, time_cost))
-                    continue
-                ends_here = j + N_STEP >= len(pend[i])
-                o2 = last if ends_here else pend[i][j + N_STEP][0]
-                rows.append((w[0][0], w[0][1], [x[2] for x in w], len(w), o2, end if ends_here else 0, time_cost))
+                rows.append((w[0][0], w[0][1], [x[2] for x in w[:kk]], kk, p[kk][0], 0, time_cost))
+                p.pop(0)
+            return
+        if done:
+            flush(pend[i], info.get("terminal_observation", nobs), end_code(info), rows)  # lap limit = not terminal
             pend[i] = []
             C["laps"] += 1
             C["since"] += 1
             fin = bool(info.get("finished"))
             if fin and not info.get("mid"):
                 C["full"] = True                              # champion tests start after the first FULL finish
-            g, rk = bool(greedy_lap[i]), bool(risk_lap[i])
+            g, rk, sc = bool(greedy_lap[i]), bool(risk_lap[i]), i in SC
             log(k="lap", ms=int(info["race_ms"]) if fin else None, cp=int(info.get("cp", 0)),
                 end=info.get("end", ""), mid=1 if info.get("mid") else 0, s0=int(round(info.get("start_s", 0))),
                 x=info.get("x"), z=info.get("z"),
                 **({"ast": info["ast"]} if info.get("ast") else {}), **({"shake": info["shake"]} if info.get("shake") else {}),
                 **({"greedy": 1} if g else {}),
-                **({"risk": 1} if rk else {}), rnd=int(lap_rnd[i]))
+                **({"risk": 1} if rk else {}), **({"search": 1} if sc else {}), rnd=int(lap_rnd[i]))
+            if sc:                       # search laps survive more than the net alone: no guard / sections / ramp
+                SS["n"] += 1
+                if fin and not info.get("mid"):
+                    SS["fin"] += 1
+                    SS["best"] = min(SS["best"] or 10 ** 9, int(info["race_ms"]))
+                for kk, vv in (info.get("rb") or {}).items():
+                    rb[kk] = rb.get(kk, 0.0) + vv
+                rb_steps += int(info.get("rsteps", 0))
+                return
             guard.add(info, time.time(), greedy=g)
             guard.check(time.time())
             if g:
@@ -1687,16 +1728,17 @@ def train(cfg):
             return True
         return False
 
-    greedy_lap, lap_rnd = [next_greedy() for _ in range(n_env)], [0] * n_env
+    greedy_lap, lap_rnd = [i not in SC and next_greedy() for i in range(n_env)], [0] * n_env
     risk_lap = [(not g) and next_risk() for g in greedy_lap]
     bursts = Bursts(n_env, np.random.default_rng(int(rng.integers(2 ** 31))), cfg.get("iqn_burst", 0.5))
     # exploitation laps start from the spawn like champion tests (new runs): the car resets by itself when a lap
     # ends, so its NEXT lap is decided one lap ahead and sent to it ({"spawn": True} = no mid-track start)
     spawn_g, next_g = bool(cfg.get("_iqn_spawn_greedy")) and g_share > 0, [False] * n_env
     if spawn_g:
-        next_g = [next_greedy() for _ in range(n_env)]
+        next_g = [i not in SC and next_greedy() for i in range(n_env)]
         for i in range(n_env):
-            pool.control(i, {"spawn": next_g[i]})
+            if i not in SC:
+                pool.control(i, {"spawn": next_g[i]})
     GS = {"n": 0, "fin": 0, "best": None, "ms": []}
     RS = {"n": 0, "fin": 0, "best": None}
     GAPS = []                                           # action-value gaps of argmax picks, reset every 5 min
@@ -1732,6 +1774,49 @@ def train(cfg):
             cur_ng[i] = n_
         return out
 
+    def search_qfn(obs_b):
+        with torch.no_grad():
+            return _act_q(act, torch.from_numpy(with_tau(obs_b, act_frac(cfg, int(ctr[0])))), 0.0, tau_mode).numpy()
+
+    def search_step(ents, rows):
+        """Search cars' replies (i, nobs, r, done, info) -> their next message (one batched q forward)."""
+        q = search_qfn(np.stack([e[1] for e in ents]))
+        h_mr = mr_len(cfg, int(ctr[0]))[0]
+        for (i, nobs, r, done, info), qi in zip(ents, q):
+            if info.get("end") == "car restarted":
+                srch.reset(i)
+                tpend[i], pend[i], done = [], [], False
+            msg = srch.next(i, nobs, qi, r, done, info, search_qfn, end_code(info) if done else None, h_mr)
+            rs = []
+            if srch.try_ended(i):                       # a try ended (H steps or lap end): its windows to the replay
+                flush(tpend[i], info.get("terminal_observation", nobs) if done else nobs,
+                      end_code(info) if done else 0, rs)
+                tpend[i] = []
+            if isinstance(msg, dict):
+                if "branch" in msg:                     # real windows end here, bootstrapping from the branch state
+                    flush(pend[i], nobs, 0, rs)
+                    pend[i] = []
+                    seen[i] = [seen[i][1], set()]
+                if "commit" in msg:
+                    cur_act[i] = int(msg["commit"])
+                    msg = {"commit": act_index(cur_act[i])}
+                pool.send(i, msg)
+            else:
+                cur_act[i] = int(msg)
+                pool.send(i, act_index(cur_act[i]))
+            cur_ng[i] = srch.ng(i)
+            rows += dedupe(i, rs)
+
+    def dedupe(i, rs):
+        """Search car rows whose first (obs, action) was already added in the last 2 branches are dropped."""
+        out = []
+        for row in rs:
+            h = hash((row[0].tobytes(), row[1]))
+            if h not in seen[i][0] and h not in seen[i][1]:
+                seen[i][1].add(h)
+                out.append(row)
+        return out
+
     cur_obs, cur_act = list(pool.first_obs), [0] * n_env
     reason = "stopped"
     log(k="start", cfg=T.redact(cfg))                   # no webhook / token in events.jsonl
@@ -1757,10 +1842,17 @@ def train(cfg):
         [f"horizon {cfg.get('_iqn_horizon')}", "n-step cut at random actions " + ("on" if cut else "off"),
          f"time-left sampling {cfg.get('_iqn_tleft')}",
          "exploitation laps from the spawn " + ("on" if spawn_g else "off")]) + " (kept in iqn.json per run).")
-    a0 = policy(np.stack(cur_obs), int(ctr[0]))
-    for i in range(n_env):
-        cur_act[i] = int(a0[i])
+    if srch is not None:
+        T.say(f"IQN search: cars {', '.join(str(i + 1) for i in sorted(SC))} search"
+              + (" (after the warm start)" if ppo is not None else ""))
+    s_on = srch is not None and ppo is None
+    ids0 = [i for i in range(n_env) if not (s_on and i in SC)]
+    a0 = policy(np.stack([cur_obs[i] for i in ids0]), int(ctr[0]), ids0)
+    for i, ai in zip(ids0, a0):
+        cur_act[i] = int(ai)
         pool.send(i, act_index(cur_act[i]))
+    if s_on:
+        search_step([(i, cur_obs[i], 0.0, False, {}) for i in sorted(SC)], [])
     last_log = last_chk = last_prof = time.time()
     T.freeze_guard(run_dir)
     mt = {"act": 0.0, "collect": 0.0, "wait": 0.0}
@@ -1775,19 +1867,34 @@ def train(cfg):
             w0 = time.perf_counter()
             items = pool.poll(0.5) + pool.hung()
             w1 = time.perf_counter()
-            rows = []
+            rows, ents, n_real = [], [], len(items)
+            s_on = srch is not None and ppo is None
             for i, nobs, r, done, info in items:
-                collect(i, cur_obs[i], cur_act[i], nobs, r, done, info, rows)
+                if s_on and i in SC:
+                    kind, rs = srch.kind(i), []
+                    if kind == "skip" or info.get("restored"):   # branch / restore reply: not a step
+                        n_real -= 1
+                    elif kind == "try" and info.get("end") != "car restarted":
+                        collect(i, cur_obs[i], cur_act[i], nobs, r, done, info, rs, pq=tpend[i])
+                    else:
+                        collect(i, cur_obs[i], cur_act[i], nobs, r, done, info, rs)
+                    rows += dedupe(i, rs)
+                    ents.append((i, nobs, r, done, info))
+                else:
+                    collect(i, cur_obs[i], cur_act[i], nobs, r, done, info, rows)
                 cur_obs[i] = nobs
+            if items:
+                refresh_act()
+            if ents:
+                search_step(ents, rows)
             if rows:
                 with rlock:
                     for row in rows:
                         buf.add(*row)
-            ctr[0] += len(items)
+            ctr[0] += n_real
             w2 = time.perf_counter()
-            if items:
-                refresh_act()
-                ids = [it[0] for it in items]
+            ids = [it[0] for it in items if not (s_on and it[0] in SC)]
+            if ids:
                 a = policy(np.stack([cur_obs[i] for i in ids]), int(ctr[0]), ids)
                 for i, ai in zip(ids, a):
                     cur_act[i] = int(ai)
@@ -1846,6 +1953,14 @@ def train(cfg):
                           f"{RS['fin'] / max(RS['n'], 1):.0%} finished"
                           + (f", best {RS['best'] / 1000:.3f} s" if RS["best"] else ""))
                     RS.update(n=0, fin=0, best=None)
+                ss = srch.stats() if srch is not None else None
+                if ss:
+                    b = ss["branches"]
+                    T.say(f"  search: {b} branches, winners greedy {ss['greedy'] / b:.0%} / kept {ss['kept'] / b:.0%} "
+                          f"/ offset {ss['offset'] / b:.0%}, +{ss['gap']:.2f} over greedy; search laps {SS['n']}, "
+                          f"{SS['fin'] / max(SS['n'], 1):.0%} finished"
+                          + (f", best {SS['best'] / 1000:.3f} s" if SS["best"] else ""))
+                    SS.update(n=0, fin=0, best=None)
                 tgt_r = float(cfg["iqn_reuse"])
                 learning = c[2] > ctr_p[2]          # no updates in this or the last window: resume refill, no warning
                 if (int(c[0]) > WARMUP and learning and learned_p and lrn["reuse"] < 0.8 * tgt_r

@@ -14,7 +14,7 @@ He is a TM2020 TAS / SpeedTAS player, not an ML engineer: explain changes in Tra
 - Report in at most 10 lines: what changed, settings added (name + default), tests run, anything not done.
 - Feature freeze: no new features (hub, packs, base, dashboard, new inputs, new rewards, new algorithms) until one
   real map beats its PB. Only fixes, simplification and tuning. (Kris-approved exceptions: dashboard views, the
-  depth picture.)
+  depth picture, IQN search while training (2026-12-17).)
 
 ## What it is
 An AI that learns to drive Trackmania 2020 maps through **tickgym** (https://tm.achepta.com/tickgym/), a Python
@@ -562,6 +562,17 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   terminal_observation / TimeLimit.truncated but does not reset. `CarPool.send` passes dicts through. Fake: snapshots
   hold the full car state, `discard` drops them, 64 per gym (`SnapshotLimitError`). tests/test_branch.py (static +
   dynamic attribute guard, identity across a checkpoint / lap end, car_worker message table).
+- **IQN search while training (2026-12-17, Kris chose it: feature-freeze exception; plan docs/plans/search_update.md
+  C; search.py `Search`):** `iqn_search_cars` (2, 0..envs-1, 0 = off) + `iqn_search_tries` (8, 2..16), IQN v1 only.
+  NEW IQN v1 runs get iqn.json `search: true` (`layout_cfg` -> `_iqn_search` = min(cars, envs - 1)); runs without it
+  never search (loop byte-identical). The last N cars: drive argmax 0.5 s, `{"branch"}`, K tries of 1.5 s (greedy,
+  kept = last winner, steering offsets), `{"restore"}` after each, commit the winner's first 0.5 s. One batched q
+  forward per poll for search rows (`search_step`); try rows -> `tpend[i]`, flushed per try (lap end -> end code, else
+  0 bootstrapping); real windows flushed at each branch; dedupe of first (obs, action) over the last 2 branches;
+  branch/restore replies not counted in steps. Search cars: no greedy / risk laps / spawn control, laps logged with
+  `search: 1` but skipped by guard / tracker / stuckw / ramp; PPO warm start = normal driving. 5-min line "search: B
+  branches, winners greedy / kept / offset %, +gap over greedy; search laps N". Search cars drive ~25x fewer real
+  laps (expected). Champion tests / Play unchanged. Test: `python tests/test_search_train.py [--corner]`.
 - **Champion tests only after the first finished FULL lap** of the run: `common.full_lap_done` = a champion exists or
   events.jsonl has a finished lap with mid 0 (not pool); best_run.json alone no longer counts (caelid_v2: tests from
   17:53 with 0 full finishes). PPO `finished_once`, IQN `C["full"]`, dashboard `tests_can_run` use the same rule;
