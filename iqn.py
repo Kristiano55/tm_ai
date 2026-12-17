@@ -1441,6 +1441,7 @@ def train(cfg):
     (run_dir / "starts_logged.json").unlink(missing_ok=True)   # mid-start log: once per rebuild
     torch.set_num_threads(1)                                  # driving: tiny batches, one thread is fastest
     T.raise_priority(tick_too=True)
+    T.ensure_tick_services(T.say)
     T.prepare_guide(cfg, run_dir)
     T.own_line_update(cfg, run_dir)                          # existing runs close to their PB: own line now
     events, status_file = run_dir / "events.jsonl", run_dir / "status.json"

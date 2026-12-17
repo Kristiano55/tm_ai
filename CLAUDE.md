@@ -684,7 +684,11 @@ SharedReplay, learner/tester processes, mini-races, PER and the schedules of iqn
   TICK Manager's "Start Services" fails on 3.5 ("Optimizer settings schema 8 is newer than supported schema 7":
   3.6 upgraded `TickTASTool\data\tas-data.db`), so `start_tick35.bat` starts the 3.5 data service + optimizer on
   their own folder `TickTASTool\data-tick35` (fresh DB + minimal config.yaml with only the game folders). tickgym only
-  needs those two services (ports 46321/46323). Back to normal: newer tickgym, then TICK Manager's update to 3.6.
+  needs those two services (ports 46321/46323).
+  Automatic: `common.ensure_tick_services` (PPO + IQN train start, dashboard start; Windows only) runs
+  start_tick35.bat in a new console when ports 46321/46323 are closed and current-version is not 3.5.x, waits 20 s,
+  logs one line; `tick_version_hint` names the bat. TICK auto-updated to 3.6.1 on 2026-12-17; tickgym on PyPI still 1.2.0.
+  Test: tests/test_tick_services.py. Back to normal: newer tickgym, then TICK Manager's update to 3.6.
 - tickgym calls time out (gym 20 s, HTTP 60 s); timeouts end the lap like a `TransportError`.
 - **Out of memory (Windows error 1455, paging file too small; also MemoryError):** cars and the IQN learner are started
   through `boot.py` (imports torch/tickgym inside a try, so an import that dies on 1455 is reported as text);
