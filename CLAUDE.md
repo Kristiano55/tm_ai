@@ -551,6 +551,17 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   taken / slowed below 1.5 m/s (from a faster start point) during the shake -> re-restore, no shake. Snapshot spacing
   gets a random offset [0, mid_every) per rebuild (`_build_starts`, `_starts_from_record`). Lap events `shake` (steps).
   mid_jitter_s 0 = old behaviour exactly (seeded resets byte-identical). Tests / Play champion never shake.
+- **Branch save / restore (search, car side; plan docs/plans/search_update.md A):** `TMEnv.branch_save()` discards the
+  previous branch snapshot, takes `g.snapshot()` and deep-copies `env.BRANCH_STATE` (every per-lap attribute step()
+  changes; `BRANCH_IGNORE` = stats / gym / what only reset and the loaders set); `branch_restore()` puts both back
+  (any number of times) and returns the obs at the branch; reset() / close() discard it (mid-start limit stays max-2,
+  so 62 + 1 fits). `env.trial` (car_worker) skips `_blame` / `_track_loss`; a lap with a branch (`env.branched`)
+  skips best_run / best_trace / sec_best. car_worker messages: `{"spawn"}` = no-reply control as before;
+  `{"branch": True}` (trial on) / `{"restore": True}` reply `("step", obs, 0.0, False, {"restored": True}, tm)`, not
+  counted as steps in CarPool.prof; `{"commit": a}` = trial off, step a; a lap end in trial mode sets
+  terminal_observation / TimeLimit.truncated but does not reset. `CarPool.send` passes dicts through. Fake: snapshots
+  hold the full car state, `discard` drops them, 64 per gym (`SnapshotLimitError`). tests/test_branch.py (static +
+  dynamic attribute guard, identity across a checkpoint / lap end, car_worker message table).
 - **Champion tests only after the first finished FULL lap** of the run: `common.full_lap_done` = a champion exists or
   events.jsonl has a finished lap with mid 0 (not pool); best_run.json alone no longer counts (caelid_v2: tests from
   17:53 with 0 full finishes). PPO `finished_once`, IQN `C["full"]`, dashboard `tests_can_run` use the same rule;

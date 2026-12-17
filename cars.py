@@ -46,9 +46,22 @@ def car_worker(cfg, run_dir, conn, rot=None):
             waited = time.perf_counter() - w0
             if msg is None:
                 break
-            if isinstance(msg, dict):                  # control (no reply): {"spawn": True} = next lap from the spawn
-                spawn = bool(msg.get("spawn", spawn))
+            if isinstance(msg, dict) and set(msg) == {"spawn"}:   # control (no reply): next lap from the spawn
+                spawn = bool(msg["spawn"])
                 continue
+            if isinstance(msg, dict) and ("branch" in msg or "restore" in msg):   # search: one reply, not a step
+                r0 = time.perf_counter()
+                if "branch" in msg:
+                    env.trial = True
+                    obs = env.branch_save()
+                else:
+                    obs = env.branch_restore()
+                conn.send(("step", obs, 0.0, False, {"restored": True},
+                           (time.perf_counter() - r0, 0.0, 0.0, waited)))
+                continue
+            if isinstance(msg, dict):                  # {"commit": a}: leave trial mode, then step a as usual
+                env.trial = False
+                msg = msg["commit"]
             if isinstance(msg, tuple):                 # (action, coverage update from the main process)
                 msg, cov = msg
                 env.set_cov(cov)
@@ -60,6 +73,7 @@ def car_worker(cfg, run_dir, conn, rot=None):
             if done:
                 info["terminal_observation"] = obs
                 info["TimeLimit.truncated"] = bool(trunc and not term)
+            if done and not env.trial:                 # trial mode: no reset, the next message is a restore
                 r0 = time.perf_counter()
                 laps += 1
                 if rot and len(rot["maps"]) > rot["stride"] and laps % rot["every"] == 0:   # next pool map
@@ -203,6 +217,9 @@ class CarPool:
 
     def send(self, i, action):
         self.sent[i] = time.time()
+        if isinstance(action, dict):                   # search messages (branch / restore / commit): as they are
+            self.conns[i].send(action)
+            return
         if self.cov is not None and self.cov_sent[i] != self.cov.ver:      # coverage changed: send it along
             self.cov_sent[i] = self.cov.ver
             self.conns[i].send((np.asarray(action), self.cov.payload()))
@@ -235,8 +252,9 @@ class CarPool:
                     self.cov.add(info["cov"])
                 except Exception as e:                                       # never stops training
                     say(f"Coverage update failed: {str(e)[:80]}")
-            self.prof[:4] += tm
-            self.prof[4] += 1
+            if not info.get("restored"):              # branch / restore replies are not steps
+                self.prof[:4] += tm
+                self.prof[4] += 1
             out.append((i, obs, r, done, info))
         return out
 

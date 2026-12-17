@@ -1,4 +1,4 @@
-import numpy as np, os
+import copy, numpy as np, os
 # TICKGYM_FAKE_DETOUR=1: at z=200 the car leaves the straight and drives a 620 m side loop (out to x=310 and back,
 # almost sideways) before going on, so a straight reference line "cuts the corner" its route takes. >40 m off a
 # straight line for ~6.8 s at full speed: just inside the 8 s "far off line" limit, any lifting fails. The loop
@@ -54,6 +54,8 @@ def _path(d):
 from types import SimpleNamespace as NS
 class TransportError(Exception): pass
 class GymError(Exception): pass
+class SnapshotLimitError(GymError): pass
+class SnapshotUnknownError(GymError): pass
 class RayFrame: CAR=1; WORLD=2
 class RenderOutput: COLOR=1; MATERIAL=2; DISTANCE=4
 # tickgym 1.2 render(): flat road 1.2 m below the camera (+ the TICKGYM_FAKE_WALL wall ahead); TICKGYM_FAKE_OLD=1
@@ -177,12 +179,20 @@ class G:
     def raycast(s,rays):
         _wait(FAKE_MS/5); return s._scan(len(rays),_path(s.z)[2])
     info=NS(max_snapshots_per_session=64)
+    _ST=("z","v","tick","flag","acc","brk","rec","crashed","branch")   # the whole per-lap fake car state
     def snapshot(s):
-        G.snaps=getattr(G,'snaps',{}); i=len(G.snaps)+1; G.snaps[i]=(s.z,s.v,s.tick,getattr(s,'flag',False)); return NS(id=i,tick=s.tick)
+        live=s.__dict__.setdefault("_live",set())
+        if len(live)>=s.info.max_snapshots_per_session:
+            raise SnapshotLimitError(f"at most {s.info.max_snapshots_per_session} snapshots per session")
+        G.snaps=getattr(G,'snaps',{}); G.snap_n=getattr(G,'snap_n',0)+1; i=G.snap_n   # ids never reused
+        G.snaps[i]={k:copy.deepcopy(getattr(s,k,None)) for k in G._ST}; live.add(i); return NS(id=i,tick=s.tick)
     def restore(s,snap):
-        snap_=G.snaps[snap.id]; s.z,s.v,s.tick=snap_[:3]; s.flag=snap_[3] if len(snap_)>3 else False
-        s.crashed=False; s.branch=None; return s.tel()
-    def discard(s,*a): pass
+        if snap.id not in G.snaps: raise SnapshotUnknownError(f"snapshot {snap.id} unknown")
+        for k,v in G.snaps[snap.id].items(): setattr(s,k,copy.deepcopy(v))
+        s.flag=bool(s.flag); s.crashed=bool(s.crashed); return s.tel()
+    def discard(s,*a):
+        for x in a:
+            G.snaps.pop(x.id,None); s.__dict__.get("_live",set()).discard(x.id)
     def export(s): return NS(finish_ms=s.tick*10,actions=list(getattr(s,"rec",[])))
     def close(s): pass
 if _OLD: del G.render

@@ -3,6 +3,7 @@ TMEnv (gymnasium): one car on one map - observations, progress along the line, l
 far off line, behind ghost, timeout), mid-track starts, section failure tracking.
 """
 import argparse
+import copy
 import faulthandler
 import json
 import os
@@ -249,6 +250,22 @@ def fit_layout(cfg, model):
 fit_depth = fit_layout                  # old name, same behaviour (callers keep working)
 
 
+# Search (branch save / restore): per-lap attributes step() changes, deep-copied at branch_save and put back by every
+# branch_restore. tests/test_branch.py fails when step / reset / their helpers write an attribute listed in neither set.
+BRANCH_STATE = ("_s", "_tick", "phi", "hist", "s4", "_rdq", "_scan", "_scan_n", "_lid", "_lid_mat", "_depth",
+                "_last_obs", "_last_t", "_dfin", "_smax", "_smax_n", "_wr_max", "_prev_lv", "acts", "air", "ast",
+                "cov_max", "cov_spd", "di", "fall", "far", "hits", "mem", "nbuf", "pbuf", "sbuf", "off_dy", "off_dy_s",
+                "off_line", "pa", "pa_old", "prev_speed", "rsteps", "rsum", "sec_wr", "seg0", "since_hit", "slow",
+                "stall", "taken", "vcp_i", "why", "_seg_k", "_seg_phi", "np_random")
+# not restored: statistics (fails, tloss, tm), the gym, and what only reset / the loaders set (fixed in a lap)
+BRANCH_IGNORE = ("fails", "tloss", "tm", "g", "_branch", "branched", "trial", "W", "_ca_m", "_cprof_key",
+                 "_depth_rot", "_depth_warned", "_fr_built", "_line_m", "_pbprof_key", "_prefix", "_prefix_path",
+                 "_prof_m", "_ramp_m", "_sec_m", "_src_acts", "_src_path", "_starts_line", "champ_ms", "cov_s0",
+                 "cp0", "cp_arc", "cprof", "dense", "gspd", "guide", "hit_factor", "limit", "np_n", "own", "pb_cut",
+                 "pb_dense", "pbprof", "prof", "pscale", "sec_mode", "sec_rate", "shake_n", "start_i", "start_s",
+                 "starts", "vcp_s", "vcp_t", "spawn_next")
+
+
 class TMEnv(gym.Env):
     """One car on one map. Action = (steer level, throttle mode)."""
 
@@ -317,6 +334,7 @@ class TMEnv(gym.Env):
         self._smax, self._smax_n, self._fr_built, self._dfin = 0.0, 0, 0.0, 1e9
         self.mid_every = max(20, int(cfg["mid_start_every_s"] * 100 / cfg["ticks_per_step"]))
         self.spawn_next = False                 # set by the car process: next lap starts at the spawn (IQN greedy lap)
+        self.trial, self.branched, self._branch = False, False, None   # search: branch save / restore (car_worker)
         # mid-start shake (training only): after restoring a start point, drive 0..mid_jitter_s of the snapshot's last
         # action + steering noise, so the same snapshot doesn't hand every lap the identical state. 0 = off (old)
         # iqn2: no shake (its frontier start prefix would miss the shake steps)
@@ -605,7 +623,7 @@ class TMEnv(gym.Env):
                 and self._wr_max < self.NEAR_LINE):           # drove the whole section on the PB/WR route
             self.sec_wr.append(k)
         self._wr_max = 0.0
-        if self.seg0 is not None and self.run_dir is not None and self.role == "training":
+        if self.seg0 is not None and self.run_dir is not None and self.role == "training" and not self.branched:
             try:
                 self._offer_segment(k, np.asarray(self.hist[self.seg0:], dtype=np.float64))
             except Exception:                                  # file trouble must never stop training
@@ -1163,6 +1181,8 @@ class TMEnv(gym.Env):
     # --- gym API ---------------------------------------------------------------------------
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
+        self._branch_drop()
+        self.branched = False
         if self.has_pb:                          # own line switched on / off by the tester (own_line.json)
             self.own = own_on(self.run_dir)
             self.guide = not self.own
@@ -1286,7 +1306,7 @@ class TMEnv(gym.Env):
             elif np.any(np.asarray(t.wheels.contact, dtype=bool)):
                 self.fall += self.ticks       # on the ground below the line; airborne steps (bounces) keep the count
         r, phi, kn, ck = RW.step_terms(self, r, t, pos, s, dp, speed, steer, mode, taken, tick)   # all per-step terms
-        if self.starts and (self.prof is not None or self.pbprof is not None) and self.mid_p > 0:
+        if self.starts and (self.prof is not None or self.pbprof is not None) and self.mid_p > 0 and not self.trial:
             self._track_loss(s, self._loss_phi(s, tick, phi))
         tf = self.tf
         self.prev_speed = speed
@@ -1329,7 +1349,7 @@ class TMEnv(gym.Env):
         if t.finished:
             terminated, end = True, "finished"
             r["finish"] = RW.finish_bonus(self, W, int(t.race.race_time_ms))
-            if self.start_i is None:            # mid-track laps are not full runs: not saved as best run / ghost
+            if self.start_i is None and not self.branched:   # mid-track / search laps: not saved as best run
                 self._finished(int(t.race.race_time_ms))
         elif t.race.entered_off_zone:
             terminated, end = True, "off-zone"
@@ -1381,7 +1401,7 @@ class TMEnv(gym.Env):
                 self.rsum[k] = self.rsum.get(k, 0.0) + v
         self.rsteps += 1
         reward = float(sum(r.values()))
-        if terminated or truncated:
+        if (terminated or truncated) and not self.trial:
             self._blame(s, end not in ("finished",))
             if self.iqn2 and self.role == "training" and self.run_dir is not None:
                 try:
@@ -1502,7 +1522,34 @@ class TMEnv(gym.Env):
         return {"k0": k0, "k1": max(k0, k1), "spd": spd, "cp_arc": cpa, "ps": round(self.pscale, 4),
                 "n": int(np.ceil(length / L))}
 
+    # --- search: branch save / restore (car_worker's {"branch"} / {"restore"} messages) ----------------------
+    def branch_save(self):
+        """Snapshot the car + copy BRANCH_STATE: branch_restore() goes back here, as often as needed. The previous
+        branch snapshot is discarded first (mid-starts use max-2 snapshots, so 1 branch always fits)."""
+        self._branch_drop()
+        snap = self.g.snapshot()
+        self._branch = (snap, {k: copy.deepcopy(getattr(self, k)) for k in BRANCH_STATE if hasattr(self, k)})
+        self.branched = True
+        return self._last_obs
+
+    def branch_restore(self):
+        """Back to the last branch_save(): the car and every per-lap attribute. Returns the obs at the branch."""
+        snap, st = self._branch
+        self.g.restore(snap)
+        for k, v in st.items():
+            setattr(self, k, copy.deepcopy(v))
+        return self._last_obs
+
+    def _branch_drop(self):
+        if self._branch is not None:
+            try:
+                self.g.discard(self._branch[0])
+            except Exception:                  # gym lost / reconnected: the snapshot is gone anyway
+                pass
+            self._branch = None
+
     def close(self):
+        self._branch_drop()
         try:
             self.session.close()
         except Exception:
