@@ -1633,12 +1633,13 @@ def train(cfg):
         if done:
             flush(pend[i], info.get("terminal_observation", nobs), end_code(info), rows)  # lap limit = not terminal
             pend[i] = []
-            C["laps"] += 1
-            C["since"] += 1
-            fin = bool(info.get("finished"))
-            if fin and not info.get("mid"):
-                C["full"] = True                              # champion tests start after the first FULL finish
             g, rk, sc = bool(greedy_lap[i]), bool(risk_lap[i]), i in SC
+            C["laps"] += 1
+            fin = bool(info.get("finished"))
+            if not sc:                   # search laps are network + lookahead: they don't open or pace champion tests
+                C["since"] += 1
+                if fin and not info.get("mid"):
+                    C["full"] = True                          # champion tests start after the first FULL finish
             log(k="lap", ms=int(info["race_ms"]) if fin else None, cp=int(info.get("cp", 0)),
                 end=info.get("end", ""), mid=1 if info.get("mid") else 0, s0=int(round(info.get("start_s", 0))),
                 x=info.get("x"), z=info.get("z"),
@@ -1729,7 +1730,7 @@ def train(cfg):
         return False
 
     greedy_lap, lap_rnd = [i not in SC and next_greedy() for i in range(n_env)], [0] * n_env
-    risk_lap = [(not g) and next_risk() for g in greedy_lap]
+    risk_lap = [(not g) and i not in SC and next_risk() for i, g in enumerate(greedy_lap)]
     bursts = Bursts(n_env, np.random.default_rng(int(rng.integers(2 ** 31))), cfg.get("iqn_burst", 0.5))
     # exploitation laps start from the spawn like champion tests (new runs): the car resets by itself when a lap
     # ends, so its NEXT lap is decided one lap ahead and sent to it ({"spawn": True} = no mid-track start)
@@ -1954,7 +1955,7 @@ def train(cfg):
                           + (f", best {RS['best'] / 1000:.3f} s" if RS["best"] else ""))
                     RS.update(n=0, fin=0, best=None)
                 ss = srch.stats() if srch is not None else None
-                if ss:
+                if ss and ss["branches"]:
                     b = ss["branches"]
                     T.say(f"  search: {b} branches, winners greedy {ss['greedy'] / b:.0%} / kept {ss['kept'] / b:.0%} "
                           f"/ offset {ss['offset'] / b:.0%}, +{ss['gap']:.2f} over greedy; search laps {SS['n']}, "

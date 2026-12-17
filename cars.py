@@ -51,13 +51,21 @@ def car_worker(cfg, run_dir, conn, rot=None):
                 continue
             if isinstance(msg, dict) and ("branch" in msg or "restore" in msg):   # search: one reply, not a step
                 r0 = time.perf_counter()
-                if "branch" in msg:
-                    env.trial = True
-                    obs = env.branch_save()
-                else:
-                    obs = env.branch_restore()
-                conn.send(("step", obs, 0.0, False, {"restored": True},
-                           (time.perf_counter() - r0, 0.0, 0.0, waited)))
+                try:
+                    if "branch" in msg:
+                        env.trial = True
+                        obs = env.branch_save()
+                    else:
+                        obs = env.branch_restore()
+                    rep = (obs, 0.0, False, {"restored": True})
+                except Exception as e:                 # TICK hiccup / snapshot lost: new lap, search starts over
+                    env.trial = False
+                    if isinstance(e, (TransportError, TimeoutError, ConnectionError)):
+                        env._connect()
+                    obs, _ = env.reset()
+                    rep = (obs, 0.0, True, {"end": "car restarted", "finished": False, "race_ms": 0, "cp": 0,
+                                            "cp0": 0, "TimeLimit.truncated": True})
+                conn.send(("step",) + rep + ((time.perf_counter() - r0, 0.0, 0.0, waited),))
                 continue
             if isinstance(msg, dict):                  # {"commit": a}: leave trial mode, then step a as usual
                 env.trial = False

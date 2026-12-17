@@ -106,7 +106,7 @@ def load_run(d, every_s=1200):
             seg["t_end"] = max(seg["t_end"], t)
             b = seg["buckets"].setdefault(int((t - seg["t0"]) // every_s), _new_bucket())
             if k == "lap":
-                if e.get("pool") or e.get("mid", 0):
+                if e.get("pool") or e.get("mid", 0) or e.get("search"):
                     continue                                        # from the spawn only (mid 0 when the key exists)
                 ms = e.get("ms")
                 if e.get("greedy"):

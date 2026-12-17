@@ -408,6 +408,8 @@ def ab_metrics(events, marks):
             if e.get("t", 0.0) - t0 > mk:
                 continue
             k = e.get("k")
+            if k == "lap" and e.get("search"):
+                continue                                  # search laps: network + lookahead, not the AI alone
             if k == "lap" and not e.get("mid"):
                 far = max(far, float((e.get("ast") or {}).get("s", 0.0)))
                 d = (e.get("ast") or {}).get("dfin")

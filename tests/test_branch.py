@@ -219,6 +219,21 @@ def worker():
         if m[3]:
             break
     check(m[3] and np.array_equal(m[1], ready[1]), "after commit: a lap end resets (spawn obs)")
+    import tickgym                                         # TICK hiccup during a restore: new lap, "car restarted"
+    a.send({"branch": True})
+    a.recv()
+    orig = T.TMEnv.branch_restore
+    T.TMEnv.branch_restore = lambda self: (_ for _ in ()).throw(tickgym.TransportError("test"))
+    try:
+        a.send({"restore": True})
+        m = a.recv()
+    finally:
+        T.TMEnv.branch_restore = orig
+    check(m[3] and m[4].get("end") == "car restarted" and np.array_equal(m[1], ready[1]),
+          "restore fails: lap reset, reply 'car restarted'")
+    a.send(gas)
+    m = a.recv()
+    check(m[0] == "step" and not m[4].get("restored"), "after a failed restore: trial off, steps as usual")
     a.send(None)
     th.join(5)
     # CarPool.send passes dicts through; poll keeps restored replies out of the step profile

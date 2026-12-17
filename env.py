@@ -515,7 +515,14 @@ class TMEnv(gym.Env):
                                                               else "(champion lap, its own line)" if self.own
                                                               else "(champion lap)")))
         except Exception:                       # snapshots unsupported / limit reached: train without
-            self.starts, self.fails = self.starts[:len(self.fails)] if len(self.fails) else [], self.fails
+            keep = self.starts[:len(self.fails)] if len(self.fails) else []
+            try:                                # free the snapshots taken before the failure
+                drop = [st["snap"] for st in self.starts[len(keep):]]
+                if drop:
+                    self.g.discard(*drop)
+            except Exception:
+                pass
+            self.starts = keep
 
     SHAKE_MODE_P = {3: (0.6, 0.25, 0.15), 4: (0.6, 0.2, 0.1, 0.1)}     # random shake modes: mostly gas
 
@@ -580,7 +587,7 @@ class TMEnv(gym.Env):
                 if self.recall_on:
                     self.starts[-1]["recall"] = list(self._rdq)
         if self.starts and self.starts[-1].get("pos") is not None and len(self.starts) - n0 > 1:
-            self.starts.pop()                    # skip the one right before the finish
+            self.g.discard(self.starts.pop()["snap"])    # skip the one right before the finish (free its snapshot)
 
     # --- per-section bookkeeping (failure rates, target fallback, best segment per section) ----------------
     def _read_sections(self):

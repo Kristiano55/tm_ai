@@ -385,9 +385,13 @@ def ensure_tick_services(log=print):
             ver = f.read().strip()
         if ver.startswith("3.5"):
             return
-        import subprocess
-        subprocess.Popen(["cmd", "/c", str(bat)], cwd=str(cfgmod.ROOT),
-                         creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+        mark = cfgmod.ROOT / "runs" / "_tick35_started"     # dashboard + training may both get here: start it once
+        if not (mark.exists() and time.time() - mark.stat().st_mtime < 30):
+            mark.parent.mkdir(exist_ok=True)
+            mark.write_text(ver)
+            import subprocess
+            subprocess.Popen(["cmd", "/c", str(bat)], cwd=str(cfgmod.ROOT),
+                             creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
         for _ in range(40):
             time.sleep(0.5)
             if tick_services_up():
