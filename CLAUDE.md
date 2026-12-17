@@ -712,6 +712,10 @@ SharedReplay, learner/tester processes, mini-races, PER and the schedules of iqn
   start_tick35.bat in a new console when ports 46321/46323 are closed and current-version is not 3.5.x, waits 20 s,
   logs one line; `tick_version_hint` names the bat. TICK auto-updated to 3.6.1 on 2026-12-17; tickgym on PyPI still 1.2.0.
   Test: tests/test_tick_services.py. Back to normal: newer tickgym, then TICK Manager's update to 3.6.
+  **2026-12-17 14:45 Trackmania itself updated** (new Packs): TICK 3.5 now refuses every map ("map-invalid ...
+  NotSupportedException: -6393: 090ED0A4"), so the 3.5 workaround is dead; TICK's updater also deleted versions\3.5.0.
+  Nothing can train until tickgym supports TICK 3.6 (PyPI newest still 1.2.0). TICK 3.5 also needs the game folders
+  pushed to its optimizer (PUT /api/game/resources, X-Tick-Optimizer-Key) after a fresh start, else "game-resources-missing".
 - tickgym calls time out (gym 20 s, HTTP 60 s); timeouts end the lap like a `TransportError`.
 - **Out of memory (Windows error 1455, paging file too small; also MemoryError):** cars and the IQN learner are started
   through `boot.py` (imports torch/tickgym inside a try, so an import that dies on 1455 is reported as text);
