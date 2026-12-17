@@ -75,6 +75,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   reads `runs/<run>/events.jsonl` incrementally; vanilla JS + canvas charts (no libraries). Has a frozen-training
   guard (restarts training if heartbeat is stale 150 s).
 - `setup.bat` (pip install, CPU torch), `start_dashboard.bat`, `requirements.txt`.
+- Folder layout: top level = the program (.py modules must stay there: saved models reference `ppo_ext`, cars start via `boot.py`) + `start_dashboard.bat`, `start_tick35.bat`, `setup.bat`. Helper .bat files live in `scripts/` (they `cd` to the parent folder), plans + prompt notes in `docs/`, local backups in `old/` (git-ignored).
 - `tests/tickgym.py` — **fake tickgym** for testing without Windows/TICK/the game (see Testing).
 
 ## Base driver (PPO only) `runs/_base/<base_name>/`
