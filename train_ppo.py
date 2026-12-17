@@ -845,6 +845,7 @@ def train(cfg):
     (run_dir / "starts_logged.json").unlink(missing_ok=True)   # mid-start log: once per rebuild
     torch.set_num_threads(2)                                   # tiny MLP: more threads only slow it down
     raise_priority(tick_too=True)
+    ensure_tick_services(say)
     base = cfg["run_type"] == "base"
     if depth_on(cfg):
         if not depth_ok():

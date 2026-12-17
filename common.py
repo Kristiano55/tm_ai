@@ -359,7 +359,43 @@ def tick_version_hint(text):
     if "PROTOCOL_VERSION" not in t and "SCHEMA_MISMATCH" not in t:
         return ""
     return (" -> TICK and tickgym don't match (TICK probably updated itself). Run 'python -m pip install -U tickgym'; "
-            "if no newer tickgym exists yet, install the TICK version tickgym needs (tickgym 1.2 = TICK 3.5).")
+            "if no newer tickgym exists yet, install the TICK version tickgym needs (tickgym 1.2 = TICK 3.5)."
+            + (" Or run start_tick35.bat (TICK 3.5 services)." if (cfgmod.ROOT / "start_tick35.bat").exists() else ""))
+
+
+def tick_services_up():
+    """True when TICK's data service (46321) and optimizer (46323) accept connections."""
+    import socket
+    for port in (46321, 46323):
+        try:
+            socket.create_connection(("127.0.0.1", port), 0.5).close()
+        except OSError:
+            return False
+    return True
+
+
+def ensure_tick_services(log=print):
+    """Windows: TICK updated itself past 3.5 and its services are down -> start start_tick35.bat. Never raises."""
+    try:
+        bat = cfgmod.ROOT / "start_tick35.bat"
+        cur = os.path.join(os.environ.get("LOCALAPPDATA", ""), "TICK", "current-version")
+        if os.name != "nt" or not bat.exists() or not os.path.exists(cur) or tick_services_up():
+            return
+        with open(cur) as f:
+            ver = f.read().strip()
+        if ver.startswith("3.5"):
+            return
+        import subprocess
+        subprocess.Popen(["cmd", "/c", str(bat)], cwd=str(cfgmod.ROOT),
+                         creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+        for _ in range(40):
+            time.sleep(0.5)
+            if tick_services_up():
+                log(f"Started the TICK 3.5 services (TICK {ver} updated itself; tickgym 1.2 needs TICK 3.5)")
+                return
+        log("Started start_tick35.bat but the TICK 3.5 services did not come up within 20 s")
+    except Exception as e:
+        log(f"Could not start the TICK 3.5 services: {e}")
 
 
 def run_rewards(run_dir):

@@ -801,6 +801,8 @@ if __name__ == "__main__":
     url = f"http://127.0.0.1:{port}"
     print("Trackmania AI dashboard:", url, "(Ctrl+C to quit)")
     threading.Thread(target=frozen_guard, daemon=True).start()
+    import common                                        # numpy only; up to 20 s wait, so in its own thread
+    threading.Thread(target=common.ensure_tick_services, daemon=True).start()
     threading.Thread(target=discord_loop, daemon=True).start()
     if args.window:
         threading.Thread(target=server.serve_forever, daemon=True).start()
