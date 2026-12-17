@@ -352,6 +352,16 @@ def is_low_memory(text):
     return "1455" in t or "paging file" in t or "memoryerror" in t
 
 
+def tick_version_hint(text):
+    """Plain-language advice when TICK and the installed tickgym speak different versions (TICK updates itself:
+    TICK 3.6.0 on 2026-12-16 speaks protocol 2 with a new telemetry layout; tickgym 1.2.0 only speaks TICK 3.5)."""
+    t = str(text)
+    if "PROTOCOL_VERSION" not in t and "SCHEMA_MISMATCH" not in t:
+        return ""
+    return (" -> TICK and tickgym don't match (TICK probably updated itself). Run 'python -m pip install -U tickgym'; "
+            "if no newer tickgym exists yet, install the TICK version tickgym needs (tickgym 1.2 = TICK 3.5).")
+
+
 def run_rewards(run_dir):
     """The run's frozen reward weights (rewards.json in its folder or a parent folder up to runs/: base maps, pool
     maps and transfer tests share their run's file), or None = the weights in Settings."""

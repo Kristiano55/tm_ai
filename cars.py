@@ -133,7 +133,7 @@ class CarPool:
                 raise LowMemory(LOW_MEM_MSG)
             if close_on_error:
                 self.close()
-            raise RuntimeError(f"car {i + 1} could not start: {m[1]}")
+            raise RuntimeError(f"car {i + 1} could not start: {m[1]}{tick_version_hint(m[1])}")
         self.dim, self.nvec, self.n_seg = m[2], m[3], m[4]
         self.analog = bool(m[5]) if len(m) > 5 else False
         return m[1]

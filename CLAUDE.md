@@ -675,6 +675,11 @@ SharedReplay, learner/tester processes, mini-races, PER and the schedules of iqn
   SB3 schedule deprecation warnings filtered, PPO lr decay uses `ppo_ext.ConstLR`.
 
 ## Freezes
+- **TICK / tickgym mismatch:** TICK updates itself; TICK 3.6.0 (2026-12-16) speaks protocol 2 with a new telemetry
+  schema, tickgym 1.2.0 (latest on PyPI then) only TICK 3.5 ("ProtocolVersionError ... protocol 2, the client 1";
+  forcing the version number gives SCHEMA_MISMATCH, so no local patch works). `common.tick_version_hint` adds the fix
+  to the car start error. Fix: newer tickgym when it exists, else TICK 3.5.0 from
+  https://tmtas.exchange/api/tas-tools/tick/releases/3.5.0/win-x64/download.
 - tickgym calls time out (gym 20 s, HTTP 60 s); timeouts end the lap like a `TransportError`.
 - **Out of memory (Windows error 1455, paging file too small; also MemoryError):** cars and the IQN learner are started
   through `boot.py` (imports torch/tickgym inside a try, so an import that dies on 1455 is reported as text);
