@@ -680,6 +680,11 @@ SharedReplay, learner/tester processes, mini-races, PER and the schedules of iqn
   forcing the version number gives SCHEMA_MISMATCH, so no local patch works). `common.tick_version_hint` adds the fix
   to the car start error. Fix: newer tickgym when it exists, else TICK 3.5.0 from
   https://tmtas.exchange/api/tas-tools/tick/releases/3.5.0/win-x64/download.
+  Done on Kris's PC 2026-12-17: 3.5.0 in `versions\3.5.0`, current-version 3.5.0 (3.6 kept, `TICK.3.6.0.exe.bak`).
+  TICK Manager's "Start Services" fails on 3.5 ("Optimizer settings schema 8 is newer than supported schema 7":
+  3.6 upgraded `TickTASTool\data\tas-data.db`), so `start_tick35.bat` starts the 3.5 data service + optimizer on
+  their own folder `TickTASTool\data-tick35` (fresh DB + minimal config.yaml with only the game folders). tickgym only
+  needs those two services (ports 46321/46323). Back to normal: newer tickgym, then TICK Manager's update to 3.6.
 - tickgym calls time out (gym 20 s, HTTP 60 s); timeouts end the lap like a `TransportError`.
 - **Out of memory (Windows error 1455, paging file too small; also MemoryError):** cars and the IQN learner are started
   through `boot.py` (imports torch/tickgym inside a try, so an import that dies on 1455 is reported as text);
