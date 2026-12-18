@@ -377,6 +377,9 @@ def layout_cfg(cfg, run_dir, quiet=False):
     # second material page (IQN v1 only): same rule, setting surf_more (default on), iqn.json "surf_more" (missing = off)
     surf2 = bool(meta.get("surf_more", False)) if have else bool(cfg.get("surf_more", True))
     surf2 = surf2 and cfg.get("algo") == "iqn"
+    # grip inputs (IQN v1 only): same rule, setting grip_inputs (default on), iqn.json "grip" (missing = off)
+    grip = bool(meta.get("grip", False)) if have else bool(cfg.get("grip_inputs", True))
+    grip = grip and cfg.get("algo") == "iqn"
     # growing mini-race (horizon "minirace" only): new runs take iqn_minirace_end_s, existing runs iqn.json's (missing = 0)
     mr_end = float(meta.get("mr_end", 0.0)) if have else float(cfg.get("iqn_minirace_end_s", 8.0))
     mr_end = mr_end if lin["horizon"] == "minirace" else 0.0
@@ -390,7 +393,7 @@ def layout_cfg(cfg, run_dir, quiet=False):
     n_s = min(int(cfg.get("iqn_search_cars", 2)), int(cfg.get("envs", 1)) - 1) if srch else 0
     return dict(cfg, _iqn_search_on=srch, _iqn_search=max(n_s, 0), _iqn_levels=lv, _iqn_modes=nm, _iqn_per=per, _iqn_greedy=greedy, _iqn_horizon=lin["horizon"],
                 _iqn_cut=lin["cut"], _iqn_tleft=lin["tleft"], _iqn_spawn_greedy=lin["spawn_greedy"],
-                _ghost_in=ghost_in, _recall=recall, _surf2=surf2, _iqn_mr_end=mr_end, _iqn_learner=learner)
+                _ghost_in=ghost_in, _recall=recall, _surf2=surf2, _grip=grip, _iqn_mr_end=mr_end, _iqn_learner=learner)
 
 
 def algo_conflict(cfg, run_dir):
@@ -1270,6 +1273,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                                             "spawn_greedy": bool(cfg.get("_iqn_spawn_greedy", False)),
                                             "recall": bool(cfg.get("_recall", False)),
                                             "surf_more": bool(cfg.get("_surf2", False)),
+                                            "grip": bool(cfg.get("_grip", False)),
                                             "learner": learner,
                                             **({"search": True} if cfg.get("_iqn_search_on") else {}),
                                             **({"mr_end": float(cfg["_iqn_mr_end"])} if cfg.get("_iqn_mr_end") else {}),
@@ -1482,6 +1486,8 @@ def train(cfg):
         T.say("Recall inputs on: what the car did 0.5-2 s ago")
     if cfg.get("_surf2"):
         T.say(f"Second surface page on: 16 more material slots (+{T.N_SURF2} inputs)")
+    if cfg.get("_grip"):
+        T.say(f"Grip inputs on: sliding past grip, soft ground, brake malus (+{T.N_GRIP} inputs, TICK 3.6)")
     freeze_iqn_rewards(cfg, run_dir)                          # new IQN v1 runs: Linesight rewards in rewards.json
     T.reward_notice(run_dir)
     if (cfg.get("algo") == "iqn" and not (run_dir / "rewards.json").exists()

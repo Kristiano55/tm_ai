@@ -199,7 +199,7 @@ def n_modes_of(space):
 
 
 def run_recall(cfg, run_dir, key="recall", default=False):
-    """Recall inputs (and the second material page, key 'surf_more') are fixed for the life of a run: a run with a
+    """Recall inputs (and the second material page 'surf_more', the grip inputs 'grip_inputs') are fixed for the life of a run: a run with a
     model keeps what its levels.json says (missing = off, so older runs resume unchanged); a new run takes the setting."""
     rd = Path(run_dir)
     if cfg.get("resume", True) and any((rd / f).exists() for f in ("latest.zip", "champion.zip")):
@@ -212,9 +212,9 @@ def migrate(run_dir, cfg, env):
     convert them (latest + champion) so training continues instead of starting over."""
     from stable_baselines3 import PPO
     new_levels = STEER_LEVELS[cfg["steer_mode"]]
-    recall, surf2 = bool(cfg.get("_recall")), surf2_on(cfg)
-    new_base = (TMEnv.N_BASE + (N_RECALL if recall else 0) + (N_SURF2 if surf2 else 0)
-                + (N_DEPTH if depth_on(cfg) else 0))                    # recall, material page 2, then depth
+    recall, surf2, grip = bool(cfg.get("_recall")), surf2_on(cfg), grip_on(cfg)
+    new_base = (TMEnv.N_BASE + (N_RECALL if recall else 0) + (N_SURF2 if surf2 else 0) + (N_GRIP if grip else 0)
+                + (N_DEPTH if depth_on(cfg) else 0))                    # recall, material page 2, grip, then depth
     lv_file = run_dir / "levels.json"
     saved = read_json(lv_file)
     old_levels = np.array(saved.get("steer", STEER_LEVELS["uniform"].tolist()))
@@ -245,7 +245,7 @@ def migrate(run_dir, cfg, env):
                 say(f"Could not convert {name}.zip ({str(e)[:80]}); moved aside, starting fresh.")
     write_json(lv_file, {"steer": new_levels.tolist(), "obs_base": new_base, "modes": new_modes, "obs_dim": new_dim,
                          "policy": tag, "ticks": int(cfg["ticks_per_step"]), "recall": recall,
-                         "surf_more": surf2})
+                         "surf_more": surf2, "grip_inputs": grip})
 
 
 # --- champion tests, dashboard events, stop conditions ----------------------------------------
@@ -849,7 +849,7 @@ def train(cfg):
     base = cfg["run_type"] == "base"
     if depth_on(cfg):
         if not depth_ok():
-            raise SystemExit("The depth picture (depth_view) needs tickgym 1.2 and TICK 3.5: run "
+            raise SystemExit("The depth picture (depth_view) needs tickgym 1.2 or newer: run "
                              "'python -m pip install -U tickgym', or turn 'Depth picture' off in Settings.")
         say(f"Depth picture on: {DEPTH_W} x {DEPTH_H} pixels, {DEPTH_FOV:.0f} degrees wide, up to {DEPTH_R:.0f} m "
             f"(+{N_DEPTH} inputs; a run trained without it converts with the same driving at first)")
@@ -863,6 +863,9 @@ def train(cfg):
     cfg = dict(cfg, _surf2=run_recall(cfg, run_dir, "surf_more", True))
     if cfg["_surf2"]:
         say(f"Second surface page on: 16 more material slots (+{N_SURF2} inputs)")
+    cfg = dict(cfg, _grip=run_recall(cfg, run_dir, "grip_inputs", True))
+    if cfg["_grip"]:
+        say(f"Grip inputs on: sliding past grip, soft ground, brake malus (+{N_GRIP} inputs, TICK 3.6)")
     pnorm = float(cfg["progress_norm_m"]) if (base or (run_dir / "base.json").exists()) else 0.0
     specs, maps = setup_cars(cfg, run_dir, pnorm)
     if not base:

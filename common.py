@@ -352,15 +352,24 @@ def is_low_memory(text):
     return "1455" in t or "paging file" in t or "memoryerror" in t
 
 
+def tickgym_needs():
+    """(major, minor) of the TICK version the installed tickgym speaks: 1.3+ = TICK 3.6, older = 3.5."""
+    try:
+        from importlib.metadata import version
+        v = tuple(int(x) for x in version("tickgym").split(".")[:2])
+    except Exception:
+        return (3, 6)
+    return (3, 6) if v >= (1, 3) else (3, 5)
+
+
 def tick_version_hint(text):
-    """Plain-language advice when TICK and the installed tickgym speak different versions (TICK updates itself:
-    TICK 3.6.0 on 2026-12-16 speaks protocol 2 with a new telemetry layout; tickgym 1.2.0 only speaks TICK 3.5)."""
+    """Plain-language advice when TICK and the installed tickgym speak different versions (TICK updates itself;
+    tickgym 1.3 = TICK 3.6, tickgym 1.2 = TICK 3.5)."""
     t = str(text)
     if "PROTOCOL_VERSION" not in t and "SCHEMA_MISMATCH" not in t:
         return ""
-    return (" -> TICK and tickgym don't match (TICK probably updated itself). Run 'python -m pip install -U tickgym'; "
-            "if no newer tickgym exists yet, install the TICK version tickgym needs (tickgym 1.2 = TICK 3.5)."
-            + (" Or run start_tick35.bat (TICK 3.5 services)." if (cfgmod.ROOT / "start_tick35.bat").exists() else ""))
+    return (" -> TICK and tickgym don't match (TICK probably updated itself). Run 'python -m pip install -U tickgym' "
+            "(tickgym 1.3 = TICK 3.6, tickgym 1.2 = TICK 3.5), then start_tick.bat or TICK Manager's Start Services.")
 
 
 def tick_services_up():
@@ -374,32 +383,83 @@ def tick_services_up():
     return True
 
 
+def _tick_http(method, port, path, key, body=None):
+    """JSON call to a local TICK service with its key header (data service 46321, optimizer 46323)."""
+    import urllib.request
+    hdr = {"X-Tick-Data-Service-Key" if port == 46321 else "X-Tick-Optimizer-Key": key}
+    data = None
+    if body is not None:
+        data, hdr["Content-Type"] = json.dumps(body).encode(), "application/json"
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method, headers=hdr)
+    with urllib.request.urlopen(req, timeout=10) as r:
+        txt = r.read()
+    return json.loads(txt) if txt else None
+
+
 def ensure_tick_services(log=print):
-    """Windows: TICK updated itself past 3.5 and its services are down -> start start_tick35.bat. Never raises."""
+    """Windows: TICK's services are down (TICK Manager not started) -> start the installed TICK version's data service
+    + optimizer ourselves on TICK's normal data folder, then hand the optimizer the game folders the data service knows
+    (a fresh optimizer refuses maps with "game-resources-missing" until then). Only when that TICK version is the one
+    tickgym speaks. Started once when dashboard + training both get here. Never raises."""
     try:
-        bat = cfgmod.ROOT / "start_tick35.bat"
-        cur = os.path.join(os.environ.get("LOCALAPPDATA", ""), "TICK", "current-version")
-        if os.name != "nt" or not bat.exists() or not os.path.exists(cur) or tick_services_up():
+        la = os.environ.get("LOCALAPPDATA", "")
+        cur = os.path.join(la, "TICK", "current-version")
+        if os.name != "nt" or not os.path.exists(cur) or tick_services_up():
             return
         with open(cur) as f:
             ver = f.read().strip()
-        if ver.startswith("3.5"):
+        need = tickgym_needs()
+        if tuple(int(x) for x in ver.split(".")[:2]) != need:
+            log(f"TICK services are not running and TICK {ver} does not match tickgym (needs TICK {need[0]}.{need[1]}): "
+                "run 'python -m pip install -U tickgym', then start the services in TICK Manager")
             return
-        mark = cfgmod.ROOT / "runs" / "_tick35_started"     # dashboard + training may both get here: start it once
-        if not (mark.exists() and time.time() - mark.stat().st_mtime < 30):
-            mark.parent.mkdir(exist_ok=True)
-            mark.write_text(ver)
-            import subprocess
-            subprocess.Popen(["cmd", "/c", str(bat)], cwd=str(cfgmod.ROOT),
-                             creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+        vdir, data = os.path.join(la, "TICK", "versions", ver), os.path.join(la, "TickTASTool")
+        exes = [os.path.join(vdir, "data-service", "TickDataService.exe"), os.path.join(vdir, "optimizer", "TickOptimizer.exe")]
+        if not all(os.path.exists(x) for x in exes):
+            log(f"TICK services are not running and TICK {ver}'s service files are missing: start them in TICK Manager")
+            return
+        mark = cfgmod.ROOT / "runs" / "_tick_started"     # dashboard + training may both get here: start it once
+        if mark.exists() and time.time() - mark.stat().st_mtime < 30:
+            for _ in range(40):
+                if tick_services_up():
+                    return
+                time.sleep(0.5)
+            return
+        import secrets, subprocess
+        mark.parent.mkdir(exist_ok=True)
+        key = "tmai-" + secrets.token_hex(16)
+        mark.write_text(ver)
+        env = dict(os.environ,
+                   TickDataService__ListenUrl="http://127.0.0.1:46321",
+                   TickDataService__DatabasePath=os.path.join(data, "data", "tas-data.db"),
+                   TickDataService__ApiKey=key, TickDataService__OptimizerOrigin="http://127.0.0.1:46323",
+                   TickDataService__UserConfigPath=os.path.join(data, "config.yaml"),
+                   TickOptimizer__ListenUrl="http://127.0.0.1:46323", TickOptimizer__ApiKey=key,
+                   TickOptimizer__DataServiceOrigin="http://127.0.0.1:46321")
+        fl = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)       # own console windows: they outlive training
+        for exe in exes:
+            subprocess.Popen([exe], cwd=os.path.dirname(exe), env=env, creationflags=fl)
+            time.sleep(2)
         for _ in range(40):
-            time.sleep(0.5)
             if tick_services_up():
-                log(f"Started the TICK 3.5 services (TICK {ver} updated itself; tickgym 1.2 needs TICK 3.5)")
-                return
-        log("Started start_tick35.bat but the TICK 3.5 services did not come up within 20 s")
+                break
+            time.sleep(0.5)
+        else:
+            log(f"Started TICK {ver}'s services but they did not come up within 20 s")
+            return
+        try:
+            res = _tick_http("GET", 46321, "/api/game/resources", key)
+            if res and res.get("gameData"):
+                _tick_http("PUT", 46323, "/api/game/resources", key,
+                           {k: res[k] for k in ("gameData", "userData", "packs")})
+            else:
+                log("TICK does not know the game folders yet: run the game once with TICK, or set them on TICK's Files page")
+        except Exception as e:
+            log(f"Could not give TICK's optimizer the game folders: {e}")
+        log(f"Started TICK {ver}'s services (TICK Manager was not running; close these two windows before using "
+            "TICK Manager's Start Services)")
     except Exception as e:
-        log(f"Could not start the TICK 3.5 services: {e}")
+        log(f"Could not start the TICK services: {e}")
 
 
 def run_rewards(run_dir):

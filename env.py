@@ -195,7 +195,7 @@ def cut_loops(path, cell=4.0, gap=20):
             out.append(p)
         seen.setdefault(c, len(out) - 1)
     return np.asarray(out)
-# Depth picture (depth_view, PPO only; tickgym 1.2 / TICK 3.5): a small 32 x 8 image of the collision world ahead,
+# Depth picture (depth_view, PPO only; tickgym 1.2+): a small 32 x 8 image of the collision world ahead,
 # rendered from the car's roof, looking a little down. Each pixel = how close the first surface is (log scale,
 # 1 = right in front, 0 = nothing within DEPTH_R). Appended at the END of the non-lidar block (new inputs start at 0
 # weight = same driving after the conversion).
@@ -210,7 +210,7 @@ def depth_on(cfg):
 
 
 def depth_ok():
-    """tickgym can render (1.2+, needs TICK 3.5)."""
+    """tickgym can render (1.2+)."""
     import tickgym
     return hasattr(tickgym, "look_rotation")
 
@@ -235,16 +235,33 @@ def surf2_on(cfg):
     return bool(cfg.get("_surf2")) and cfg.get("algo") != "iqn2"
 
 
+# Grip inputs (grip_inputs, new runs, PPO + IQN v1; tickgym 1.3 / TICK 3.6 runtime fields): how far the tyres slide past
+# their grip (slip_excess_ratio), how many wheels sank into a soft surface at the peak, and the brake malus (how long
+# ago it started / ends). After the second material page, before depth. Zero with extra_obs off or an older tickgym.
+N_GRIP = 4
+
+
+def _tick_age(a):
+    """A '*_tick_age' field as 1 (just now) .. 0 (2 s ago or longer, or never: negative)."""
+    return 0.0 if a < 0 else float(max(0.0, 1.0 - a / 200.0))
+
+
+def grip_on(cfg):
+    """Whether this config's cars feed the grip inputs (PPO + IQN v1; IQN v2 never)."""
+    return bool(cfg.get("_grip")) and cfg.get("algo") != "iqn2"
+
+
 def fit_layout(cfg, model):
-    """cfg with depth_view, _recall and _surf2 matching a saved PPO model's input layout (driving / transfer of models
+    """cfg with depth_view, _recall, _surf2 and _grip matching a saved PPO model's input layout (driving / transfer of models
     trained with or without the recall block, the second material page and the depth picture, whatever Settings say)."""
     n = int(model.observation_space.shape[0])
     for rec in (0, 1):
         for s2 in (0, 1):
-            for dep in (0, 1):
-                if n == TMEnv.N_BASE + rec * N_RECALL + s2 * N_SURF2 + dep * N_DEPTH + 41 + N_PRIV:
-                    return dict(cfg, depth_view=bool(dep), _recall=bool(rec), _surf2=bool(s2))
-    return dict(cfg, depth_view=False, _recall=False, _surf2=False)
+            for gr in (0, 1):
+                for dep in (0, 1):
+                    if n == TMEnv.N_BASE + rec * N_RECALL + s2 * N_SURF2 + gr * N_GRIP + dep * N_DEPTH + 41 + N_PRIV:
+                        return dict(cfg, depth_view=bool(dep), _recall=bool(rec), _surf2=bool(s2), _grip=bool(gr))
+    return dict(cfg, depth_view=False, _recall=False, _surf2=False, _grip=False)
 
 
 fit_depth = fit_layout                  # old name, same behaviour (callers keep working)
@@ -321,8 +338,10 @@ class TMEnv(gym.Env):
         self._rlag = max(1, round(0.5 / (cfg["ticks_per_step"] * 0.01)))     # car steps per 0.5 s
         self._rdq = deque(maxlen=4 * self._rlag + 1)                          # recall samples, one per car step
         self.surf2 = surf2_on(cfg)
+        self.grip = grip_on(cfg)
         self.N_BASE = (TMEnv.N_BASE + (N_RECALL if self.recall_on else 0) + (N_SURF2 if self.surf2 else 0)
-                       + (N_DEPTH if self.depth else 0))   # recall, material page 2, depth picture end the non-lidar block
+                       + (N_GRIP if self.grip else 0) + (N_DEPTH if self.depth else 0))
+        # recall, material page 2, grip inputs, depth picture end the non-lidar block
         self._depth, self._depth_warned = np.zeros(N_DEPTH, np.float32), False
         self._scan, self._scan_n = None, 0
         self.tm = {"tick": 0.0, "obs": 0.0, "env": 0.0, "n": 0}        # time spent per part, this lap (profiling)
@@ -722,7 +741,7 @@ class TMEnv(gym.Env):
         self.g = self.session.connect(self.groups, self.lidar if self.lidar_every == 1 else None, timeout=20)
         self._scan = None
         if self.depth and not hasattr(self.g, "render"):
-            raise RuntimeError("The depth picture (depth_view) needs tickgym 1.2 and TICK 3.5: run "
+            raise RuntimeError("The depth picture (depth_view) needs tickgym 1.2 or newer: run "
                                "'python -m pip install -U tickgym' (or turn depth_view off).")
 
     def _read_depth(self):
@@ -1117,6 +1136,16 @@ class TMEnv(gym.Env):
         out += [1.0 - self.since_hit / 20.0, self.air / 20.0]
         return out
 
+    def _grip_block(self, t):
+        """N_GRIP floats from TICK 3.6's runtime fields (0 without them)."""
+        rt = getattr(t, "runtime", None) if self.extra else None
+        if rt is None:
+            return [0.0] * N_GRIP
+        return [float(np.clip(_f(rt, "slip_excess_ratio"), 0.0, 5.0)),
+                float(np.clip(_f(rt, "soft_surface_peak_wheel_count") / 4.0, 0.0, 1.0)),
+                _tick_age(_f(rt, "brake_malus_start_tick_age", -1.0)),
+                _tick_age(_f(rt, "brake_malus_end_tick_age", -1.0))]
+
     def _recall_sample(self, t, steer):
         """One recall sample: sideways speed, yaw rate (car frame), steer sent (-1..1), speed."""
         v = t.vehicle
@@ -1172,6 +1201,8 @@ class TMEnv(gym.Env):
             f += self._recall_block()                                    # what the car did 0.5..2 s ago
         if self.surf2:
             f += list(np.concatenate(self._materials(t, "material2")))   # surfaces beyond the 16 first-page slots
+        if self.grip:
+            f += self._grip_block(t)                                 # sliding past grip, soft ground, brake malus
         if self.depth:
             f += list(self._depth)                                   # depth picture ahead (end of the non-lidar block)
         hit, dist = self._lid

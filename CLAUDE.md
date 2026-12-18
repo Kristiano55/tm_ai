@@ -1,6 +1,6 @@
 # tm_ai — Trackmania 2020 RL agent on tickgym
 
-Owner: Kris (Kristiano55). Windows PC, Ryzen 5 5600, Python 3.12, TICK 3.5 (tickgym 1.2; 1.1 also works: same telemetry + protocol) at `%LOCALAPPDATA%\TICK`.
+Owner: Kris (Kristiano55). Windows PC, Ryzen 5 5600, Python 3.12, TICK 3.6.1 + tickgym 1.3.0 (1.3 = TICK 3.6; 1.2 = TICK 3.5) at `%LOCALAPPDATA%\TICK`.
 Install folder on his PC: `C:\Users\Kris\Documents\tm-ai`. Maps: `C:\Users\Kris\Documents\Trackmania\Maps\...`.
 He is a TM2020 TAS / SpeedTAS player, not an ML engineer: explain changes in Trackmania terms, keep replies short.
 
@@ -14,7 +14,7 @@ He is a TM2020 TAS / SpeedTAS player, not an ML engineer: explain changes in Tra
 - Report in at most 10 lines: what changed, settings added (name + default), tests run, anything not done.
 - Feature freeze: no new features (hub, packs, base, dashboard, new inputs, new rewards, new algorithms) until one
   real map beats its PB. Only fixes, simplification and tuning. (Kris-approved exceptions: dashboard views, the
-  depth picture, IQN search while training (2026-12-17).)
+  depth picture, IQN search while training (2026-12-17), grip inputs from tickgym 1.3 (2026-12-18).)
 
 ## What it is
 An AI that learns to drive Trackmania 2020 maps through **tickgym** (https://tm.achepta.com/tickgym/), a Python
@@ -75,7 +75,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   reads `runs/<run>/events.jsonl` incrementally; vanilla JS + canvas charts (no libraries). Has a frozen-training
   guard (restarts training if heartbeat is stale 150 s).
 - `setup.bat` (pip install, CPU torch), `start_dashboard.bat`, `requirements.txt`.
-- Folder layout: top level = the program (.py modules must stay there: saved models reference `ppo_ext`, cars start via `boot.py`) + `start_dashboard.bat`, `start_tick35.bat`, `setup.bat`. Helper .bat files live in `scripts/` (they `cd` to the parent folder), plans + prompt notes in `docs/`, local backups in `old/` (git-ignored).
+- Folder layout: top level = the program (.py modules must stay there: saved models reference `ppo_ext`, cars start via `boot.py`) + `start_dashboard.bat`, `start_tick.bat`, `setup.bat`. Helper .bat files live in `scripts/` (they `cd` to the parent folder), plans + prompt notes in `docs/`, local backups in `old/` (git-ignored).
 - `tests/tickgym.py` — **fake tickgym** for testing without Windows/TICK/the game (see Testing).
 
 ## Base driver (PPO only) `runs/_base/<base_name>/`
@@ -612,6 +612,15 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   (sequence replay / rollouts / hidden state everywhere = ~10x code); upgrade only if recall wins and 2 s is the limit.
   Measure: `python tm_ai.py ab --maps <map>|<pb> --minutes 60 --set recall=true`. Tests: tests/test_recall.py,
   test_recall_layout.py, test_recall_gate.py (fake gate `TICKGYM_FAKE_RECALL`).
+- **Grip inputs (2026-12-18, tickgym 1.3 / TICK 3.6 runtime fields; Kris asked to use the new tickgym):** setting
+  `grip_inputs` (default ON), NEW runs only, PPO + IQN v1 (iqn2 never), fixed per run like surf_more (PPO levels.json
+  `grip_inputs` via `run_recall`, IQN iqn.json `grip`; missing = off, so every run from before resumes unchanged: fake
+  resume test + TerraVia's layout 859 + time-left = iqn.json n_in 860). `N_GRIP` 4 inputs after page 2, before depth
+  (`grip_on`, `cfg["_grip"]`, `TMEnv._grip_block`): `slip_excess_ratio` (clip 0..5), `soft_surface_peak_wheel_count`/4,
+  brake malus start / end tick ages as 1 (now) .. 0 (>= 2 s ago; TICK reads 5000 when there was none). Zero with
+  extra_obs off. TerraVia sample (6 random laps): slip_excess non-zero on 0.7 % of steps (max 2.5), soft peak and brake
+  malus never fired on asphalt. `fit_layout` knows all 16 combos. Packs refuse grip runs. A/B:
+  `python tm_ai.py ab --maps <map>|<pb> --minutes 60 --set grip_inputs=false`.
 - **Second material page (2026-12-16, new_map_plan P4, Kris-approved):** Kris's 16 material slots were full, so new
   maps' surfaces (Saphire: ids 3, 12, 62) all read "other". Setting `surf_more` (default ON), NEW runs only, PPO + IQN
   v1 (iqn2 never): `N_SURF2` 238 inputs = material one-hot per wheel + the same `SURF_RAYS` (`TMEnv._materials(t,
@@ -698,24 +707,21 @@ SharedReplay, learner/tester processes, mini-races, PER and the schedules of iqn
   SB3 schedule deprecation warnings filtered, PPO lr decay uses `ppo_ext.ConstLR`.
 
 ## Freezes
-- **TICK / tickgym mismatch:** TICK updates itself; TICK 3.6.0 (2026-12-16) speaks protocol 2 with a new telemetry
-  schema, tickgym 1.2.0 (latest on PyPI then) only TICK 3.5 ("ProtocolVersionError ... protocol 2, the client 1";
-  forcing the version number gives SCHEMA_MISMATCH, so no local patch works). `common.tick_version_hint` adds the fix
-  to the car start error. Fix: newer tickgym when it exists, else TICK 3.5.0 from
-  https://tmtas.exchange/api/tas-tools/tick/releases/3.5.0/win-x64/download.
-  Done on Kris's PC 2026-12-17: 3.5.0 in `versions\3.5.0`, current-version 3.5.0 (3.6 kept, `TICK.3.6.0.exe.bak`).
-  TICK Manager's "Start Services" fails on 3.5 ("Optimizer settings schema 8 is newer than supported schema 7":
-  3.6 upgraded `TickTASTool\data\tas-data.db`), so `start_tick35.bat` starts the 3.5 data service + optimizer on
-  their own folder `TickTASTool\data-tick35` (fresh DB + minimal config.yaml with only the game folders). tickgym only
-  needs those two services (ports 46321/46323).
-  Automatic: `common.ensure_tick_services` (PPO + IQN train start, dashboard start; Windows only) runs
-  start_tick35.bat in a new console when ports 46321/46323 are closed and current-version is not 3.5.x, waits 20 s,
-  logs one line; `tick_version_hint` names the bat. TICK auto-updated to 3.6.1 on 2026-12-17; tickgym on PyPI still 1.2.0.
-  Test: tests/test_tick_services.py. Back to normal: newer tickgym, then TICK Manager's update to 3.6.
-  **2026-12-17 14:45 Trackmania itself updated** (new Packs): TICK 3.5 now refuses every map ("map-invalid ...
-  NotSupportedException: -6393: 090ED0A4"), so the 3.5 workaround is dead; TICK's updater also deleted versions\3.5.0.
-  Nothing can train until tickgym supports TICK 3.6 (PyPI newest still 1.2.0). TICK 3.5 also needs the game folders
-  pushed to its optimizer (PUT /api/game/resources, X-Tick-Optimizer-Key) after a fresh start, else "game-resources-missing".
+- **TICK / tickgym versions (2026-12-18: tickgym 1.3.0 = TICK 3.6, back to normal):** the 2026-12-17 Trackmania update
+  broke TICK 3.5 (every map "map-invalid"); tickgym 1.3.0 speaks TICK 3.6, same API for everything tm_ai uses (telemetry
+  read by name, `step(steer=int)`, snapshots, render). The TICK 3.5 workaround (start_tick35.bat, `data-tick35` folder)
+  is gone (the folder is left on disk). `common.ensure_tick_services` (PPO + IQN train start, dashboard start,
+  `start_tick.bat`; Windows only): when 46321/46323 are closed and `current-version` is the TICK tickgym speaks
+  (`tickgym_needs`), it starts that version's TickDataService + TickOptimizer (own consoles, fresh random key) on TICK's
+  normal data folder `TickTASTool\data`, then copies the game folders from the data service to the optimizer (GET/PUT
+  /api/game/resources with X-Tick-Data-Service-Key / X-Tick-Optimizer-Key), else maps fail "game-resources-missing".
+  Mismatch -> one line telling to pip install -U tickgym; `tick_version_hint` on car start errors. Close those two
+  consoles before TICK Manager's Start Services (same ports). Test: tests/test_tick_services.py.
+  Not used on purpose: float steers (`Action.float_steer`; the game's replays keep steers only as -127..127 steps),
+  `Gym.optimize` (bruteforce). Checked 2026-12-18 on TICK 3.6.1: `check` passes game/lidar/surfaces/depth/determinism;
+  Play champion matches exactly on BetterTrain14 (8.413), BetterTrain14_2 (7.903), caelid_13 (44.178): the TM update did
+  not change those maps' physics. TerraVia's champion_actions.json is a 42.228 lap vs best.json 42.194 (old mismatch in
+  that run, not the update).
 - tickgym calls time out (gym 20 s, HTTP 60 s); timeouts end the lap like a `TransportError`.
 - **Out of memory (Windows error 1455, paging file too small; also MemoryError):** cars and the IQN learner are started
   through `boot.py` (imports torch/tickgym inside a try, so an import that dies on 1455 is reported as text);

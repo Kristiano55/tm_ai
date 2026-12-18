@@ -106,7 +106,7 @@ class G:
         return NS(vehicle=NS(speed=sp,linear_velocity=lv,angular_velocity=av,rotation=[0,0,0,1],position=p,in_water=0),
           wheels=NS(contact=[1]*4,slipping=[0]*4,angular_velocity=[10]*4,icing_percent=[0]*4,material_id=[s.mat(z)]*4),
           drivetrain=NS(steer=0,gear=3),race=NS(checkpoints_taken=int(z//(s.L/2)),race_tick=s.tick,race_time_ms=s.tick*10,entered_off_zone=False),
-          runtime=NS(wall_hit_this_step=0,wetness=0,**{f"{w}_surface_gameplay_id":float(s.gp(z)) for w in ("fl","fr","rl","rr")},
+          runtime=NS(wall_hit_this_step=0,wetness=0,slip_excess_ratio=0.0,soft_surface_peak_wheel_count=0.0,brake_malus_start_tick_age=-1.0,brake_malus_end_tick_age=-1.0,**{f"{w}_surface_gameplay_id":float(s.gp(z)) for w in ("fl","fr","rl","rr")},
                      **{f"{w}_icing_{k}":0.0 for w in ("fl","fr","rl","rr") for k in ("state","blend")},
                      front_wheels_icing_grip_scale=1.0,rear_wheels_icing_grip_scale=1.0,is_any_wheel_on_ice_or_snow=0.0),effects=NS(turbo=0),
           lidar=s._scan(s.n,z) if s.n else None,finished=z>=s.L)

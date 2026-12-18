@@ -252,7 +252,7 @@ def check(cfg, map_path, pb=""):
                  f"{np.round(np.exp((1 - dp[-1].mean()) * np.log1p(DEPTH_R)) - 1, 1)} m avg"
                  + ("" if env.depth else " (Settings: Depth picture is off)"))
         else:
-            print(f"INFO  {'depth picture':34s} needs tickgym 1.2 + TICK 3.5 (pip install -U tickgym)")
+            print(f"INFO  {'depth picture':34s} needs tickgym 1.2+ (pip install -U tickgym)")
         if env.extra:
             miss = missing_fields(env)
             print(f"INFO  {'telemetry fields missing':34s} {', '.join(miss) if miss else 'none'}")
