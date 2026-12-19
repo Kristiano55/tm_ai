@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import config as cfgmod
 import search as S
 
 L, M = 5, 3          # steering levels, throttle modes
@@ -142,4 +143,27 @@ s = make()
 s.st[0].update(ph="tries", sent="try")
 s.reset(0)
 assert s.kind(0) == "real" and s.next(0, o, QROW, 0, False, {}, None, None, 10) == GREEDY
+
+# lookahead setting: default = the old constant 1.5 s, clamped to 1..5 as float
+v = lambda x: cfgmod.coerce({"iqn_search_s": x})["iqn_search_s"]
+assert cfgmod.coerce({})["iqn_search_s"] == 1.5 and [v(x) for x in (0, "3", 99)] == [1.0, 3.0, 5.0]
+assert isinstance(v(3), float) and v(0) > S.C_S
+
+# one whole cycle at 3 s: 50 ms steps (60 / 10) and 30 ms steps (100 / 17)
+for h, c in ((60, 10), (100, 17)):
+    s = S.Search([0], K, h, c, L, M, 0.06, np.random.default_rng(0), None)
+    car, log, calls = Car(), [], []
+    run(s, car, c + 1 + K * (h + 1) + 1, log, calls)     # drive, branch, K tries + restores, commit
+    res = s.st[0]["res"]
+    run(s, car, c, log, calls)                           # rest of the commit, next branch
+    msgs = [m for _, m, _ in log]
+    assert msgs[c] == {"branch": True} and msgs[-1] == {"branch": True} and calls == [K]
+    assert [j for j, m in enumerate(msgs) if m == {"restore": True}] == [c + (t + 1) * (h + 1) for t in range(K)]
+    assert sum(x[2] for x in log) == K and "commit" in msgs[-1 - c]
+    assert all(len(x[0]) == len(x[3]) == h for x in res) and s.st[0]["commit"] == res[s.st[0]["win"]][0][:c]
+    assert s.elite[0] == res[s.st[0]["win"]][0] and s.st[0]["specs"][1][0] == "kept" and len(s.st[0]["specs"][1][1]) == h - c
+    # crash at step 5: time cost for the rest of the lookahead + the mini-race
+    s.st[0].update(specs=[("greedy",), ("offset",)], res=[([1] * h, "boot", o, [0.0] * h, h), ([2] * 5, "fail", o, [0.0] * 5, 5)])
+    s._decide(0, s.st[0], lambda x: np.zeros((len(x), L * M)), 140)
+    assert s.st[0]["win"] == 0 and abs(s.st[0]["score"][1] + 0.06 * (h - 5 + 140)) < 1e-9
 print("test_search: all passed")

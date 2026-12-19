@@ -564,16 +564,18 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   hold the full car state, `discard` drops them, 64 per gym (`SnapshotLimitError`). tests/test_branch.py (static +
   dynamic attribute guard, identity across a checkpoint / lap end, car_worker message table).
 - **IQN search while training (2026-12-17, Kris chose it: feature-freeze exception; plan docs/plans/search_update.md
-  C; search.py `Search`):** `iqn_search_cars` (2, 0..envs-1, 0 = off) + `iqn_search_tries` (8, 2..16), IQN v1 only.
+  C; search.py `Search`):** `iqn_search_cars` (2, 0..envs-1, 0 = off) + `iqn_search_tries` (8, 2..16) +
+  `iqn_search_s` (1.5, 1..5: seconds each try looks ahead; read at every start), IQN v1 only.
   NEW IQN v1 runs get iqn.json `search: true` (`layout_cfg` -> `_iqn_search` = min(cars, envs - 1)); runs without it
-  never search (loop byte-identical). The last N cars: drive argmax 0.5 s, `{"branch"}`, K tries of 1.5 s (greedy,
+  never search (loop byte-identical). The last N cars: drive argmax 0.5 s, `{"branch"}`, K tries of `iqn_search_s` (greedy,
   kept = last winner, steering offsets), `{"restore"}` after each, commit the winner's first 0.5 s. One batched q
   forward per poll for search rows (`search_step`); try rows -> `tpend[i]`, flushed per try (lap end -> end code, else
-  0 bootstrapping); real windows flushed at each branch; dedupe of first (obs, action) over the last 2 branches;
+  0 bootstrapping); real windows flushed at each branch; dedupe of first (obs, action) over the last 2 branches
+  (5 at 3 s: lookahead / 0.5 s - 1);
   branch/restore replies not counted in steps. Search cars: no greedy / risk laps / spawn control, laps logged with
   `search: 1` but skipped by guard / tracker / stuckw / ramp; PPO warm start = normal driving. 5-min line "search: B
   branches, winners greedy / kept / offset %, +gap over greedy; search laps N". Search cars drive ~25x fewer real
-  laps (expected). Champion tests / Play unchanged. Test: `python tests/test_search_train.py [--corner]`.
+  laps (expected; 1 + tries x lookahead / 0.5 s). Champion tests / Play unchanged. Test: `python tests/test_search_train.py [--corner]`.
 - **Champion tests only after the first finished FULL lap** of the run: `common.full_lap_done` = a champion exists or
   events.jsonl has a finished lap with mid 0 (not pool); best_run.json alone no longer counts (caelid_v2: tests from
   17:53 with 0 full finishes). PPO `finished_once`, IQN `C["full"]`, dashboard `tests_can_run` use the same rule;

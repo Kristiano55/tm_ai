@@ -15,7 +15,7 @@ Caller, per reply of search car i:
 """
 import numpy as np
 
-H_S, C_S, MARGIN = 1.5, 0.5, 0.1
+C_S, MARGIN = 0.5, 0.1
 KINDS = ("greedy", "kept", "offset")
 
 

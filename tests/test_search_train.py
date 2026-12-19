@@ -36,6 +36,7 @@ def main():
     laps = [e for e in ev if e.get("k") == "lap"]
     sl, nl = [e for e in laps if e.get("search")], [e for e in laps if not e.get("search")]
     check("no crash", p.returncode == 0 and "Traceback" not in out, out[-400:] if p.returncode else "")
+    check("default lookahead 1.5 s", "every 0.5 s, looking 1.5 s ahead (search laps drive ~25x" in out)
     check("search lap events", len(sl) >= 1, f"{len(sl)} search laps")
     lines = [x for x in out.splitlines() if "search:" in x and "branches" in x]
     check("5-min search line", lines, lines[0].split("search:")[1].strip() if lines else "")

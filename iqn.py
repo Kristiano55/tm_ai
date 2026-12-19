@@ -1599,14 +1599,16 @@ def train(cfg):
     srch = SS = None
     if n_s:
         stp = lambda sec: max(1, int(round(sec * 100 / cfg["ticks_per_step"])))
-        srch = search.Search(sorted(SC), cfg["iqn_search_tries"], stp(search.H_S), stp(search.C_S), int(nvec[0]),
+        srch = search.Search(sorted(SC), cfg["iqn_search_tries"], stp(cfg["iqn_search_s"]), stp(search.C_S), int(nvec[0]),
                              int(nvec[1]), time_cost, np.random.default_rng(int(rng.integers(2 ** 31))),
                              GAS_P.get(int(nvec[1])))
         SS = {"n": 0, "fin": 0, "best": None}
         tpend = {i: [] for i in SC}
-        seen = {i: [set(), set()] for i in SC}           # dedupe: first (obs, action) of rows over the last 2 branches
-        T.say(f"IQN search: {n_s} cars try {cfg['iqn_search_tries']} ways every {search.C_S:g} s (search laps drive "
-              "~25x fewer real laps; that's expected)")
+        n_seen = max(2, srch.h // srch.c - 1)            # dedupe: first (obs, action) of rows over the last branches
+        seen = {i: [set() for _ in range(n_seen)] for i in SC}   # (2 at 1.5 s; a longer lookahead overlaps more of them)
+        T.say(f"IQN search: {n_s} cars try {cfg['iqn_search_tries']} ways every {search.C_S:g} s, looking "
+              f"{cfg['iqn_search_s']:g} s ahead (search laps drive ~{1 + srch.K * srch.h / srch.c:.0f}x fewer real laps; "
+              "that's expected)")
 
     def flush(p, last, end, rows):
         """Every n-step window of p to its end (end code at the last step, bootstrapping from last)."""
@@ -1803,7 +1805,7 @@ def train(cfg):
                 if "branch" in msg:                     # real windows end here, bootstrapping from the branch state
                     flush(pend[i], nobs, 0, rs)
                     pend[i] = []
-                    seen[i] = [seen[i][1], set()]
+                    seen[i] = seen[i][1:] + [set()]
                 if "commit" in msg:
                     cur_act[i] = int(msg["commit"])
                     msg = {"commit": act_index(cur_act[i])}
@@ -1815,12 +1817,12 @@ def train(cfg):
             rows += dedupe(i, rs)
 
     def dedupe(i, rs):
-        """Search car rows whose first (obs, action) was already added in the last 2 branches are dropped."""
+        """Search car rows whose first (obs, action) was already added in the last n_seen branches are dropped."""
         out = []
         for row in rs:
             h = hash((row[0].tobytes(), row[1]))
-            if h not in seen[i][0] and h not in seen[i][1]:
-                seen[i][1].add(h)
+            if not any(h in x for x in seen[i]):
+                seen[i][-1].add(h)
                 out.append(row)
         return out
 

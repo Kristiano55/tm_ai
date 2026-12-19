@@ -94,6 +94,7 @@ DEFAULTS = {
     "iqn_burst": 0.0,          # IQN: share of the random-action budget spent as 0.3-1 s steering bursts (0 = off)
     "iqn_search_cars": 2,      # IQN: cars that search (try up to N ways every 0.5 s, drive the best) (new IQN runs; 0 = off)
     "iqn_search_tries": 8,     # IQN: tries per search branch
+    "iqn_search_s": 1.5,       # IQN: seconds each search try looks ahead (1..5; must stay longer than the 0.5 s driven per branch)
     "iqn_risk_laps": 0.25,     # IQN: share of the other training laps that pick by the best half of the outcomes
     "iqn_greedy_share": 0.2,   # IQN: share of training laps driven without random actions (new IQN runs; old: 0)
     "iqn_horizon": "minirace", # IQN: "minirace" = mini-race end is terminal (Linesight) / "bootstrap"; new runs only
@@ -252,6 +253,7 @@ def coerce(cfg):
     out["iqn_risk_laps"] = min(max(out["iqn_risk_laps"], 0.0), 1.0)
     out["iqn_search_cars"] = min(max(int(out["iqn_search_cars"]), 0), 16)
     out["iqn_search_tries"] = min(max(int(out["iqn_search_tries"]), 2), 16)
+    out["iqn_search_s"] = min(max(out["iqn_search_s"], 1.0), 5.0)
     out["iqn_resume_fill"] = min(max(int(out["iqn_resume_fill"]), 0), 2000000)
     out["iqn_kick_flat_min"] = min(max(int(out["iqn_kick_flat_min"]), 0), 600)
     out["iqn_lr_hold_m"] = min(max(int(out["iqn_lr_hold_m"]), 3), 100)
