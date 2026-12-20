@@ -463,11 +463,14 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     `iqn_lr_hold_m` (12, 3..100, all Linesight-learner runs, read at every start; classic ignores it): million steps
     the 5e-5 hold ends, then 3M steps down to 1e-5 (`ls_points`; 12 = the old schedule exactly). caelid_13 went flat
     when the LR hit 1e-5 at 15M: A/B a later floor. The learner logs the schedule at start.
-  - **Plateau kick** (`iqn_kick_flat_min` 45, 0 = off, all IQN runs): `KickWatch` (main) — after 5M steps, >= 30
+  - **Plateau kick** (`iqn_kick_flat_min` 0 = off, the default since 2026-12-20, was 45; all IQN runs): `KickWatch` (main) — after 5M steps, >= 30
     no-random laps from the spawn in the last 20 min, median not 0.05 s better for N min, no kick in 60 min ->
     `KICK` file, log "Plateau kick: ...", event k=kick. Learner `apply_kick`: Linesight shrink-and-perturb, every
     param 1 % toward a fresh net, last head layers (adv[2], val[2], adv_s/adv_m) a further 20 %; target net,
     optimizer, ObsNorm, champion untouched; EMA restarts. tests/test_kick.py.
+    Why off: caelid_13's no-random laps went from 100 % to 10 % finishing right after its kick (its latest.pt is the
+    freshly kicked network, champion.pt is fine); TerraVia 45 % -> 33 % (5-20 min after) -> 12 % (20-40 min). Only two
+    kicks, so weak but one-sided evidence. Existing saved configs keep their own value.
 - **IQN speed (2026-12-08, plan v2 after caelid_8: main driving process saturated at 0.66 ms network time per step,
   cars waited 3.8 ms; learner 99% busy at 38 updates/s):**
   - `iqn_act_taus` ("grid8" default / "random32"): `choose(tau_mode=...)` -> `IQNNet.q(grid=True)` = mean over the 8

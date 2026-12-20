@@ -88,7 +88,7 @@ DEFAULTS = {
     "promote_margin_ms": 0,    # a test time becomes champion only if it beats the champion by more than this (ms, 0 = any gain)
     "obs_norm": True,          # PPO + IQN: inputs normalised by running mean/std (clipped +-5), saved with the run
     "iqn_blowup_guard": True,  # IQN: loss jumps -> learner rolls back a few minutes and halves its learning rate
-    "iqn_kick_flat_min": 45,   # IQN: no-random median flat (< 0.05 s better) this many minutes after 5M steps -> shrink-and-perturb the network (0 = off)
+    "iqn_kick_flat_min": 0,    # IQN: no-random median flat (< 0.05 s better) this many minutes after 5M steps -> shrink-and-perturb the network (0 = off; off by default since 2026-12-20: both kicks seen so far made laps crash more)
     "iqn_ema": 0.0,            # IQN: cars / tests drive an EMA of the learner weights (0 = off, raw weights)
     "iqn_gamma_max": 0.999,    # IQN: discount per step never above this (0.999 = ~50 s horizon at 50 ms; 1 = whole lap)
     "iqn_burst": 0.0,          # IQN: share of the random-action budget spent as 0.3-1 s steering bursts (0 = off)

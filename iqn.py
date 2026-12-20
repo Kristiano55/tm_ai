@@ -1866,7 +1866,7 @@ def train(cfg):
     T.freeze_guard(run_dir)
     mt = {"act": 0.0, "collect": 0.0, "wait": 0.0}
     ctr_p, st_p, ts_p = np.array(ctr[:]), np.array(stats[:]), np.array(tstat[:])
-    kickw = KickWatch(cfg.get("iqn_kick_flat_min", 45), time.time())   # plateau kick (learner applies KICK)
+    kickw = KickWatch(cfg.get("iqn_kick_flat_min", 0), time.time())   # plateau kick (learner applies KICK)
     learned_p = False                       # learner learned in the previous window (not refilling after a resume)
     laps_p = 0
     slow_warn_t = -1e9                                   # "learner is the limit" warning: at most every 30 min
