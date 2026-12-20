@@ -268,6 +268,7 @@ def coerce(cfg):
     out["mid_jitter_s"] = min(max(out["mid_jitter_s"], 0.0), 3.0)
     out["mid_jitter_steer"] = min(max(out["mid_jitter_steer"], 0.0), 127.0)
     out["start_focus"] = min(max(out["start_focus"], 0.0), 1.0)
+    out["mid_start_every_s"] = min(max(out["mid_start_every_s"], 1.0), 60.0)   # env.py spaces starts >= 20 steps apart anyway
     pool = []
     for e in out["map_pool"] if isinstance(out["map_pool"], list) else []:
         if isinstance(e, str):

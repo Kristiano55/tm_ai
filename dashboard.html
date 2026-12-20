@@ -273,7 +273,7 @@ const I={step:1}, F={
  mid_jitter_s:['Start shake (s)','Mid-track starts only: after restoring a start point, drive 0 to N seconds of the snapshot\'s last input with steering noise, so laps don\'t all begin from the identical state. 0 = exact snapshot (old behaviour).','number',{min:0,max:3,step:0.1,more:1}],
  mid_jitter_steer:['Start shake steering','Steering noise of that shake (spread, out of 127).','number',{min:0,max:127,step:1,more:1}],
  mid_start_p:['Mid-track starts','Share of laps that start partway along the champion lap (after the first finish). 0 = off.','number',{min:0,max:1,step:0.05}],
- mid_start_every_s:['Start spacing (s)','Mid-track start points every N s of the champion lap.','number',{min:0.5,max:60,step:'any'}],
+ mid_start_every_s:['Start spacing (s)','Mid-track start points every N s of the champion lap (at least 1 s).','number',{min:1,max:60,step:'any'}],
  sec_fallback:['Section fallback','With a PB/WR line: where most laps fail, chase the AI\'s own route in that section.','checkbox'],
  cut_behind_s:['Cut when behind (s)','End a training lap this far behind the champion\'s pace. 0 = off.','number',{min:0,max:120,step:'any',live:1,more:1}],
  horizon_s:['Horizon (s)','How far ahead the AI weighs rewards (sets gamma).','number',{min:1,max:600,step:'any'}],
