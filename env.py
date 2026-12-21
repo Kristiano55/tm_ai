@@ -188,7 +188,7 @@ class Curriculum:
             return
         reach = self.BIG if info.get("finished") else int(info.get("cp", 0))
         if info.get("cur") and self.cp is not None and int(info.get("cur_cp", -1)) == self.cp:
-            self.res.append((float(info.get("start_s", 0.0)), reach >= self.cp))
+            self.res.append((float(info.get("cur_s", 0.0)), reach >= self.cp))
         if not info.get("mid") and int(info.get("cp0", 0)) <= 0:
             self.spawn.append(reach)
 
@@ -206,7 +206,7 @@ class Curriculum:
         if not self.on:
             return
         now = time.time() if now is None else now
-        w = self.wall()
+        w = self.wall() if len(self.spawn) >= self.MIN_SPAWN else self.cp     # too few laps (resume): keep the saved wall
         if w != self.seen:                          # a new wall (or none) must hold WAIT_S before it counts
             self.seen, self.seen_t = w, now
         if self.seen != self.cp and now - self.seen_t >= self.WAIT_S:
@@ -224,7 +224,7 @@ class Curriculum:
             return
         got = float(np.mean([g for _, g in self.res[-self.N:]]))
         s0 = min(x for x, _ in self.res[-self.N:])
-        if got >= self.PASS:                        # mastered from here: one start point further back
+        if got >= self.PASS and (self.s is None or self.s > 0):   # mastered from here: one start point further back
             self.back.append(self.s)
             self.s, self.res = round(s0 - 1.0, 1), []
             say(f"Curriculum: {got:.0%} of the laps from {s0:.0f} m got past checkpoint {self.cp}; "
@@ -440,7 +440,7 @@ class TMEnv(gym.Env):
                       if role == "training" else 0.0)
         # backward curriculum (Curriculum, main process): share of would-be spawn laps that start before the wall
         self.cur_p = float(cfg.get("curriculum_p", 0.3)) if role == "training" and self.iqn else 0.0
-        self.cur, self._cur_m, self.cur_lap = None, None, False
+        self.cur, self._cur_m, self.cur_lap = None, None, None     # cur_lap: curriculum lap = its start point (m), else None
         self._src_acts, self._src_path, self._prefix, self._prefix_path = [], [], [], []   # IQN v2 frontier
         self._smax, self._smax_n, self._fr_built, self._dfin = 0.0, 0, 0.0, 1e9
         self.mid_every = max(20, int(cfg["mid_start_every_s"] * 100 / cfg["ticks_per_step"]))
@@ -543,7 +543,7 @@ class TMEnv(gym.Env):
     def _build_starts(self):
         """Replay the champion's inputs once and snapshot the car every few seconds along its lap.
         The physics is deterministic, so every snapshot is exactly the champion's state at that tick."""
-        if not self.run_dir or self.mid_p <= 0:
+        if not self.run_dir or (self.mid_p <= 0 and not self.cur):
             return
         f = self.run_dir / "champion_actions.json"
         if self.iqn2 and not f.exists():        # IQN v2: before a champion, start along the furthest drive so far
@@ -625,6 +625,9 @@ class TMEnv(gym.Env):
                     + ("(along your PB/WR)" if pb_only else ("(champion lap + your PB)" if self.guide
                                                               else "(champion lap, its own line)" if self.own
                                                               else "(champion lap)")))
+        except (TransportError, TimeoutError, ConnectionError):   # TICK hiccup: reset() reconnects, the next lap builds again
+            self.starts, self.fails, self._ca_m = [], np.zeros(0), None
+            raise
         except Exception:                       # snapshots unsupported / limit reached: train without
             keep = self.starts[:len(self.fails)] if len(self.fails) else []
             try:                                # free the snapshots taken before the failure
@@ -1357,7 +1360,7 @@ class TMEnv(gym.Env):
         self._load_pbprof()
         try:
             self._build_starts()                # replays runs to take snapshots: must happen BEFORE the reset
-        except TransportError:
+        except (TransportError, TimeoutError, ConnectionError):
             self._connect()
         try:
             t = self.g.reset(seed=0)            # physics is deterministic
@@ -1386,14 +1389,14 @@ class TMEnv(gym.Env):
         self._seg_k, self._seg_phi = None, 0.0
         self.why, self.hits = "", 0
         self.ast = np.zeros(9)      # this lap: steps per throttle mode (4), sum |steer|/127, full-lock steps, speed, n, max m
-        self.cur_lap, i = False, None
+        self.cur_lap, i = None, None
         self._read_cur()
         if self.starts and not self.spawn_next:
             u = self.np_random.random()
             if u < self.mid_p:
                 i = "pick"
             elif self.cur and u < self.mid_p + (1.0 - self.mid_p) * self.cur_p:   # would start at the spawn
-                self.cur_lap = True
+                self.cur_lap = 0.0
                 i = "cur"
         if i is not None:
             try:
@@ -1401,6 +1404,8 @@ class TMEnv(gym.Env):
                 if i is None:
                     raise _NoStart()                    # curriculum spot behind every start point
                 st = self.starts[i]
+                if self.cur_lap is not None:
+                    self.cur_lap = st["s"]         # before the shake, so "one point back" is really one point
                 t = self.g.restore(st["snap"])
                 self.start_i, self.taken, self.prev_speed, self.pa = i, st["taken"], st["speed"], st["pa"].copy()
                 if self.iqn2 and st.get("n"):          # what led here: the frontier drive's first n steps
@@ -1417,7 +1422,7 @@ class TMEnv(gym.Env):
             except _NoStart:                    # = the curriculum's last step: the spawn itself
                 pass
             except Exception:                   # snapshot lost: fall back to a normal start
-                self.starts, self.fails, self._ca_m = [], np.zeros(0), None
+                self.starts, self.fails, self._ca_m, self.cur_lap = [], np.zeros(0), None, None
                 t = self.g.reset(seed=0)
         self._start_positions()
         if self.start_i is None and int(t.race.race_tick) > 0:     # never hand a car a half-driven lap
@@ -1586,7 +1591,8 @@ class TMEnv(gym.Env):
                 "shake": self.shake_n if self.start_i is not None else 0,
                 "secs_wr": list(self.sec_wr), "map": self.slug, "pool": 1 if self.pool_car else 0,
                 "n_seg": int(self.n_seg), "start_s": round(self.start_s, 1),
-                **({"cur": 1, "cur_cp": int(self.cur["cp"])} if self.cur_lap and self.cur else {}),
+                **({"cur": 1, "cur_cp": int(self.cur["cp"]), "cur_s": self.cur_lap}
+                   if self.cur_lap is not None and self.cur else {}),
                 "x": round(float(pos[0]), 1), "z": round(float(pos[2]), 1)}
         c2 = time.perf_counter()
         obs = self._obs(t, s)

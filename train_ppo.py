@@ -914,6 +914,8 @@ def train(cfg):
     if not (cfg["resume"] or from_base):
         if latest.exists() or champ_zip.exists():
             notice = "STARTING FROM SCRATCH because 'Resume from latest checkpoint' is off (the saved model is ignored)"
+        if latest.exists():                          # keep the old network, never overwrite it
+            latest.replace(run_dir / f"latest.{time.strftime('%Y%m%d_%H%M%S')}.zip")
     else:
         for src in (latest, champ_zip):              # latest.zip, else the champion (missing / corrupt latest.zip)
             if not src.exists():

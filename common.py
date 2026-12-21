@@ -110,7 +110,7 @@ def watchdog_off():
 
 def full_lap_done(run_dir):
     """True once this run has a champion or its events show a finished FULL lap (not a mid-track start, not a pool
-    car). best_run.json alone is not enough: champion tests ran on caelid_v2 with 0 full finishes."""
+    or search car). best_run.json alone is not enough: champion tests ran on caelid_v2 with 0 full finishes."""
     run_dir = Path(run_dir)
     if read_json(run_dir / "best.json").get("champion_ms"):
         return True
@@ -118,7 +118,7 @@ def full_lap_done(run_dir):
         with open(run_dir / "events.jsonl", "rb") as f:
             for line in f:
                 if b'"k": "lap"' in line[:20] and b'"ms": null' not in line and b'"mid": 0' in line \
-                        and b'"pool": 1' not in line:
+                        and b'"pool": 1' not in line and b'"search": 1' not in line:
                     return True
     except OSError:
         pass
@@ -481,7 +481,7 @@ def run_rewards(run_dir):
 
 def read_json(path):
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:   # -sig: Notepad / PowerShell add a BOM
             return json.load(f)
     except (OSError, ValueError):
         return {}

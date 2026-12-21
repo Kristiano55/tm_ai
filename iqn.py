@@ -1246,6 +1246,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                 load_net(net, sd)
                 load_net(tgt, sd)
                 resumed = True
+                steps0 = cfgmod.run_summary(run_dir)["steps"]   # champion.pt holds no step count: the last logged one
                 T.say("!" * 12 + " Resumed IQN from champion.pt because latest.pt is missing " + "!" * 12)
             except Exception as e:
                 T.say("!" * 12 + f" STARTING FROM SCRATCH because champion.pt could not be loaded ({str(e)[:80]}) "
@@ -1254,6 +1255,11 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
         else:
             if not cfg["resume"] and (ckpt.exists() or (run_dir / "champion.pt").exists()):
                 T.say("!" * 12 + " STARTING FROM SCRATCH because 'Resume from latest checkpoint' is off " + "!" * 12)
+                if ckpt.exists():                            # keep the old network + its layout, never overwrite them
+                    stamp = time.strftime("%Y%m%d_%H%M%S")
+                    ckpt.replace(run_dir / f"latest.{stamp}.pt")
+                    T.write_json(run_dir / f"iqn.{stamp}.json", meta)
+                    T.say(f"The old network is kept as latest.{stamp}.pt")
             tgt.load_state_dict(net.state_dict())
         ema_d = float(cfg.get("iqn_ema", 0) or 0)
         ema = None

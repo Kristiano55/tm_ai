@@ -262,9 +262,16 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   tests) -> curriculum.json {cp, s, back}. Cars (`_read_cur`, `_cur_pick`): of the laps that would start at the spawn
   (not mid-starts, not spawn-forced greedy laps; same single random draw, so off = old behaviour), curriculum_p start at
   the last start point with taken < cp and s <= spot (s None = right before the wall); none fits = the spawn. Lap info /
-  events `cur: 1` (+ `cur_cp`). 50 % of 20 laps get past the wall -> spot = min start m - 1 (one point back, previous
-  spot pushed on `back`); < 10 % of 60 -> pop back one point. Needs start points (PB file, champion or frontier).
+  events `cur: 1` (+ `cur_cp`, `cur_s` = the start point's m before the shake, 0 = spawn; a lost snapshot is not a
+  curriculum lap). 50 % of 20 laps get past the wall -> spot = min `cur_s` - 1 (one point back, previous spot pushed on
+  `back`; stops at the spawn); < 10 % of 60 -> pop back one point. A resume keeps the saved wall + spot (until 50 spawn
+  laps say otherwise). Needs start points (PB file, champion or frontier; built even with `iqn_mid_start_p` 0).
   Logs "Curriculum: ...", events k=curriculum what=wall/back/forward. tests/test_curriculum.py.
+- **Review fixes (2026-12-21, tests/test_review_fixes.py):** a TICK connection error while start points are built reconnects
+  and builds them on the next lap. IQN resume from champion.pt takes its step count from the last upd event. Resume off
+  moves latest.zip / latest.pt (+ iqn.json) to `latest.<date_time>.*`. config.json: BOM accepted, read retried; unreadable
+  -> defaults + banner, kept as config.damaged.json at the next save. Dashboard: 403 for a foreign Host / Origin; Stop and
+  the freeze guard use the run folder the training started with (`PROC["rd"]`), not the one now in Settings.
 - **Privileged critic inputs** (PPO, `N_PRIV` = 6, AFTER the lidar): ghost time left, PB time left, m to next CP, m to
   finish, ghost gap, section failure rate. Actor sees 0 (`MaskedMlpExtractor`), so first actions stay identical.
 - **Self-imitation** (`sil_weight` 0.1): top-20 finished full laps per map (obs f16, action, RAW reward) in

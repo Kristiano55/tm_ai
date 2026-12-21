@@ -179,13 +179,28 @@ def freeze_legacy(weights):
     return n
 
 
+def _read_config():
+    """config.json as a dict, None = it can't be read. Tries again for a moment: on Windows it is locked while being saved."""
+    for _ in range(5):
+        try:
+            d = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))     # -sig: Notepad / PowerShell add a BOM
+            return d if isinstance(d, dict) else None
+        except (OSError, ValueError):
+            time.sleep(0.05)
+    return None
+
+
+DAMAGED = ("config.json could not be read, so the default settings are used. Your old file is kept as "
+           "config.damaged.json when settings are saved.")
+
+
 def load():
     cfg, on_disk = dict(DEFAULTS), None
     if CONFIG_PATH.exists():
-        try:
-            on_disk = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+        on_disk = _read_config()
+        if on_disk is None and DAMAGED not in RUN_WARNINGS:
+            RUN_WARNINGS.append(DAMAGED)                 # dashboard banner
+            print("Warning: " + DAMAGED, flush=True)
     # no reward_v = a hand-written config (the dashboard always saves it): treat it as current, migrate nothing
     v = int(on_disk.get("reward_v", 5) or 5) if on_disk is not None else 5
     if on_disk is not None and v < 5:
@@ -325,6 +340,8 @@ def save(cfg):
     text = json.dumps(coerce(cfg), indent=2)
     tmp = CONFIG_PATH.with_suffix(".tmp")
     tmp.write_text(text, encoding="utf-8")
+    if CONFIG_PATH.exists() and _read_config() is None:      # never overwrite settings that couldn't be read
+        _os.replace(CONFIG_PATH, CONFIG_PATH.with_suffix(".damaged.json"))
     try:
         tmp.replace(CONFIG_PATH)             # atomic: running cars never read a half-written file
     except OSError:

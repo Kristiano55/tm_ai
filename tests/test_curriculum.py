@@ -1,8 +1,9 @@
 """Backward curriculum (env.Curriculum + TMEnv._cur_pick, IQN): when laps from the spawn can't get past a checkpoint,
 a share of the would-be spawn laps start at the last start point before it, moving back as they get through.
 1. Curriculum logic on made-up laps: wall found, waits WAIT_S, moves back at 50 %, forward when far too hard, off
-   once spawn laps finish.
-2. TMEnv._cur_pick picks the last start point before the wall checkpoint and not past the spot; None = spawn.
+   once spawn laps finish; a resume keeps the saved spot.
+2. TMEnv._cur_pick picks the last start point before the wall checkpoint and not past the spot; None = spawn. Real
+   (fake-game) start points: one step back = the previous point, a lost snapshot doesn't count.
 3. A fresh 1-min fake IQN run with a wall at z=150 (TICKGYM_FAKE_WALL, wrecks faster than 20 m/s) and a PB that
    brakes for it: curriculum.json names checkpoint 1 and curriculum laps start before CP1 (z 500).
 Usage: python tests/test_curriculum.py   (about 1.5 minutes)"""
@@ -46,14 +47,23 @@ def logic():
     d = T.read_json(rd / "curriculum.json")
     check("curriculum.json: cp 1, s None", d.get("cp") == 1 and d.get("s") is None, d)
     for n in range(cu.N):                                   # 12/20 laps from 420 m get past CP1
-        cu.add({"cur": 1, "cur_cp": 1, "mid": True, "start_s": 420.0, "cp": 1 if n < 12 else 0, "end": "stuck"})
+        cu.add({"cur": 1, "cur_cp": 1, "mid": True, "cur_s": 420.0, "cp": 1 if n < 12 else 0, "end": "stuck"})
     cu.update(log, now=2000.0)
     check("moved back after 60 % got through", cu.s == 419.0 and cu.back == [None], (cu.s, cu.back))
     for n in range(3 * cu.N):                               # from the earlier point: none get through
-        cu.add({"cur": 1, "cur_cp": 1, "mid": True, "start_s": 380.0, "cp": 0, "end": "stuck"})
+        cu.add({"cur": 1, "cur_cp": 1, "mid": True, "cur_s": 380.0, "cp": 0, "end": "stuck"})
     cu.update(log, now=2001.0)
     check("one point forward again when < 10 % get through", cu.s is None and cu.back == [], (cu.s, cu.back))
-    cu.add({"cur": 1, "cur_cp": 2, "mid": True, "start_s": 380.0, "cp": 0, "end": "stuck"})
+    T.write_json(rd / "curriculum.json", {"cp": 1, "s": 212.0, "back": [None, 300.0]})
+    re = T.Curriculum(rd, {"algo": "iqn"})                  # a resume: nothing driven yet
+    re.update(log, now=2002.0)
+    check("resume keeps the wall and the spot", (re.cp, re.s, re.back) == (1, 212.0, [None, 300.0]), (re.cp, re.s, re.back))
+    re.s = -1.0
+    for n in range(re.N):                                   # already at the spawn: nothing further back
+        re.add({"cur": 1, "cur_cp": 1, "cur_s": 0.0, "cp": 1, "end": "stuck"})
+    re.update(log, now=2003.0)
+    check("no move back behind the spawn", re.back == [None, 300.0], re.back)
+    cu.add({"cur": 1, "cur_cp": 2, "mid": True, "cur_s": 380.0, "cp": 0, "end": "stuck"})
     check("laps for another wall are ignored", cu.res == [])
     for n in range(200):                                    # now 50 % of spawn laps finish
         cu.add({"cp": 2, "finished": n % 2 == 0, "cp0": 0, "end": "finished"})
@@ -83,6 +93,38 @@ def pick():
     env.cur = {"cp": 2, "s": None}
     check("wall CP2: last start before CP2", env._cur_pick() == 4)
     check("curriculum_p read for IQN training cars", env.cur_p == 0.3, env.cur_p)
+    env.close()
+    (TMP / "pb.txt").write_text("0 accel 1\n")
+    cfg.update(run="real", pb_file=str(TMP / "pb.txt"), iqn_mid_start_p=0.0, curriculum_p=0.9)
+    rd = cfgmod.run_dir(cfg)
+    T.prepare_guide(cfg, rd)
+    T.write_json(rd / "curriculum.json", {"cp": 1, "s": None, "back": []})
+    env = T.TMEnv(cfg, rd)
+    act = np.array([10, 0])
+
+    def lap():                                              # reset until a curriculum lap, one step -> its cur_s
+        for _ in range(50):
+            env.reset()
+            if env.cur_lap is not None:
+                break
+        return env.step(act)[4].get("cur_s")
+    env.reset()                                             # reads curriculum.json
+    a = [lap() for _ in range(10)]
+    pts = sorted(st["s"] for st in env.starts if st["taken"] < 1)
+    check("works with practice starts off (iqn_mid_start_p 0)", len(pts) > 1 and set(a) == {pts[-1]}, (a, pts))
+    env.cur["s"] = min(a) - 1.0
+    check("one point back = the previous start point", lap() == pts[-2], pts)
+    G, restore = type(env.g), type(env.g).restore
+
+    def lost(s, snap):
+        raise T.TransportError("lost")
+    G.restore = lost
+    for _ in range(20):
+        env.reset()
+        if not env.starts:
+            break
+    G.restore = restore
+    check("a lost start point is not a curriculum lap", not env.starts and "cur" not in env.step(act)[4])
     env.close()
 
 

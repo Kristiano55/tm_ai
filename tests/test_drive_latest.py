@@ -43,7 +43,8 @@ def main():
         (rd / n).replace(aside / n)
     out = run(tmp, "drive")
     lp = rd / "latest_play.txt"
-    check("no champion: latest_play.txt written", lp.exists() and lp.stat().st_size > 0, out[-800:])
+    check("no champion: latest_play.txt written", lp.exists(),   # empty = full gas all lap (the fake records only changes)
+          out[-800:])
     check("no champion: no play_result.json / play.txt",
           not (rd / "play_result.json").exists() and not (rd / "play.txt").exists())
     check("no champion: one line says how it ended", "Latest net lap" in out and "checkpoint" in out

@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import config as cfgmod
 
 ROOT = cfgmod.ROOT
-PROC = {"p": None, "kind": None}
+PROC = {"p": None, "kind": None, "rd": None}     # rd = run folder of the process (Settings may name another run by now)
 
 
 def read_json(path):
@@ -59,13 +59,14 @@ class Store:
 
     def __init__(self):
         self.path, self.off = None, 0
+        self.lock = threading.Lock()                         # page + Discord threads read at the same time
         self.clear()
 
     def clear(self):
         self.off = 0
         self.laps, self.tests, self.upds = [], [], []     # laps: (lap number, ms, greedy, t) of full laps only
         self.glaps = []                                      # IQN exploitation laps (no random actions): [n, s]
-        self.n_all, self.n_mid = 0, 0
+        self.n_all, self.n_mid, self.full = 0, 0, False      # full: same rule as common.full_lap_done
         self.rbs, self.ends = [], []
         self.targets = []                                    # reward target changes: ghost rebuilds, section switches
         self.sess_t0, self.sess_lap0, self.last_t = None, 0, None
@@ -74,6 +75,10 @@ class Store:
         self.notice = None
 
     def refresh(self, path):
+        with self.lock:
+            self._refresh(path)
+
+    def _refresh(self, path):
         if path != self.path:
             self.path = path
             self.clear()
@@ -116,6 +121,7 @@ class Store:
                 if e.get("mid"):
                     self.n_mid += 1
                 else:
+                    self.full = self.full or bool(e.get("ms") and not e.get("search"))
                     self.laps.append((self.n_all, e.get("ms"), 1 if e.get("greedy") else 0, e.get("t") or 0))
                     if e.get("greedy") and e.get("ms"):
                         self.glaps.append([self.n_all, e["ms"] / 1000.0])
@@ -330,7 +336,7 @@ def tests_can_run(cfg, rd, best):
     if cfg["run_type"] == "base":
         return any((rd / "maps" / cfgmod.map_slug(e["map"]) / "best_run.json").exists() for e in cfg["map_pool"])
     # same rule as the trainers (common.full_lap_done): a champion, or a finished FULL lap in this run's events
-    return bool(best.get("champion_ms")) or any(lp[1] for lp in STORE.laps)
+    return bool(best.get("champion_ms")) or STORE.full
 
 
 def safe(fn, *a):
@@ -548,7 +554,7 @@ def frozen_guard():
             if alive() and PROC["kind"] != "train":
                 continue
             cfg = cfgmod.load()
-            rd = cfgmod.run_dir(cfg)
+            rd = PROC["rd"] if alive() else cfgmod.run_dir(cfg)
             st = read_json(rd / "status.json")
             now = time.time()
             if (rd / "STOP").exists() or (alive() and now - PROC.get("t0", 0) < 180):
@@ -569,7 +575,10 @@ def frozen_guard():
             st["state"] = "stopped"
             (rd / "status.json").write_text(json.dumps(st), encoding="utf-8")
             time.sleep(5)
-            if len(restarts) <= 5:
+            if rd != cfgmod.run_dir(cfg):
+                with open(rd / "train.log", "a", encoding="utf-8") as f:
+                    f.write(time.strftime("%H:%M:%S ") + "Settings name another run now: not restarting this one.\n")
+            elif len(restarts) <= 5:
                 start("train", ["--new"])          # the same run again: never the "trained run exists" question
             else:
                 with open(rd / "train.log", "a", encoding="utf-8") as f:
@@ -638,13 +647,12 @@ def start(kind, extra=()):
     cmd = {"train": "train", "bench": "bench", "transfer": "transfer", "hub": "hub", "diagnose": "diagnose"}.get(kind, "drive")
     PROC["p"] = subprocess.Popen([sys.executable, "-u", "tm_ai.py", cmd, *extra],
                                  cwd=str(ROOT), stdout=logf, stderr=subprocess.STDOUT)
-    PROC["kind"], PROC["t0"] = kind, time.time()
+    PROC["kind"], PROC["t0"], PROC["rd"] = kind, time.time(), rd
     return 200, "ok"
 
 
 def stop():
-    cfg = cfgmod.load()
-    rd = cfgmod.run_dir(cfg)
+    rd = PROC["rd"] if alive() and PROC["kind"] == "train" else cfgmod.run_dir(cfgmod.load())
     if PROC["kind"] in ("play", "bench", "transfer", "hub", "diagnose") or not (alive() or read_json(rd / "status.json").get("state") == "running"):
         kill_proc()
         return
@@ -696,7 +704,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def local(self):
+        """Only this PC's own dashboard page: another website's Origin or Host is refused."""
+        host, origin = self.headers.get("Host", ""), self.headers.get("Origin")
+        return urlsplit("//" + host).hostname in ("127.0.0.1", "localhost") and origin in (None, "http://" + host)
+
     def do_GET(self):
+        if not self.local():
+            return self.send(403, "{}")
         if self.path in ("/", "/index.html"):
             self.send(200, (ROOT / "dashboard.html").read_bytes(), "text/html")
         elif self.path.startswith("/api/state"):
@@ -714,6 +729,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(404, "{}")
 
     def do_POST(self):
+        if not self.local():
+            return self.send(403, "{}")
         n = int(self.headers.get("Content-Length") or 0)
         try:
             body = json.loads(self.rfile.read(n) or b"{}")
