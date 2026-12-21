@@ -255,6 +255,16 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   With a PB (`has_pb`), `tloss` is measured against the PB's pace on the current line (`_load_pbprof`, `_loss_phi`),
   not the champion's: where the champion is slow vs the PB, that stretch's start gets practice (test
   `tests/test_starts_pb.py`). Without a PB: the ghost, as before. Rewards, obs and lap cuts are unchanged.
+- **Backward curriculum** (`curriculum_p` 0.3, 0 = off; IQN v1 + v2, all runs incl. resumed, read at start; 2026-12-21,
+  Kris chose it from the frontier-lab review; OpenAI "Learning Montezuma's Revenge from a single demonstration"):
+  `env.Curriculum` (main process, fed like SectionTracker, search laps excluded): wall = first checkpoint that < 30 %
+  of the last 200 spawn laps (>= 50) get past (none when >= 30 % finish); held `WAIT_S` 600 s (`TMAI_CUR_WAIT_S` in
+  tests) -> curriculum.json {cp, s, back}. Cars (`_read_cur`, `_cur_pick`): of the laps that would start at the spawn
+  (not mid-starts, not spawn-forced greedy laps; same single random draw, so off = old behaviour), curriculum_p start at
+  the last start point with taken < cp and s <= spot (s None = right before the wall); none fits = the spawn. Lap info /
+  events `cur: 1` (+ `cur_cp`). 50 % of 20 laps get past the wall -> spot = min start m - 1 (one point back, previous
+  spot pushed on `back`); < 10 % of 60 -> pop back one point. Needs start points (PB file, champion or frontier).
+  Logs "Curriculum: ...", events k=curriculum what=wall/back/forward. tests/test_curriculum.py.
 - **Privileged critic inputs** (PPO, `N_PRIV` = 6, AFTER the lidar): ghost time left, PB time left, m to next CP, m to
   finish, ghost gap, section failure rate. Actor sees 0 (`MaskedMlpExtractor`), so first actions stay identical.
 - **Self-imitation** (`sil_weight` 0.1): top-20 finished full laps per map (obs f16, action, RAW reward) in

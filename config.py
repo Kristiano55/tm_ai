@@ -44,6 +44,8 @@ DEFAULTS = {
     "iqn_eps_mid_steps": 300000,    # Linesight-like (was 100k)
     "iqn_eps_end": 0.03,            # IQN: final random-action share, reached at iqn_eps_end_steps
     "iqn_eps_end_steps": 3000000,   # Linesight-like (was 1M)
+    "curriculum_p": 0.3,            # IQN: share of would-be spawn laps that start right before a checkpoint laps from the
+                                    # start line can't get past, moving back as they get through (0 = off)
     "iqn_mid_start_p": 0.2,         # IQN: share of laps that start along your PB/WR (after the first finish)
     "iqn_rollback": False,          # IQN: roll back to the champion after bad tests (PPO always can)
     "iqn_device": "auto",           # IQN learner: "auto" (GPU if PyTorch sees one), "cpu" or "cuda"; driving stays on CPU
@@ -309,6 +311,7 @@ def coerce(cfg):
     if out["iqn2_actions"] not in ("keys12", "analog"):
         out["iqn2_actions"] = "keys12"
     out["frontier_p"] = min(max(out["frontier_p"], 0.0), 0.9)
+    out["curriculum_p"] = min(max(out["curriculum_p"], 0.0), 0.9)
     if out["algo"] not in ("ppo", "iqn", "iqn2"):
         out["algo"] = "ppo"
     if out["steer_mode"] not in ("progressive", "uniform"):

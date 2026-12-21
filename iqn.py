@@ -1591,6 +1591,7 @@ def train(cfg):
     rb, rb_steps = {}, 0
     stuckw = T.StuckWatch()
     tracker = T.SectionTracker(run_dir, cfg, T.n_sections(run_dir, pool.n_seg))
+    curric = T.Curriculum(run_dir, cfg)
     ramp = T.HitRamp(run_dir, cfg)
 
     # search while training (plan docs/plans/search_update.md): the last n_s cars try several ways every 0.5 s
@@ -1653,7 +1654,8 @@ def train(cfg):
                 x=info.get("x"), z=info.get("z"),
                 **({"ast": info["ast"]} if info.get("ast") else {}), **({"shake": info["shake"]} if info.get("shake") else {}),
                 **({"greedy": 1} if g else {}),
-                **({"risk": 1} if rk else {}), **({"search": 1} if sc else {}), rnd=int(lap_rnd[i]))
+                **({"risk": 1} if rk else {}), **({"search": 1} if sc else {}),
+                **({"cur": 1} if info.get("cur") else {}), rnd=int(lap_rnd[i]))
             if sc:                       # search laps survive more than the net alone: no guard / sections / ramp
                 SS["n"] += 1
                 if fin and not info.get("mid"):
@@ -1690,6 +1692,7 @@ def train(cfg):
             rb_steps += int(info.get("rsteps", 0))
             stuckw.add(info)
             tracker.add(info)
+            curric.add(info)
             ramp.add(info)
         elif len(pend[i]) > N_STEP:
             w = pend[i][:N_STEP]
@@ -1994,6 +1997,10 @@ def train(cfg):
                     tracker.update(log)
                 except Exception as e:
                     T.say(f"Section tracking error: {str(e)[:100]}")
+                try:
+                    curric.update(log)
+                except Exception as e:                         # file trouble must never stop training
+                    T.say(f"Curriculum error: {str(e)[:100]}")
                 if not learner.is_alive():
                     em = errq.get() if not errq.empty() else "unknown"
                     if T.is_low_memory(em):

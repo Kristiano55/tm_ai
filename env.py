@@ -154,6 +154,95 @@ class SectionTracker:
                             "retry": self.retry, "full": self.full, "t": time.time()})
 
 
+class _NoStart(Exception):
+    """No start point fits the curriculum spot: the lap starts at the spawn."""
+
+
+class Curriculum:
+    """Backward curriculum (OpenAI, "Learning Montezuma's Revenge from a single demonstration", 2018) for a WALL: the
+    first checkpoint that fewer than WALL of the recent laps from the spawn get past (Sapphire: 93 of 61,800 past CP1).
+    Once the wall has held WAIT_S, `curriculum_p` of the laps that would start at the spawn start at the last start
+    point before that checkpoint instead (cars: `TMEnv._cur_pick`); each time PASS of N such laps get through, the
+    start moves one point back, until it is behind the first start point = the spawn itself. Main process only;
+    writes curriculum.json {cp, s, back} (cp = wall checkpoint, s = latest start allowed in m, None = right before
+    the wall). IQN v1 + v2 training laps (search cars excluded, like the section tracker)."""
+
+    WINDOW, MIN_SPAWN, WALL, N, PASS, HARD = 200, 50, 0.3, 20, 0.5, 0.1
+    WAIT_S = float(os.environ.get("TMAI_CUR_WAIT_S", 600))   # tests: shorter
+    BIG = 10 ** 6                                   # "reached" value of a finished lap
+
+    def __init__(self, run_dir, cfg):
+        self.f = Path(run_dir) / "curriculum.json"
+        self.on = float(cfg.get("curriculum_p", 0.3)) > 0 and cfg.get("algo") in ("iqn", "iqn2")
+        d = read_json(self.f) if self.on else {}
+        self.cp, self.s, self.back = d.get("cp"), d.get("s"), list(d.get("back") or [])
+        self.spawn = deque(maxlen=self.WINDOW)     # how far recent spawn laps got (checkpoints, BIG = finished)
+        self.res = []                               # (start m, got through) of curriculum laps at the current spot
+        self.seen, self.seen_t = None, 0.0          # wall candidate + since when
+        if not self.on and self.f.exists():
+            self.f.unlink(missing_ok=True)          # turned off: cars stop using it
+
+    def add(self, info):
+        """One finished training lap (any end)."""
+        if not self.on or info.get("end") in ("car restarted", "gym lost"):
+            return
+        reach = self.BIG if info.get("finished") else int(info.get("cp", 0))
+        if info.get("cur") and self.cp is not None and int(info.get("cur_cp", -1)) == self.cp:
+            self.res.append((float(info.get("start_s", 0.0)), reach >= self.cp))
+        if not info.get("mid") and int(info.get("cp0", 0)) <= 0:
+            self.spawn.append(reach)
+
+    def wall(self):
+        """First checkpoint fewer than WALL of the recent spawn laps get past (None: enough of them finish)."""
+        a = np.asarray(self.spawn)
+        if len(a) < self.MIN_SPAWN or np.mean(a >= self.BIG) >= self.WALL:
+            return None
+        c = 1
+        while np.mean(a >= c) >= self.WALL:
+            c += 1
+        return c
+
+    def update(self, log=None, now=None):
+        if not self.on:
+            return
+        now = time.time() if now is None else now
+        w = self.wall()
+        if w != self.seen:                          # a new wall (or none) must hold WAIT_S before it counts
+            self.seen, self.seen_t = w, now
+        if self.seen != self.cp and now - self.seen_t >= self.WAIT_S:
+            old, self.cp, self.s, self.back, self.res = self.cp, self.seen, None, [], []
+            if self.cp is None:
+                say(f"Curriculum off: {np.mean(np.asarray(self.spawn) >= self.BIG):.0%} of the laps from the start "
+                    "line finish")
+            else:
+                say(f"Curriculum: laps from the start line get past checkpoint {self.cp} less than "
+                    f"{self.WALL:.0%} of the time; practice starts now begin right before it and move back as laps get through")
+            if log:
+                log(k="curriculum", what="wall", cp=self.cp, old=old)
+            self._write()
+        if self.cp is None or len(self.res) < self.N:
+            return
+        got = float(np.mean([g for _, g in self.res[-self.N:]]))
+        s0 = min(x for x, _ in self.res[-self.N:])
+        if got >= self.PASS:                        # mastered from here: one start point further back
+            self.back.append(self.s)
+            self.s, self.res = round(s0 - 1.0, 1), []
+            say(f"Curriculum: {got:.0%} of the laps from {s0:.0f} m got past checkpoint {self.cp}; "
+                f"starting before {self.s:.0f} m now")
+            if log:
+                log(k="curriculum", what="back", cp=self.cp, s=self.s, got=round(got, 2))
+            self._write()
+        elif len(self.res) >= 3 * self.N and got < self.HARD and self.back:   # too big a step: one point forward
+            self.s, self.res = self.back.pop(), []
+            say(f"Curriculum: only {got:.0%} got past checkpoint {self.cp} from {s0:.0f} m; one start point forward again")
+            if log:
+                log(k="curriculum", what="forward", cp=self.cp, s=self.s, got=round(got, 2))
+            self._write()
+
+    def _write(self):
+        write_json(self.f, {"cp": self.cp, "s": self.s, "back": self.back, "t": time.time()})
+
+
 def n_sections(run_dir, env_route_len=None):
     """Number of checkpoint sections (checkpoints + finish): from the PB trace if there is one."""
     try:
@@ -280,7 +369,7 @@ BRANCH_IGNORE = ("fails", "tloss", "tm", "g", "_branch", "branched", "trial", "W
                  "_prof_m", "_ramp_m", "_sec_m", "_src_acts", "_src_path", "_starts_line", "champ_ms", "cov_s0",
                  "cp0", "cp_arc", "cprof", "dense", "gspd", "guide", "hit_factor", "limit", "np_n", "own", "pb_cut",
                  "pb_dense", "pbprof", "prof", "pscale", "sec_mode", "sec_rate", "shake_n", "start_i", "start_s",
-                 "starts", "vcp_s", "vcp_t", "spawn_next")
+                 "starts", "vcp_s", "vcp_t", "spawn_next", "cur", "_cur_m", "cur_lap")
 
 
 class TMEnv(gym.Env):
@@ -349,6 +438,9 @@ class TMEnv(gym.Env):
         self.gspd = None
         self.mid_p = (float(cfg["frontier_p"] if self.iqn2 else cfg["iqn_mid_start_p"] if self.iqn else cfg["mid_start_p"])
                       if role == "training" else 0.0)
+        # backward curriculum (Curriculum, main process): share of would-be spawn laps that start before the wall
+        self.cur_p = float(cfg.get("curriculum_p", 0.3)) if role == "training" and self.iqn else 0.0
+        self.cur, self._cur_m, self.cur_lap = None, None, False
         self._src_acts, self._src_path, self._prefix, self._prefix_path = [], [], [], []   # IQN v2 frontier
         self._smax, self._smax_n, self._fr_built, self._dfin = 0.0, 0, 0.0, 1e9
         self.mid_every = max(20, int(cfg["mid_start_every_s"] * 100 / cfg["ticks_per_step"]))
@@ -686,6 +778,39 @@ class TMEnv(gym.Env):
         self.fails *= 0.995
         self.tloss *= 0.995
         return i
+
+    def _start_positions(self):
+        """Start points' track position in m (blame, curriculum), once per line."""
+        if self.starts and self._starts_line != self._line_m:
+            for st in self.starts:
+                st["s"] = self._global_progress(st["pos"], st["taken"])
+            self._starts_line = self._line_m
+
+    def _read_cur(self):
+        """curriculum.json (Curriculum, main process): wall checkpoint + latest start allowed."""
+        if self.cur_p <= 0 or not self.run_dir:
+            return
+        f = self.run_dir / "curriculum.json"
+        try:
+            m = os.path.getmtime(f)
+        except OSError:
+            self.cur, self._cur_m = None, None
+            return
+        if m != self._cur_m:
+            d = read_json(f)
+            self._cur_m = m
+            self.cur = d if d.get("cp") is not None else None
+
+    def _cur_pick(self):
+        """The last start point before the wall checkpoint that is not past the curriculum spot (None = spawn)."""
+        self._start_positions()
+        c, lim = int(self.cur["cp"]), self.cur.get("s")
+        best = None
+        for i, st in enumerate(self.starts):
+            ss = st.get("s", 0.0)
+            if int(st["taken"]) < c and (lim is None or ss <= lim) and (best is None or ss > self.starts[best].get("s", 0.0)):
+                best = i
+        return best
 
     def _start_rates(self):
         """Per start point: (failure rate)^2 of the worst section between it and the next start point (sections.json,
@@ -1261,9 +1386,20 @@ class TMEnv(gym.Env):
         self._seg_k, self._seg_phi = None, 0.0
         self.why, self.hits = "", 0
         self.ast = np.zeros(9)      # this lap: steps per throttle mode (4), sum |steer|/127, full-lock steps, speed, n, max m
-        if self.starts and not self.spawn_next and self.np_random.random() < self.mid_p:
+        self.cur_lap, i = False, None
+        self._read_cur()
+        if self.starts and not self.spawn_next:
+            u = self.np_random.random()
+            if u < self.mid_p:
+                i = "pick"
+            elif self.cur and u < self.mid_p + (1.0 - self.mid_p) * self.cur_p:   # would start at the spawn
+                self.cur_lap = True
+                i = "cur"
+        if i is not None:
             try:
-                i = self._pick_start()
+                i = self._pick_start() if i == "pick" else self._cur_pick()
+                if i is None:
+                    raise _NoStart()                    # curriculum spot behind every start point
                 st = self.starts[i]
                 t = self.g.restore(st["snap"])
                 self.start_i, self.taken, self.prev_speed, self.pa = i, st["taken"], st["speed"], st["pa"].copy()
@@ -1278,13 +1414,12 @@ class TMEnv(gym.Env):
                         self._recall_fill(t, float(self.pa[0]))
                 if self.jit_s > 0:
                     t = self._shake(st, t)
+            except _NoStart:                    # = the curriculum's last step: the spawn itself
+                pass
             except Exception:                   # snapshot lost: fall back to a normal start
                 self.starts, self.fails, self._ca_m = [], np.zeros(0), None
                 t = self.g.reset(seed=0)
-        if self.starts and self._starts_line != self._line_m:    # start points' track position (for blame)
-            for st in self.starts:
-                st["s"] = self._global_progress(st["pos"], st["taken"])
-            self._starts_line = self._line_m
+        self._start_positions()
         if self.start_i is None and int(t.race.race_tick) > 0:     # never hand a car a half-driven lap
             t = self.g.reset(seed=0)
         pos = np.asarray(t.vehicle.position, dtype=np.float64)
@@ -1451,6 +1586,7 @@ class TMEnv(gym.Env):
                 "shake": self.shake_n if self.start_i is not None else 0,
                 "secs_wr": list(self.sec_wr), "map": self.slug, "pool": 1 if self.pool_car else 0,
                 "n_seg": int(self.n_seg), "start_s": round(self.start_s, 1),
+                **({"cur": 1, "cur_cp": int(self.cur["cp"])} if self.cur_lap and self.cur else {}),
                 "x": round(float(pos[0]), 1), "z": round(float(pos[2]), 1)}
         c2 = time.perf_counter()
         obs = self._obs(t, s)
