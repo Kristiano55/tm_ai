@@ -157,8 +157,10 @@ def prof_line_shows_laps_per_hour():
 def falls_paid_in_full_for_iqn2():
     e1, _ = env_for("iqn", run="f1")
     e2, _ = env_for("iqn2", run="f2")
-    assert e1._paid_dp(-50.0) == -10.0 and e1._paid_dp(30.0) == 10.0
-    assert e2._paid_dp(-50.0) == -50.0 and e2._paid_dp(30.0) == 10.0
+    k = e1.ticks / 100.0
+    assert e1._paid_dp(-50.0, 100.0) == -10.0 and e2._paid_dp(-50.0, 100.0) == -50.0
+    assert e1._paid_dp(230 * k, 230.0) == 230 * k                      # 828 km/h: every metre driven is paid
+    assert e1._paid_dp(99.0, 230.0) > e1._paid_dp(99.0, 200.0) > e1._paid_dp(99.0, 0.0) == 5.0   # catching up: faster pays more
     assert e2.cut_behind == 0.0 and e1.cut_behind > 0
     e1.close(); e2.close()
 

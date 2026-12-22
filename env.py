@@ -536,11 +536,12 @@ class TMEnv(gym.Env):
                                                           + (N_PRIV if self.priv else 0),), np.float32)
         self._last_obs = np.zeros(self.observation_space.shape, np.float32)
 
-    def _paid_dp(self, dp):
-        """Progress paid this step: a skipped stretch at <= 10 m per step; a backward jump costs once, at most 10 m
+    def _paid_dp(self, dp, speed):
+        """Progress paid this step: the metres driven, always in full, + a skipped stretch at <= 5 m per step (a flat 10 m
+        per step paid nothing for going faster than 200 m/s: Sapphire_A lifted and braked for free); a backward jump costs once, at most 10 m
         (IQN v2: in full, so falling back down the track is as bad as the metres it loses)."""
         if dp >= 0:
-            return min(dp, 10.0)
+            return min(dp, speed * self.ticks / 100.0 + 5.0)
         return dp if self.iqn2 else max(dp, -10.0)
 
     # --- mid-track starts (curriculum) ----------------------------------------------------------
@@ -1491,7 +1492,7 @@ class TMEnv(gym.Env):
         s = self._progress(pos, taken)
         speed = float(t.vehicle.speed)
         dp = s - self._s                      # _s = progress already paid; a skipped stretch is paid at
-        dp = self._paid_dp(dp)
+        dp = self._paid_dp(dp, speed)
         # Saphire: fell off the road (sideways, then onto a road 19 m below the line) and was paid by projection
         held = self.on_line_only and float(np.hypot(self.off_line, self.off_dy)) > self.NEAR_LINE
         if held:

@@ -309,11 +309,13 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   - **Progress off the target line** (the WR line can take a cut the AI doesn't): the matched arc length is clamped
     between the last taken and next checkpoint (`cp_arc`, waypoints mapped onto the line); > `NEAR_LINE` 15 m off,
     the line is re-acquired anywhere in that section. Progress already paid is `_s`: a skipped stretch is paid out at
-    <= 10 m per step when the car rejoins further on, a backward jump costs once (-10 m max).
+    <= 5 m per step on top of the metres driven when the car rejoins further on, a backward jump costs once (-10 m max).
+    Metres driven are always paid in full (`_paid_dp`, all runs, 2026-12-22): the old flat cap of 10 m per 50 ms step paid
+    nothing above 200 m/s, or at any speed while a skipped stretch was paid out; Sapphire_A (PB 220-232 m/s) lifted there.
   - **Progress only on the line** (`progress_on_line_only`, default on, ALL runs incl. resumed, read at start, logged by
     `reward_notice`): while hypot(`off_line`, `off_dy`) > `NEAR_LINE` (15 m; horizontal distance after the re-acquire
     search + height difference to the matched line point) `dp` = 0 and `_s` is frozen both
-    ways (TMEnv.step); `s` still feeds the inputs. Rejoin pays the skipped stretch at <= 10 m/step; > 15 m off for 4 s ends
+    ways (TMEnv.step); `s` still feeds the inputs. Rejoin pays the skipped stretch at <= 5 m/step on top; > 15 m off for 4 s ends
     the lap "no progress" (also tests / verify; section fallback can't learn routes that far off). Saphire (2026-12-16):
     every lap skipped the PB's first left turn, dropped 11 m to a lower surface and was paid by projection 45-94 m off
     the line up to the CP1 clamp (3 of 24k spawn laps passed CP1). The detour fallback test needs it off.
