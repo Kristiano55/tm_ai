@@ -40,6 +40,7 @@ def make_run(d, champ_ms, line_tag):
     common.write_json(d / "profile.json", {"ms": champ_ms})
     common.write_json(d / "own_line.json", {"on": True, "tag": line_tag})
     common.write_json(d / "best.json", {"champion_ms": champ_ms})
+    common.write_json(d / "champion_actions.json", {"ms": champ_ms, "tag": line_tag})
     return d
 
 
@@ -75,6 +76,8 @@ def main():
         check("restored profile/own_line/champ_trace are the good ones",
               float(np.load(d / "profile.npy")[0, 0]) == 1.0 and common.read_json(d / "own_line.json").get("tag") == 1.0
               and float(np.load(d / "champ_trace.npy")[0, 0]) == 1.0)
+        check("the newest champion's recorded lap stays (Play champion)",
+              common.read_json(d / "champion_actions.json").get("tag") == 2.0)
         check("champion itself not reverted (best.json keeps 45066)",
               common.read_json(d / "best.json").get("champion_ms") == 45066)
         check("target_block.json names the bad champion",

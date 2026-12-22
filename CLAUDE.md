@@ -509,7 +509,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     `common.target_promote_begin` -> `save_good_target` copies the proven target files to `target_good/`; after it
     `target_check.json` {champ_ms, tests, fails}. Next tests: 2 non-finishes in the first 3 -> `restore_target`
     (files back, `target_block.json` = that champion's line is never rebuilt again until a new champion; champion
-    weights/time/txt stay), else "New target line proven". Event k=target what=reverted. Test tests/test_target_check.py.
+    weights/time/txt and champion_actions.json stay), else "New target line proven". Event k=target what=reverted. Test tests/test_target_check.py.
   - **Repeatable champions** (`promote_min_finish` 0.5): a faster test is promoted only if that share of its tries
     finished (the FIRST champion always counts); log "(only 2/8 tries finished: not promoted)". `line_try`: line /
     ghost / champ_trace from the no-random try when it finished within 0.3 s of the best try; champion_ms,

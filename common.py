@@ -641,7 +641,7 @@ def pb_ms_of(cfg, run_dir):
 # network (caelid_8: 93 % -> 0 % finishes after one promotion). The last target that held up is kept in
 # target_good/; a new target is checked by the next tests (target_check.json) and reverted when it makes laps fail.
 TARGET_FILES = ("centerline.npy", "centerline.json", "profile.npy", "profile.json", "champ_trace.npy",
-                "own_line.json", "champion_actions.json")
+                "own_line.json")     # not champion_actions.json: Play champion + start points keep the newest champion
 LINE_FILES = ("centerline.npy", "centerline.json", "profile.npy", "profile.json")
 LINE_TOL_MS = 300.0          # repeatable champions: the no-random try must be within this of the best try
 CHECK_TESTS, CHECK_FAILS = 3, 2
