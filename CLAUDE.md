@@ -550,7 +550,9 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
 - **Mid-track starts** (snapshots along champion lap / PB) after the first finished lap; WITH a `pb_file` they start
   right away from the PB's states only (PPO + IQN; Shemesh: 12887 IQN laps, none past CP1, so later sections never got
   practice), the champion lap joins once it exists (PPO). IQN uses
-  `iqn_mid_start_p` (0.2) and, with a `pb_file`, starts only along the PB/WR states (to learn the WR route's cut); built BEFORE
+  `iqn_mid_start_p` (0.2); since 2026-12-22 the champion lap joins the PB's start points in IQN too (Sapphire_A arrived at the last
+  jump at 160 m/s but only practised it from PB starts at 223 m/s: 32 % finish), each source spread over its whole lap when it
+  would not fit its half of the snapshots; built BEFORE
   `g.reset()` in `reset()` (an earlier bug made laps start at the finish).
 - **Depth picture** (`depth_view`, default off, PPO only; Kris lifted the freeze for it; tickgym 1.2 `Gym.render`,
   needs TICK 3.5): every step (inside `_read_lidar`, timed as TICK) one extra round trip renders a 32 x 8 DISTANCE

@@ -312,7 +312,7 @@ const I={step:1}, F={
  iqn_eps_end_steps:['... at step','Step count of the final random share.','number',{min:0,max:1e10,...I,iqn:1}],
  iqn_warm_run:['Warm start run','Fill the replay memory from this PPO run\'s champion first. Empty = off.','text',{iqn:1}],
  curriculum_p:['Curriculum starts','When laps from the start line keep failing before one checkpoint (less than 30 % get past it for 10 min), this share of the laps that would start at the start line begin right before that checkpoint instead. Each time half of them get through, the start moves one start point back, until laps start at the start line again. 0 = off. IQN only.','number',{min:0,max:0.9,step:'any',iqn:1}],
- iqn_mid_start_p:['PB/WR starts','Share of IQN laps that start along your PB/WR.','number',{min:0,max:1,step:'any',iqn:1}],
+ iqn_mid_start_p:['PB/WR starts','Share of IQN laps that start along your PB/WR or the champion lap.','number',{min:0,max:1,step:'any',iqn:1}],
  iqn_gas_brake:['Gas + brake mode (IQN)','IQN: a 4th throttle choice, gas and brake together. NEW IQN runs only: an existing IQN run keeps its layout (IQN checkpoints can\'t be converted).','checkbox',{iqn:1}],
  iqn_steer_levels:['Steering levels (IQN)','IQN: 21, 31 or 41 steering levels (finer = more choices to learn). NEW IQN runs only. Analog steering is PPO-only.','select',{iqn:1,opts:[[21,'21 (default)'],[31,'31'],[41,'41']]}],
  iqn_learner:['Learner (IQN)','IQN NEW runs: Linesight = the learner of the Linesight AI (RAdam optimiser, light weight decay, loss clamp for noisy targets, learning rate held at 5e-5 until 12M steps instead of dropping). Classic = the learner of caelid_9..12. Existing runs keep theirs.','select',{iqn:1,more:1,opts:[['linesight','Linesight (default)'],['classic','Classic']]}],

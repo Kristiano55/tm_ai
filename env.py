@@ -593,14 +593,14 @@ class TMEnv(gym.Env):
                 acts = []
             self.g.reset(seed=0)
             pa = np.zeros(8)
-            pb_only = (self.iqn or not done) and self.guide and not self.iqn2   # IQN / no finish: PB route only
+            pb_only = not acts and self.guide and not self.iqn2          # no champion lap yet: PB route only
             if pb_only:
                 acts = []
             else:
                 limit //= (2 if self.guide else 1)
             src = acts[:-self.mid_every // 2]
             every = self.mid_every
-            if self.iqn2 and len(src) > every * limit:        # long drives: spread the snapshots over all of it
+            if len(src) > every * limit:                      # long drives: spread the snapshots over all of it
                 every = int(np.ceil(len(src) / limit))
             t0 = self.g.reset(seed=0)
             self._src_acts, self._src_path = [tuple(a) for a in acts], [list(t0.vehicle.position)]
@@ -692,7 +692,12 @@ class TMEnv(gym.Env):
             self._recall_fill(t0)
         rsteer = 0.0                                # last steer input seen (recall samples)
         i, n0 = 0, len(self.starts)
-        k = int(self.np_random.integers(0, self.mid_every)) if self.jit_s > 0 else 0   # random offset per rebuild
+        every = self.mid_every
+        try:                                        # long PB: spread the snapshots over all of it
+            every = max(every, int(np.ceil(np.load(self.run_dir / "pb_trace.npy")[-1, 3] / self.ticks / limit)))
+        except (OSError, ValueError, IndexError):
+            pass
+        k = int(self.np_random.integers(0, every)) if self.jit_s > 0 else 0   # random offset per rebuild
         while len(self.starts) - n0 < limit:
             hi = self.g.next_tick + self.ticks
             win = []
@@ -707,7 +712,7 @@ class TMEnv(gym.Env):
             k += 1
             if t.finished or t.race.race_tick > 60000:
                 break
-            if k % self.mid_every == 0:
+            if k % every == 0:
                 self.starts.append({"snap": self.g.snapshot(), "taken": int(t.race.checkpoints_taken),
                                     "speed": float(t.vehicle.speed), "pa": np.zeros(8),
                                     "pos": np.asarray(t.vehicle.position, dtype=np.float64)})

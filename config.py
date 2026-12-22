@@ -46,7 +46,7 @@ DEFAULTS = {
     "iqn_eps_end_steps": 3000000,   # Linesight-like (was 1M)
     "curriculum_p": 0.3,            # IQN: share of would-be spawn laps that start right before a checkpoint laps from the
                                     # start line can't get past, moving back as they get through (0 = off)
-    "iqn_mid_start_p": 0.2,         # IQN: share of laps that start along your PB/WR (after the first finish)
+    "iqn_mid_start_p": 0.2,         # IQN: share of laps that start along your PB/WR or the champion lap
     "iqn_rollback": False,          # IQN: roll back to the champion after bad tests (PPO always can)
     "iqn_device": "auto",           # IQN learner: "auto" (GPU if PyTorch sees one), "cpu" or "cuda"; driving stays on CPU
     "lidar_every": 1,               # 1 = lidar scan every step; 2 = every other step (reuses the last scan)

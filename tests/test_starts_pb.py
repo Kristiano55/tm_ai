@@ -72,6 +72,32 @@ def main():
     check("no PB: ghost-based loss unchanged (champion = ghost, no loss)",
           float(np.max(env.tloss)) < 1e-9, repr(np.round(env.tloss, 4)))
 
+    # IQN with a PB: the champion's own lap joins the PB's start points, both spread over the whole lap
+    (TMP / "pb.txt").write_text("0 accel 1\n")
+    cfg = cfgmod.coerce(dict(cfgmod.DEFAULTS, map="x", run="iqn", envs=1, algo="iqn", pb_file=str(TMP / "pb.txt"),
+                             mid_start_every_s=1.0))
+    rd = cfgmod.run_dir(cfg)
+    rd.mkdir(parents=True, exist_ok=True)
+    T.prepare_guide(cfg, rd)
+    for champ in (False, True):
+        if champ:                                       # coasts now and then: slower than the PB everywhere
+            T.write_json(rd / "best.json", {"champion_ms": 20000})
+            T.write_json(rd / "champion_actions.json", {"ms": 20000, "ticks": 5,
+                                                        "acts": [[0, 1 if i % 8 == 0 else 0] for i in range(330)]})
+        env = T.TMEnv(cfg, rd)
+        env.g.info.max_snapshots_per_session = 14       # room for 12: 6 from each lap
+        env.reset(seed=0)
+        ai = [s for s in env.starts if "n" in s]
+        pb = [s for s in env.starts if "n" not in s]
+        zs = [[float(s["pos"][2]) for s in x] for x in (ai, pb)]
+        if champ:
+            check("IQN: start points from the champion AND the PB", 3 <= len(ai) <= 6 and 3 <= len(pb) <= 6, zs)
+            check("the champion's reach the last part", max(zs[0]) > 600, zs)
+            check("the PB's reach the last part", max(zs[1]) > 600, zs)
+        else:
+            check("IQN without a champion: PB only", not ai and len(pb) >= 6, zs)
+        env.close()
+
     print("ALL PASSED" if not FAILS else f"FAILED: {FAILS}")
     shutil.rmtree(TMP, ignore_errors=True)
     sys.exit(1 if FAILS else 0)
