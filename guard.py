@@ -8,8 +8,8 @@ window holds exploitation laps, only those count; PPO passes None (all full laps
 Rules (time-based, wall clock):
 - rate = finished / counted laps in the last 5 min; judged only with >= 20 laps in that window.
 - healthy: rate >= 60 % once (time remembered, peak kept for the log line).
-- collapse: after healthy, rate < 25 % continuously for 5 min. The 5 min start where the rolling rate first drops
-  below 25 %, so the detection lags the drop by up to the window length (about 6 min for 70 % -> 0 %).
+- collapse: after healthy, rate < 15 % continuously for 5 min. The 5 min start where the rolling rate first drops
+  below 15 %, so the detection lags the drop by up to the window length (about 6 min for 70 % -> 0 %).
 - action (at most one per 60 min, kept in run_dir/collapse.json): restore the last good target line through
   common.restore_target (skipped when that function is missing), then ask for a rollback to the champion with the
   ROLLBACK file (IQN learner and PPO callback both handle it). Then healthy is reset: it must be healthy again first.
@@ -24,7 +24,7 @@ import common
 WINDOW_S = 300.0        # rolling window for the finish rate (5 min: caelid_8 would trip ~8 min after the drop)
 MIN_LAPS = 20           # laps needed in the window before the rate counts
 HEALTHY_RATE = 0.60
-COLLAPSE_RATE = 0.25
+COLLAPSE_RATE = 0.15    # 0.25 fired twice on Sapphire_A, a run that finishes ~20 % of its laps on a normal day
 COLLAPSE_HOLD_S = 300.0  # low rate must hold this long
 COOLDOWN_S = 3600.0      # at most one action per hour
 END_SKIP = ("car restarted", "gym lost")

@@ -85,7 +85,7 @@ DEFAULTS = {
     "iqn_steer_levels": 21,    # IQN: 21 / 31 / 41 steering levels (new IQN runs only)
     "own_line_s": 2.0,         # with a PB file: once the champion is within N s of the PB, follow its own line (0 = never)
     "target_check": True,      # after a new champion rebuilds the line/ghost: go back if the next tests crash
-    "collapse_guard": True,    # finish rate 60%+ -> under 25% for 10 min: restore last good line + champion
+    "collapse_guard": True,    # finish rate 60%+ -> under 15% for 5 min: restore last good line + champion
     "promote_min_finish": 0.5, # a test time becomes champion only if this share of its tries finished
     "promote_margin_ms": 0,    # a test time becomes champion only if it beats the champion by more than this (ms, 0 = any gain)
     "obs_norm": True,          # PPO + IQN: inputs normalised by running mean/std (clipped +-5), saved with the run

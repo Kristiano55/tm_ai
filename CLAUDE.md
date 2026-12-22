@@ -398,7 +398,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     2.3 -> 0.1 %.
   - Own window: `start_dashboard.bat` runs `dashboard.py --window` -> pywebview (WebView2; optional in
     requirements.txt, Windows only) else the browser. Closing the window never stops training; the server keeps
-    running (and guarding training) until Ctrl+C.
+    running (and guarding training) until Ctrl+C. Started twice: the second one only opens the running dashboard
+    (Windows let two servers share the port, each with its own freeze guard).
 - **Lap-time chart markers:** G = ghost rebuilt (event k=target), S = section target switched (k=section); dashboard
   `targets` (lap number when it happened).
 - **Own line once close to the PB** (`own_line_s` 2.0, 0 = never; PPO + IQN, runs with a `pb_file`): the target line,
@@ -522,7 +523,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   - **Champion margin** (`promote_margin_ms` 0 = any gain, 0..1000; both testers, `common.promote_margin_note`): a faster test must beat the champion by MORE than this (first champion always counts); else log "(N ms faster than the champion: not promoted (margin M ms))", never a bad test for rollback. tests/test_promote_margin.py.
   - **Collapse guard** (`collapse_guard`, on; guard.py `CollapseGuard`, main process, PPO + IQN; PPO skips pool laps and
     base runs): full laps (IQN: exploitation laps when any), 5-min rolling finish rate (>= 20 laps); healthy once
-    >= 60 %; then < 25 % for 5 min -> `restore_target` + `ROLLBACK` file, at most once per hour (`collapse.json`),
+    >= 60 %; then < 15 % for 5 min (25 % until 2026-12-22: two false alarms on Sapphire_A, which finishes ~20 %) -> `restore_target` + `ROLLBACK` file, at most once per hour (`collapse.json`),
     must be healthy again before the next action. Log "Collapse guard: ... rolling back ...", event k=collapse.
   - **No ghost inputs for new IQN v1 runs** (`iqn_ghost_inputs` false): the 5 ghost extras (phi/5, ghost pace here /
     +25 m / +60 m, speed - pace) are 0 (`cfg["_ghost_in"]`, iqn.json `ghost_in`; missing = on, existing runs keep them).

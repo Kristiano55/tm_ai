@@ -814,8 +814,15 @@ if __name__ == "__main__":
     ap.add_argument("--window", action="store_true", help="open in its own window (pywebview) instead of the browser")
     args = ap.parse_args()
     port = args.port
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{port}"
+    ThreadingHTTPServer.allow_reuse_address = os.name != "nt"    # Windows: True lets two dashboards share the port
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError:
+        print(f"The dashboard is already running: opening {url}. To restart it, close its black window first.")
+        if not (args.window and open_window(url)):
+            webbrowser.open(url)
+        sys.exit(0)
     print("Trackmania AI dashboard:", url, "(Ctrl+C to quit)")
     threading.Thread(target=frozen_guard, daemon=True).start()
     import common                                        # up to 20 s wait, so in its own thread

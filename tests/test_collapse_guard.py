@@ -76,6 +76,13 @@ def main():
         check("collapse: log line text", bool(acts) and 60 <= acts[0][1]["from"] <= 80 and acts[0][1]["to"] == 0,
               str(acts[:1]))
 
+        # 1b. a hard map (20 % finishes on a normal day) with one lucky 70 % stretch: no false alarm (Sapphire_A)
+        d, restored, common.restore_target = fresh()
+        g = CollapseGuard(d, {}, log=lambda **kw: None)
+        acts, t = quiet(drive, g, T0, 15, seventy)
+        acts2, t = quiet(drive, g, t, 40, lambda i: i % 5 == 0)
+        check("20% finishes after a lucky stretch: no action", g.healthy and not acts + acts2)
+
         # 2. never healthy (0 % from the start): no action
         d, restored, common.restore_target = fresh()
         g = CollapseGuard(d, {}, log=lambda **kw: None)

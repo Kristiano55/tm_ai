@@ -111,6 +111,21 @@ DIAG_TRIALS = [("a", "21 levels, 3 modes", dict(analog_steer=False, gas_brake=Fa
 DIAG_FAIL = ("stuck", "far off line", "off-zone")
 
 
+def read_events(run_dir):
+    """All events of a run; a damaged line (crash, two processes writing at once) is skipped."""
+    ev = []
+    try:
+        with open(Path(run_dir) / "events.jsonl", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    ev.append(json.loads(line))
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return ev
+
+
 def diag_metrics(run_dir, n_modes):
     """Summary of one trial from its events.jsonl."""
     laps, run = [], []
@@ -293,12 +308,7 @@ def check(cfg, map_path, pb=""):
     say(f"Check: {secs:.0f} s of fresh PPO training (run check_fresh) ...")
     rd, c = run_trial(base, "check_fresh", {}, secs, ddir, "config_check.json")
     m = diag_metrics(rd, 4 if c["gas_brake"] else 3)
-    laps = []
-    try:
-        laps = [json.loads(x) for x in open(rd / "events.jsonl", encoding="utf-8")]
-    except (OSError, ValueError):
-        pass
-    laps = [e for e in laps if e.get("k") == "lap" and not e.get("mid")]
+    laps = [e for e in read_events(rd) if e.get("k") == "lap" and not e.get("mid")]
     past = sum(1 for e in laps if int(e.get("cp") or 0) >= 1 or e.get("ms"))
     line("fresh laps pass checkpoint 1", past > 0 if laps else False,
          f"{past} of {len(laps)} laps" + (f"; most stuck laps after CP {m['stuck_spot']['cp']} near x "
@@ -441,13 +451,7 @@ def ab(cfg, maps, minutes):
             name = f"ab_{algo}_{i}"
             say(f"A/B: {algo} on {path} for {minutes:g} min ...")
             rd, _ = run_trial(base, name, {"algo": algo}, secs, ddir, f"config_{name}.json")
-            ev = []
-            try:
-                with open(rd / "events.jsonl", encoding="utf-8") as f:
-                    ev = [json.loads(x) for x in f if x.strip()]
-            except OSError:
-                pass
-            rep["maps"][path][algo] = ab_metrics(ev, marks)
+            rep["maps"][path][algo] = ab_metrics(read_events(rd), marks)
     out = ddir / f"ab_{time.strftime('%Y%m%d_%H%M%S')}.json"
     write_json(out, rep)
     print("\n" + "=" * 90)
@@ -497,13 +501,7 @@ def ab_set(cfg, maps, minutes, key, value, seeds):
                 name = f"ab_{arm}_{i}_s{k}"
                 say(f"A/B {arm} ({key}={over.get(key, cfg.get(key))}) seed {k} on {path} for {minutes:g} min ...")
                 rd, _ = run_trial(base, name, over, secs, ddir, f"config_{name}.json")
-                ev = []
-                try:
-                    with open(rd / "events.jsonl", encoding="utf-8") as f:
-                        ev = [json.loads(x) for x in f if x.strip()]
-                except OSError:
-                    pass
-                per_seed.append(ab_metrics(ev, marks))
+                per_seed.append(ab_metrics(read_events(rd), marks))
             mean = []
             for j, mk in enumerate(marks):
                 bests = [s[j]["best_s"] for s in per_seed if s[j]["best_s"] is not None]
