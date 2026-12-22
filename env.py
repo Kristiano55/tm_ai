@@ -91,6 +91,17 @@ class SectionTracker:
         or a finished lap) and is not absurdly slower than your PB there (section_route)."""
         return section_route(self.run_dir, k) is not None
 
+    def _same_road(self, k):
+        """The AI's route through section k stays within NEAR_LINE of the PB's: the same road, so "back to the PB route"
+        would only move the line under a car that gets through (Sapphire_A: 80 % past CP1 -> 3 % within a minute)."""
+        try:
+            pb, ai = np.load(self.run_dir / "pb_trace.npy"), section_route(self.run_dir, k)[2]
+            c = _cp_cuts(pb)
+            p, a = pb[c[k]:c[k + 1] + 1], ai[ai[:, 4] == k]
+            return bool(max(np.min(np.hypot(p[:, 0] - x, p[:, 2] - z)) for x, z in a[:, [0, 2]]) < TMEnv.NEAR_LINE)
+        except (OSError, ValueError, IndexError, TypeError):
+            return False
+
     def _set(self, k, mode, why, log):
         old, self.mode[k] = self.mode[k], mode
         now = time.time()
@@ -120,6 +131,8 @@ class SectionTracker:
                     and self.full_done() and self._ai_route(k)):
                 self._set(k, "ai", f"{r:.0%} of the laps reaching it fail there", log)
                 changed = True
+            elif m == "ai" and (self.wr[k] >= self.WR_N or now - self.since[k] > self.retry[k]) and self._same_road(k):
+                continue                            # one road: keep the AI's line
             elif m == "ai" and self.wr[k] >= self.WR_N:
                 self._set(k, "pb", "the AI got through on the PB/WR route", log)
                 self.retry[k] = self.RETRY_S
@@ -223,7 +236,7 @@ class Curriculum:
         if self.cp is None or len(self.res) < self.N:
             return
         got = float(np.mean([g for _, g in self.res[-self.N:]]))
-        s0 = min(x for x, _ in self.res[-self.N:])
+        s0 = max(x for x, _ in self.res[-self.N:])     # each car has its own start points: only the nearest ones step back
         if got >= self.PASS and (self.s is None or self.s > 0):   # mastered from here: one start point further back
             self.back.append(self.s)
             self.s, self.res = round(s0 - 1.0, 1), []

@@ -63,6 +63,11 @@ def logic():
         re.add({"cur": 1, "cur_cp": 1, "cur_s": 0.0, "cp": 1, "end": "stuck"})
     re.update(log, now=2003.0)
     check("no move back behind the spawn", re.back == [None, 300.0], re.back)
+    re.s, re.res = None, []
+    for n in range(re.N):                                   # cars with different start points: 202 m and 54 m
+        re.add({"cur": 1, "cur_cp": 1, "cur_s": 54.0 if n % 4 == 0 else 202.0, "cp": 1, "end": "stuck"})
+    re.update(log, now=2004.0)
+    check("mixed start points: only the nearest steps back", re.s == 201.0, re.s)
     cu.add({"cur": 1, "cur_cp": 2, "mid": True, "cur_s": 380.0, "cp": 0, "end": "stuck"})
     check("laps for another wall are ignored", cu.res == [])
     for n in range(200):                                    # now 50 % of spawn laps finish
@@ -70,7 +75,7 @@ def logic():
     cu.update(log, now=3000.0)
     cu.update(log, now=3000.0 + cu.WAIT_S)
     check("off once spawn laps finish", cu.cp is None and T.read_json(rd / "curriculum.json").get("cp") is None)
-    check("events logged", [e["what"] for e in ev] == ["wall", "back", "forward", "wall"], ev)
+    check("events logged", [e["what"] for e in ev] == ["wall", "back", "forward", "back", "wall"], ev)
     off = T.Curriculum(rd, {"algo": "iqn", "curriculum_p": 0.0})
     check("curriculum_p 0 deletes curriculum.json", not off.on and not (rd / "curriculum.json").exists())
     check("PPO never runs it", not T.Curriculum(rd, {"algo": "ppo"}).on)

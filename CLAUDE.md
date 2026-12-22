@@ -263,8 +263,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   (not mid-starts, not spawn-forced greedy laps; same single random draw, so off = old behaviour), curriculum_p start at
   the last start point with taken < cp and s <= spot (s None = right before the wall); none fits = the spawn. Lap info /
   events `cur: 1` (+ `cur_cp`, `cur_s` = the start point's m before the shake, 0 = spawn; a lost snapshot is not a
-  curriculum lap). 50 % of 20 laps get past the wall -> spot = min `cur_s` - 1 (one point back, previous spot pushed on
-  `back`; stops at the spawn); < 10 % of 60 -> pop back one point. A resume keeps the saved wall + spot (until 50 spawn
+  curriculum lap). 50 % of 20 laps get past the wall -> spot = max `cur_s` - 1 (only the cars nearest the wall step
+  back; min jumped 202 -> 54 -> 1 m on Sapphire_A; previous spot pushed on `back`; stops at the spawn); < 10 % of 60 -> pop back one point. A resume keeps the saved wall + spot (until 50 spawn
   laps say otherwise). Needs start points (PB file, champion or frontier; built even with `iqn_mid_start_p` 0).
   Logs "Curriculum: ...", events k=curriculum what=wall/back/forward. tests/test_curriculum.py.
 - **Review fixes (2026-12-21, tests/test_review_fixes.py):** a TICK connection error while start points are built reconnects
@@ -535,6 +535,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   an 84 s "AI route" once gave a 84 s target pace) -> mode "ai"; `build_guide` applies the same rule, else the PB: `build_guide` uses the AI's
   fastest route there (line + ghost + VCPs). Back to "pb" when 3 laps drive the whole section within 15 m of the PB
   route (`secs_wr` in lap info), or a periodic "try" (after 10 min, doubling to 1 h; 50 laps, <=50% fail = keep).
+  Neither happens while the AI's route is within 15 m of the PB's (`_same_road`): moving the line then only broke laps that
+  got through (Sapphire_A 2026-12-21: 80 % past CP1 -> 3 %, every ~10 min). tests/test_section_same_road.py.
   Every switch is an event (k=section). Hysteresis: after a switch the target is kept >= 10 min (`HOLD_S`), to AI
   needs > 80 % fail, back to PB needs 5 laps on the PB route or a retry with <= 40 % fail; at most one log line per
   section per 10 min. `sec_fallback` setting turns it off.
