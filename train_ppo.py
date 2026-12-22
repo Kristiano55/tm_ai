@@ -236,7 +236,8 @@ def migrate(run_dir, cfg, env):
                 new = make_model(env, new_levels, steer_t=getattr(op, "steer_t", None),
                                  steer_hard=getattr(op, "steer_hard", None) if hasattr(op, "steer_t") else True)
                 transfer_policy(old, new, old_levels, new_levels, old_base, new_base)
-                new.save(str(run_dir / name))
+                new.save(str(run_dir / f"{name}.conv.zip"))   # then rename: a crash never leaves half a checkpoint
+                os.replace(run_dir / f"{name}.conv.zip", p)
                 say(f"Converted {name}.zip to the current layout (steering {len(old_levels)}->{len(new_levels)}, "
                     f"throttle modes {old_modes}->{new_modes}, inputs {old_dim}->{new_dim}, "
                     f"steering {saved.get('policy') == 'analog1' and 'analog' or 'levels'}->{analog and 'analog' or 'levels'}).")

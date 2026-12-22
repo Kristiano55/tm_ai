@@ -30,7 +30,15 @@ import search
 import tm_ai as T
 from guard import CollapseGuard
 
-N_STEP = 3
+N_STEP = 3            # steps per learning sample; set_nstep() reads iqn_nstep in every process that builds samples
+
+
+def set_nstep(cfg):
+    """iqn_nstep (all IQN runs, read at every start): the replay is rebuilt each start, so it can change on resume."""
+    global N_STEP
+    N_STEP = int(cfg.get("iqn_nstep", 3))
+
+
 EMB = 64
 N_Q, K_Q = 8, 32          # quantiles per sample for the loss / for choosing actions
 KAPPA = 5e-3
@@ -1177,6 +1185,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                  errq):
     import traceback
     T.raise_priority()
+    set_nstep(cfg)
     run_dir = Path(run_dir)
     try:
         dev = cfg.get("_iqn_dev") or pick_device(cfg)
@@ -1530,6 +1539,9 @@ def train(cfg):
               + (f" (shared head: {nvec[0]} steering + {nvec[1]} throttle values)" if cfg["_net"]["head"] == "factored"
                  else ""))
     n_in = dim + 1
+    set_nstep(cfg)
+    if N_STEP != 3:
+        T.say(f"IQN learns from {N_STEP}-step stretches (iqn_nstep; default 3).")
     H = max(N_STEP + 1, int(round(cfg["minirace_s"] * 100 / cfg["ticks_per_step"])))      # mini-race, in steps
     time_cost = float((T.run_rewards(run_dir) or cfg).get("w_time", cfg["w_time"])) * cfg["ticks_per_step"] / 5.0
     EPS_PTS = eps_points(cfg)
@@ -1588,6 +1600,8 @@ def train(cfg):
         tester.start()
 
     start_tester()
+    test_t0 = 0.0
+    test_limit = max(cfg["test_tries"], cfg["test_tries_close"]) * (1.3 * T.time_budget(cfg) + 20.0) + 180.0
 
     rng = np.random.default_rng()
     pend = [[] for _ in range(n_env)]          # n-step windows per car: (obs, action, reward, greedy action)
@@ -1923,9 +1937,14 @@ def train(cfg):
             mt["act"] += w3 - w2
 
             # --- tests, logging, profiling, stop ---
+            now_t = time.time()
+            if busy.value and now_t - test_t0 > test_limit:     # a test that long is a hung tester
+                T.say(f"Champion test running for {test_limit / 60:.0f} min: restarting the tester")
+                tester.terminate()
+                start_tester()
             if C["since"] >= cfg["test_every_laps"] and not busy.value and C["full"]:
                 busy.value = 1
-                C["since"] = 0
+                C["since"], test_t0 = 0, now_t
                 inbox.put({"sd": {k: v.clone() for k, v in act.state_dict().items()}, "lap_n": C["laps"],
                            "steps": int(ctr[0])})
             now = time.time()

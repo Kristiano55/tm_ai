@@ -317,14 +317,23 @@ def redact(cfg):
     return {k: ("***" if v and any(p in str(k).lower() for p in SECRET_PARTS) else v) for k, v in cfg.items()}
 
 
+_WRITE_FAILED = set()
+
+
 def write_json(path, obj):
     tmp = f"{path}.{os.getpid()}.tmp"                 # per process: cars writing the same file never share a temp
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(obj, f)
-        os.replace(tmp, path)
-    except OSError:
-        pass
+    for i in range(3):                                # Windows: a reader (dashboard, antivirus) can lock the file briefly
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(obj, f)
+            os.replace(tmp, path)
+            return
+        except OSError as e:
+            err = e
+            time.sleep(0.05 * (i + 1))
+    if str(path) not in _WRITE_FAILED:                # file trouble never stops training, but it is said once per file
+        _WRITE_FAILED.add(str(path))
+        say(f"Could not save {Path(path).name} ({str(err)[:80]}); training goes on")
 
 
 def atomic_save(path, write, backup=True):

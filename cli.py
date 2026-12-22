@@ -323,6 +323,8 @@ def run_trial(base, name, over, secs, ddir, cfg_name):
     rd = root / "runs" / name
     if rd.exists():
         shutil.rmtree(rd, ignore_errors=True)                   # same fresh start every time
+        if rd.exists():                                         # never let a trial resume the last one
+            raise RuntimeError(f"Could not delete {rd} (a file in it is open?): close it and try again")
     c = cfgmod.coerce(dict(base, run=name, **over))
     cpath = ddir / cfg_name
     cpath.write_text(json.dumps(c, indent=1), encoding="utf-8")

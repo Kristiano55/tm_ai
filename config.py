@@ -106,6 +106,7 @@ DEFAULTS = {
     "progress_on_line_only": True,  # no progress paid while > 15 m off the line (all runs, read at start); off = old payment
     "fall_end_s": 1.0,         # end the lap after this many s on the ground > 15 m below the line (needs progress_on_line_only; 0 = off)
     "iqn_lr_hold_m": 12,       # IQN Linesight learner: LR stays 5e-5 until this many million steps, then drops to 1e-5 over 3M (all runs, read at start)
+    "iqn_nstep": 3,            # IQN: steps per learning sample (3 = Linesight; 5-7 like GT Sophy), all runs, read at start
     "iqn_amp": False,          # IQN: learner in half precision on the GPU (5x SLOWER on a GTX 1650; RTX cards only)
     "iqn_act_taus": "grid8",   # IQN: driving picks from 8 fixed outcome levels ("grid8") / 32 random ("random32")
     "iqn_ghost_inputs": False, # IQN v1 NEW runs: the driver sees the ghost (gap, pace); off = Linesight-style
@@ -274,6 +275,7 @@ def coerce(cfg):
     out["iqn_resume_fill"] = min(max(int(out["iqn_resume_fill"]), 0), 2000000)
     out["iqn_kick_flat_min"] = min(max(int(out["iqn_kick_flat_min"]), 0), 600)
     out["iqn_lr_hold_m"] = min(max(int(out["iqn_lr_hold_m"]), 3), 100)
+    out["iqn_nstep"] = min(max(int(out["iqn_nstep"]), 1), 10)
     out["iqn_burst"] = min(max(float(out["iqn_burst"]), 0.0), 1.0)
     out["fall_end_s"] = min(max(out["fall_end_s"], 0.0), 5.0)
     out["minirace_s"] = min(max(out["minirace_s"], 1.0), 15.0)

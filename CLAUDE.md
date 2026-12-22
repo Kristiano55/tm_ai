@@ -482,6 +482,9 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     `iqn_lr_hold_m` (12, 3..100, all Linesight-learner runs, read at every start; classic ignores it): million steps
     the 5e-5 hold ends, then 3M steps down to 1e-5 (`ls_points`; 12 = the old schedule exactly). caelid_13 went flat
     when the LR hit 1e-5 at 15M: A/B a later floor. The learner logs the schedule at start.
+  - **Learning stretch** (`iqn_nstep` 3, 1..10; all IQN runs, read at every start; `iqn.set_nstep` in train() AND
+    learner_proc before the replay is laid out): steps per learning sample; the replay is rebuilt each start, so it can
+    change on resume. Samples still stop at the first non-greedy action. tests/test_nstep.py.
   - **Plateau kick** (`iqn_kick_flat_min` 0 = off, the default since 2026-12-20, was 45; all IQN runs): `KickWatch` (main) — after 5M steps, >= 30
     no-random laps from the spawn in the last 20 min, median not 0.05 s better for N min, no kick in 60 min ->
     `KICK` file, log "Plateau kick: ...", event k=kick. Learner `apply_kick`: Linesight shrink-and-perturb, every
@@ -610,6 +613,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   tester process. `rewards.lap_limit_warning` (training start, PPO + IQN) and the dashboard banner (`_lap_limit_warn`,
   computed without torch) warn when max_lap_seconds < 1.3 x max(champion, PB). `_reward_warnings` at start:
   w_finish 0, or break-even speed (20 x w_time / w_progress) > 20 m/s.
+- **Hung IQN tester:** a champion test running longer than PPO's limit (see Freezes) restarts the tester. `write_json`
+  retries 3x (Windows file locks), then says so once per file.
 - **hang.txt:** idle testers (PPO + IQN, waiting on their queue) call `watchdog_off()` first: no false hang dumps.
 - **Wall-hit penalty** (`_hit_penalty`): w_hit x min(1, speed lost / 10 m/s) x ramp factor. `HitRamp` (setting
   `w_hit_ramp`, default on): finish rate of the last 100 full laps < 30 % -> 25 %, linear to 100 % at 60 %; once 60 %
