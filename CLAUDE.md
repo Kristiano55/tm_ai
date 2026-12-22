@@ -605,6 +605,10 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   `search: 1` but skipped by guard / tracker / stuckw / ramp; PPO warm start = normal driving. 5-min line "search: B
   branches, winners greedy / kept / offset %, +gap over greedy; search laps N". Search cars drive ~25x fewer real
   laps (expected; 1 + tries x lookahead / 0.5 s). Champion tests / Play unchanged. Test: `python tests/test_search_train.py [--corner]`.
+  - `iqn_search_slide` (0 = off = same random stream, 0..tries - 2; read at every start): that many tries per branch hold a
+    speedslide when the branch starts above 400 km/h (`_slide_act`: gas, steering corrects towards 1-3 degrees from
+    obs[0..1]). Measured on Sapphire_A (40 places, 5 s, 4 of 8 tries): +0.9 m +-0.6 vs normal search, better in 9 places,
+    worse in 10; no clear gain, so off by default. Whether training with it teaches slides is unknown.
 - **Champion tests only after the first finished FULL lap** of the run: `common.full_lap_done` = a champion exists or
   events.jsonl has a finished lap with mid 0 (not pool); best_run.json alone no longer counts (caelid_v2: tests from
   17:53 with 0 full finishes). PPO `finished_once`, IQN `C["full"]`, dashboard `tests_can_run` use the same rule;

@@ -16,13 +16,16 @@ Caller, per reply of search car i:
 import numpy as np
 
 C_S, MARGIN = 0.5, 0.1
-KINDS = ("greedy", "kept", "offset")
+KINDS = ("greedy", "kept", "offset", "slide")
+SLIDE_V = 1.11           # slide tries only from 400 km/h (obs[0] = speed / 100 m/s)
 
 
 class Search:
-    def __init__(self, cars, tries, h, c, levels, modes, time_cost, rng, gas_p=None):
+    def __init__(self, cars, tries, h, c, levels, modes, time_cost, rng, gas_p=None, slide=0,
+                 steer=None):
         self.K, self.h, self.c = int(tries), int(h), int(c)
         self.levels, self.modes, self.tc, self.rng, self.gas_p = levels, modes, float(time_cost), rng, gas_p
+        self.slide, self.steer = min(int(slide), self.K - 2), steer      # slide tries per branch; level -> steer value
         self.st = {i: {} for i in cars}
         self.elite = {i: None for i in cars}     # previous non-greedy winner's actions (kept-try source)
         for i in cars:
@@ -43,7 +46,7 @@ class Search:
         return self.st[i]["ended"]
 
     def stats(self):
-        out, self._s = getattr(self, "_s", None), {"branches": 0, "greedy": 0, "kept": 0, "offset": 0, "gap": 0.0}
+        out, self._s = getattr(self, "_s", None), dict.fromkeys(("branches",) + KINDS, 0) | {"gap": 0.0}
         if out and out["branches"]:
             out["gap"] /= out["branches"]
         return out
@@ -52,7 +55,7 @@ class Search:
         st["sent"], st["ng"] = sent, ng
         return msg
 
-    def _plan(self, i):
+    def _plan(self, i, obs):
         """Try specs: (kind, kept actions or None, offset, start, length, mode)."""
         specs, el = [("greedy", None, 0, 0, 0, -1)], self.elite[i]
         if el is not None and self.K > 1:
@@ -64,12 +67,28 @@ class Search:
             ln = int(r.integers(4, max(4, self.h) + 1))
             m = int(r.choice(self.modes, p=self.gas_p)) if r.random() < 0.25 else -1
             specs.append(("offset", None, off, st, ln, m))
+        if self.slide > 0 and obs[0] >= SLIDE_V:         # the last tries hold a speedslide: (side, angle, gain, base steer)
+            for j in range(self.K - self.slide, self.K):
+                p = (int(r.choice((-1, 1))), float(r.uniform(1, 3)), float(r.choice((40, 90))), float(r.choice((30, 60))))
+                specs[j] = ("slide", p, 0, 0, 0, -1)
         return specs
 
-    def _try_act(self, st, q_row):
+    def _slide_act(self, st, p, obs, j):
+        """Full gas, steering that corrects towards a slide angle (degrees), like a player holding a speedslide."""
+        side, want, kp, base = p
+        a = side * float(np.degrees(np.arctan2(obs[1], obs[0])))         # obs[1] = sideways speed / 100
+        da, st["a"] = (a - st["a"] if j else 0.0), a
+        v = base
+        if j > self.c // 2 or a < want:                                  # damping per 50 ms, whatever the step length
+            v += kp * (want - a) - 2 * kp * da * self.c * 0.1
+        return int(np.argmin(np.abs(self.steer - np.clip(side * v, -127, 127)))) * self.modes     # mode 0 = gas
+
+    def _try_act(self, st, q_row, obs):
         spec, j = st["specs"][st["t"]], len(st["acts"])
         best = int(np.argmax(q_row))
         kind, kept, off, s0, ln, m = spec
+        if kind == "slide":
+            return self._slide_act(st, kept, obs, j), True
         if kind == "kept" and j < len(kept):
             return kept[j], True
         if kind == "offset" and s0 <= j < s0 + ln:
@@ -77,9 +96,9 @@ class Search:
             return int(np.clip(s + off, 0, self.levels - 1)) * self.modes + (bm if m < 0 else m), True
         return best, False
 
-    def _start_try(self, st, q_row):
+    def _start_try(self, st, q_row, obs):
         st["acts"], st["rs"] = [], []
-        k, ng = self._try_act(st, q_row)
+        k, ng = self._try_act(st, q_row, obs)
         st["acts"].append(k)
         return self._send(st, k, "try", ng)
 
@@ -117,7 +136,7 @@ class Search:
             ph = "drive"
         if ph == "drive":
             if st["n"] >= self.c:
-                st.update(ph="tries", t=0, res=[], specs=self._plan(i))
+                st.update(ph="tries", t=0, res=[], specs=self._plan(i, obs))
                 return self._send(st, {"branch": True}, "skip")
             st["n"] += 1
             return self._send(st, int(np.argmax(q_row)), "real")
@@ -125,12 +144,12 @@ class Search:
             st["ci"] = st.get("ci", 0) + 1
             if st["ci"] < len(st["commit"]):
                 return self._send(st, int(st["commit"][st["ci"]]), "real")
-            st.update(ph="tries", t=0, res=[], specs=self._plan(i), ci=0)
+            st.update(ph="tries", t=0, res=[], specs=self._plan(i, obs), ci=0)
             return self._send(st, {"branch": True}, "skip")
         # tries
         if sent == "skip":                      # branch / restore reply: obs = branch state
             if st["t"] < len(st["specs"]):
-                return self._start_try(st, q_row)
+                return self._start_try(st, q_row, obs)
             return self._decide(i, st, qfn, h_mr)
         st["rs"].append(float(r))
         j = len(st["rs"])
@@ -140,7 +159,7 @@ class Search:
         elif j >= self.h:
             how = "boot"
         if how is None:
-            k, ng = self._try_act(st, q_row)
+            k, ng = self._try_act(st, q_row, obs)
             st["acts"].append(k)
             return self._send(st, k, "try", ng)
         st["res"].append((st["acts"], how, obs, st["rs"], j))

@@ -1622,7 +1622,10 @@ def train(cfg):
         stp = lambda sec: max(1, int(round(sec * 100 / cfg["ticks_per_step"])))
         srch = search.Search(sorted(SC), cfg["iqn_search_tries"], stp(cfg["iqn_search_s"]), stp(search.C_S), int(nvec[0]),
                              int(nvec[1]), time_cost, np.random.default_rng(int(rng.integers(2 ** 31))),
-                             GAS_P.get(int(nvec[1])))
+                             GAS_P.get(int(nvec[1])), slide=cfg["iqn_search_slide"],
+                             steer=T.steer_levels(int(nvec[0]), cfg["steer_mode"]))
+        if srch.slide > 0:
+            T.say(f"IQN search: above 400 km/h, {srch.slide} of the {srch.K} tries hold a speedslide (iqn_search_slide)")
         SS = {"n": 0, "fin": 0, "best": None}
         tpend = {i: [] for i in SC}
         n_seen = max(2, srch.h // srch.c - 1)            # dedupe: first (obs, action) of rows over the last branches
@@ -1993,7 +1996,7 @@ def train(cfg):
                 ss = srch.stats() if srch is not None else None
                 if ss and ss["branches"]:
                     b = ss["branches"]
-                    T.say(f"  search: {b} branches, winners greedy {ss['greedy'] / b:.0%} / kept {ss['kept'] / b:.0%} "
+                    T.say(f"  search: {b} branches, winners greedy {ss['greedy'] / b:.0%} / kept {ss['kept'] / b:.0%} / slide {ss['slide'] / b:.0%} "
                           f"/ offset {ss['offset'] / b:.0%}, +{ss['gap']:.2f} over greedy; search laps {SS['n']}, "
                           f"{SS['fin'] / max(SS['n'], 1):.0%} finished"
                           + (f", best {SS['best'] / 1000:.3f} s" if SS["best"] else ""))
