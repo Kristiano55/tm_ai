@@ -87,7 +87,7 @@ def _hang_file():
 
 GAS, BRAKE = (0, 3), (2, 3)                      # throttle modes: 0 gas, 1 coast, 2 brake, 3 gas + brake
 MODE_VEC = np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1]], dtype=np.float64)   # last-action inputs (gas, coast, brake)
-from ppo_ext import N_PRIV  # noqa: E402  (privileged critic inputs, appended after the lidar)
+N_PRIV = cfgmod.N_PRIV                            # not from ppo_ext: that loads torch (~0.2-0.4 GB) into every car
 
 
 def watchdog(seconds=90):

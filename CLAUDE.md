@@ -56,6 +56,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   site's API rules demand one in the User-Agent; kept in `runs/_tmio_contact.txt`; never fill one in), else the fastest of the
   3 best TMX replays. Refuses while training runs. Never copy GBX.NET.LZO (GPL). tests/test_new_map.py.
 - `boot.py` — light entry points of the spawned car / IQN learner processes (report import errors such as 1455).
+  Cars must not import torch (common / rewards / env / cars; `N_PRIV` lives in config.py for that): it took ~0.25 GB of RAM per car
+  until 2026-12-23 (Linux: 514 -> 39 MB per car). Checked by tests/test_universal.py.
 - `iqn.py` — Linesight-style learner: IQN (dueling, 64-dim cos embedding, N=8/K=32, kappa 5e-3), replay buffer
   (float16), 3-step returns, 7 s **mini-races** (time-left input appended, random per sample, gamma 0.999 -> 1),
   epsilon + Boltzmann exploration (eps points from `iqn_eps_*` settings), Linesight LR schedule, soft target updates,

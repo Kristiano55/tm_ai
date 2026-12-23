@@ -18,7 +18,8 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.policies import ActorCriticPolicy
 from stable_baselines3.common.torch_layers import MlpExtractor
 
-N_PRIV = 6            # ghost time left, PB time left, to next CP, to finish, ghost gap, section failure rate
+from config import N_PRIV
+
 AUX_HIT_S, AUX_GROUND_S, AUX_CP_CAP_S = 0.5, 0.3, 10.0
 SIL_LAPS, SIL_BATCH, EXTRA_STEPS, AUX_BATCH = 20, 256, 4, 512
 

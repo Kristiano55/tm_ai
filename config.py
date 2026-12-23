@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+N_PRIV = 6   # PPO's critic-only inputs: ghost time left, PB time left, to next CP, to finish, ghost gap, section failure rate
 CONFIG_PATH = Path(_os.environ["TMAI_CONFIG"]) if _os.environ.get("TMAI_CONFIG") else ROOT / "config.json"   # diagnose trials
 
 DEFAULTS = {

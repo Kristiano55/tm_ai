@@ -47,6 +47,8 @@ def events():
     return [json.loads(x) for x in (bd / "events.jsonl").read_text().splitlines()]
 
 
+code = "import sys, cars; assert not {'torch', 'stable_baselines3'} & set(sys.modules)"
+check("a car doesn't load torch (~0.25 GB of RAM each)", subprocess.run([sys.executable, "-c", code], cwd=tmp, env=env).returncode == 0)
 import tm_ai as T  # noqa: E402
 
 om = T.OpenMaps(3, 2)
