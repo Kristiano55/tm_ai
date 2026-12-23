@@ -753,13 +753,19 @@ class Bursts:
 
 
 class Slides:
-    """Slide laps (iqn_slide_laps): every ~1.5 s on the ground the car tries what starts a drift or a speedslide: strong
-    steering held with gas+brake or the brake for 0.2-1 s, then gas with the same steering. Single random 50 ms inputs
-    never get there (a drift needs ~0.8 s of the right ones); the normal rewards decide which tries were good."""
-    MIN_V, EVERY = 0.28, 30                                   # obs speed / 100 m/s (~100 km/h); steps between tries
+    """Slide tries (iqn_slide_starts): this share of the practice starts begins with what drives a drift or a speedslide:
+    strong steering held with gas+brake or the brake for 0.2-1 s, then gas with the same steering. Single random 50 ms
+    inputs never get there. Only right at a practice start, where the ghost's state can be inside a slide: measured on
+    Drifting 2026-12-23, 4 % of such tries beat the network there, 0.3 % from its own driving. The rewards decide."""
+    MIN_V = 0.28                                              # obs speed / 100 m/s (~100 km/h; a lap from the spawn: 0)
 
-    def __init__(self, n_env, rng):
-        self.rng, self.on, self.todo = rng, [False] * n_env, [[] for _ in range(n_env)]
+    def __init__(self, n_env, rng, share):
+        self.rng, self.share = rng, float(share)
+        self.new, self.todo, self.tried = [True] * n_env, [[] for _ in range(n_env)], [False] * n_env
+
+    def end(self, i):
+        """Car i's lap is over: the next observation is a start."""
+        self.new[i], self.todo[i], self.tried[i] = True, [], False
 
     def plan(self, best, n_act):
         """One try as a list of actions. It mostly steers to the side the network wants to go."""
@@ -772,9 +778,10 @@ class Slides:
 
     def act(self, i, o, best, n_act):
         """Car i's action of a running (or just started) try, None = drive normally."""
-        if not self.todo[i] and self.on[i] and o[0] > self.MIN_V and sum(o[10:14]) >= 3 \
-                and self.rng.random() < 1 / self.EVERY:
-            self.todo[i] = self.plan(best, n_act)
+        if self.new[i]:
+            self.new[i] = False
+            if o[0] > self.MIN_V and sum(o[10:14]) >= 3 and self.rng.random() < self.share:
+                self.todo[i], self.tried[i] = self.plan(best, n_act), True
         return self.todo[i].pop(0) if self.todo[i] else None
 
 
@@ -792,8 +799,8 @@ def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None, ris
     argmax pick. ng (list) gets True per row whose action differs from the argmax (n-step cut). tau_mode: see
     act_tau_mode (pass the run's mode from cfg). gaps (list) gets, per row that took the argmax (greedy or no random
     / Boltzmann pick), the value gap between the best and 2nd-best action (fragility gauge; view only). bursts (Bursts) +
-    rows (car id per row): line bursts on non-greedy, non-risk rows; None = off. slides (Slides): its held tries on the
-    cars that are on a slide lap; None = off."""
+    rows (car id per row): line bursts on non-greedy, non-risk rows; None = off. slides (Slides): its held tries at
+    practice starts; None = off."""
     with torch.no_grad():
         x = torch.from_numpy(with_tau(obs, tau_frac))
         q = _act_q(net, x, 0.0, tau_mode).numpy()
@@ -1899,7 +1906,7 @@ def train(cfg):
                 x=info.get("x"), z=info.get("z"),
                 **({"ast": info["ast"]} if info.get("ast") else {}), **({"shake": info["shake"]} if info.get("shake") else {}),
                 **({"greedy": 1} if g else {}),
-                **({"risk": 1} if rk else {}), **({"slide": 1} if slides and slides.on[i] else {}),
+                **({"risk": 1} if rk else {}), **({"slide": 1} if slides and slides.tried[i] else {}),
                 **({"search": 1} if sc else {}),
                 **({"cps": info["cps"], "cpv": info["cpv"]} if info.get("cps") and not sc else {}), car=i,
                 **({"cur": 1} if info.get("cur") else {}), rnd=int(lap_rnd[i]))
@@ -1935,7 +1942,7 @@ def train(cfg):
                 greedy_lap[i] = next_greedy()                # the car's next lap
             risk_lap[i] = (not greedy_lap[i]) and next_risk()
             if slides:
-                slides.todo[i], slides.on[i] = [], not greedy_lap[i] and not risk_lap[i] and next_slide()
+                slides.end(i)
             for kk, vv in (info.get("rb") or {}).items():
                 rb[kk] = rb.get(kk, 0.0) + vv
             rb_steps += int(info.get("rsteps", 0))
@@ -1975,7 +1982,7 @@ def train(cfg):
     # risk laps: a share (iqn_risk_laps) of the other laps picks by the upper half of the predicted outcomes, so the
     # car commits to lines that are fast when they work out (a whole lap, not one random 50 ms step)
     r_share = float(cfg.get("iqn_risk_laps", 0.0))
-    s_share = float(cfg.get("iqn_slide_laps", 0.0))          # slide laps: a share of what is left, see Slides
+    s_share = float(cfg.get("iqn_slide_starts", 0.0))        # practice starts that begin with a slide try, see Slides
 
     def share_of(share):
         """-> function: True for this share of its calls, evenly spread."""
@@ -1989,14 +1996,11 @@ def train(cfg):
             return False
         return nxt
 
-    next_greedy, next_risk, next_slide = share_of(g_share), share_of(r_share), share_of(s_share)
+    next_greedy, next_risk = share_of(g_share), share_of(r_share)
     greedy_lap, lap_rnd = [i not in SC and next_greedy() for i in range(n_env)], [0] * n_env
     risk_lap = [(not g) and i not in SC and next_risk() for i, g in enumerate(greedy_lap)]
     bursts = Bursts(n_env, np.random.default_rng(int(rng.integers(2 ** 31))), cfg.get("iqn_burst", 0.5))
-    slides = Slides(n_env, np.random.default_rng(int(rng.integers(2 ** 31)))) if s_share > 0 else None
-    if slides:
-        slides.on = [not g and not k and i not in SC and next_slide()
-                     for i, (g, k) in enumerate(zip(greedy_lap, risk_lap))]
+    slides = Slides(n_env, np.random.default_rng(int(rng.integers(2 ** 31))), s_share) if s_share > 0 else None
     # exploitation laps start from the spawn like champion tests (new runs): the car resets by itself when a lap
     # ends, so its NEXT lap is decided one lap ahead and sent to it ({"spawn": True} = no mid-track start)
     spawn_g, next_g = bool(cfg.get("_iqn_spawn_greedy")) and g_share > 0, [False] * n_env
@@ -2013,7 +2017,7 @@ def train(cfg):
     if r_share > 0:
         T.say(f"IQN: {r_share:.0%} of the other training laps are risk laps (pick by the best half of the outcomes).")
     if s_share > 0:
-        T.say(f"IQN: {s_share:.0%} of the normal training laps are slide laps (they try drifts and slides).")
+        T.say(f"IQN: {s_share:.0%} of the practice starts begin with a drift / slide try (iqn_slide_starts).")
 
     def policy(obs_b, steps, ids=None):
         nonlocal ppo

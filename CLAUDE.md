@@ -272,6 +272,12 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   `choose(bursts=, rows=)`) spends that share of epsilon as 6-20 step runs steering a constant 2..levels/5 levels off
   the argmax (argmax throttle; 20 % hold a random GAS_P mode); single random actions get eps*(1-share). Normal laps
   only (not greedy / risk rows); burst steps count as rnd + cut the n-step return; a lap end ends the burst.
+- **Slide tries** (`iqn_slide_starts` 0.3, `iqn.Slides`; all IQN runs, read at start; 2026-12-23, Kris: "it never drifts"): that share
+  of the practice starts (not greedy laps, not search cars) begins with strong steering held with gas+brake / brake for 4-20 steps,
+  then gas. The rewards already pay for the ghost's drifts on "Drifting" (9.31 vs 7.13 over 7 s), but the network held gas+brake on
+  1 % of steps and never for the needed ~0.8 s. Measured in TICK (tests/bench_slides.py, no training): tries from its own
+  driving beat it in 0.3 % on Drifting (so not there), from the ghost's states around its slides in 4 %. Lap events `slide: 1`;
+  `ast.sl` = share of the lap sliding > 5 degrees on the ground: judge by that and the times on Drifting. Not proven in training.
 - **IQN risk laps** (`iqn_risk_laps` 0.25, iqn + iqn2, picked up on resume, 0 = off): that share of the NON-greedy
   training laps (round-robin, `next_risk`) picks every action by the mean of the upper half of the predicted outcomes
   (`net.q(lo=RISK_LO)` = taus 0.5..1; still epsilon / Boltzmann). Why: caelid_6 at 3 h explored almost nothing:

@@ -26,7 +26,7 @@ def main(name, places=30, tries=12):
     iqn.NM[0] = nm = int(cfg.get("_iqn_modes") or 3)
     env = T.TMEnv(c, run / "maps" / c["_slug"], shorten=False, role="slide check")
     rng, n_act = np.random.default_rng(0), env.nvec[0] * nm
-    slides, offs = iqn.Slides(1, rng), iqn.Bursts(1, rng, 1.0)
+    slides, offs = iqn.Slides(1, rng, 1.0), iqn.Bursts(1, rng, 1.0)
     offs.n_act = n_act
     cost = float(env.W["w_time"]) * env.tf
 

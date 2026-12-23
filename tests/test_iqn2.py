@@ -958,30 +958,37 @@ def iqn_line_bursts():
 
 
 @test
-def iqn_slide_laps():
-    """Held tries: only on slide laps, on the ground and moving; one steer per try, brake part then gas part."""
+def iqn_slide_tries():
+    """Held tries: only right at a practice start on the ground, never on greedy laps; one steer per try, brake then gas."""
     import torch
     import iqn
-    lv, B, old, nm0 = 41, 4, iqn._act_q, iqn.NM[0]
+    lv, B, old, nm0 = 41, 5, iqn._act_q, iqn.NM[0]
     try:
         for nm in (4, 3):
             iqn.NM[0] = nm
             q = np.zeros((B, lv * nm), np.float32)
             q[:, 30 * nm] = 1.0                                           # the network steers right on full gas
             iqn._act_q = lambda net, x, lo, mode: torch.from_numpy(q[:len(x)].copy())
-            sl = iqn.Slides(B, np.random.default_rng(1))
-            sl.on = [True, True, True, False]
+            sl = iqn.Slides(B, np.random.default_rng(1), 1.0)
             obs = np.zeros((B, 20), np.float32)
             obs[:, 0], obs[:, 10:14] = 0.5, 1
-            obs[1, 10:14] = 0                                             # car 1 in the air
-            n = 0
-            for _ in range(3000):
-                rnd, ng = [], []
-                a = iqn.choose(None, obs, 0.0, 0.0, np.random.default_rng(0), greedy=[False, False, True, False],
-                               rnd=rnd, ng=ng, rows=[0, 1, 2, 3], slides=sl)
-                assert (a[1:] == 30 * nm).all() and not any(rnd[1:]) and not any(ng[1:])
-                n += rnd[0]
-            assert 600 < n < 1800, n                                      # ~15 steps held, ~30 steps between tries
+            obs[1, 10:14], obs[4, 0] = 0, 0                               # car 1 starts in the air, car 4 at the spawn
+            for lap in range(50):
+                seen = []
+                for step in range(40):
+                    rnd, ng = [], []
+                    a = iqn.choose(None, obs, 0.0, 0.0, np.random.default_rng(0), greedy=[False, False, True, False, False],
+                                   rnd=rnd, ng=ng, rows=[0, 1, 2, 3, 4], slides=sl)
+                    assert (a[[1, 2, 4]] == 30 * nm).all() and not any(np.array(rnd)[[1, 2, 4]])
+                    seen.append(rnd[0])
+                n = sum(seen)
+                assert 4 <= n <= 30 and all(seen[:n]) and sl.tried == [True, False, False, True, False], (n, sl.tried)
+                obs[4, 0] = 0.5                                           # the spawn car is fast later in its lap: no try
+                a = iqn.choose(None, obs, 0.0, 0.0, np.random.default_rng(0), rows=[0, 1, 2, 3, 4], slides=sl,
+                               greedy=[False, False, True, False, False])
+                assert (a == 30 * nm).all()
+                obs[4, 0] = 0
+                [sl.end(i) for i in range(B)]
             right = []
             for _ in range(500):
                 p = [divmod(k, nm) for k in sl.plan(30 * nm, lv * nm)]
@@ -991,7 +998,7 @@ def iqn_slide_laps():
                 assert sorted(m, key=lambda x: x == 0) == m and m[0] in (0, 2, nm - 1)
                 right.append(p[0][0] > 20)
             assert 0.8 < np.mean(right) < 0.95, np.mean(right)
-        assert mkcfg()["iqn_slide_laps"] == 0.25 and mkcfg(iqn_slide_laps=3)["iqn_slide_laps"] == 1.0
+        assert mkcfg()["iqn_slide_starts"] == 0.3 and mkcfg(iqn_slide_starts=3)["iqn_slide_starts"] == 1.0
     finally:
         iqn._act_q, iqn.NM[0] = old, nm0
 
