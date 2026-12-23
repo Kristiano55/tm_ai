@@ -67,7 +67,13 @@ def logic():
     for n in range(re.N):                                   # cars with different start points: 202 m and 54 m
         re.add({"cur": 1, "cur_cp": 1, "cur_s": 54.0 if n % 4 == 0 else 202.0, "cp": 1, "end": "stuck"})
     re.update(log, now=2004.0)
-    check("mixed start points: only the nearest steps back", re.s == 201.0, re.s)
+    check("mixed start points: one far one doesn't pull it back", re.s == 201.0, re.s)
+    re.s, re.res = None, []
+    for n in range(re.N):                                   # new start points at every map change, too far back = not through
+        x = 1394.0 - 4 * n
+        re.add({"cur": 1, "cur_cp": 1, "cur_s": x, "cp": 1 if x >= 1350 else 0, "end": "stuck"})
+    re.update(log, now=2005.0)
+    check("steps back to the middle of the starts that got through", re.s == 1371.0, re.s)
     cu.add({"cur": 1, "cur_cp": 2, "mid": True, "cur_s": 380.0, "cp": 0, "end": "stuck"})
     check("laps for another wall are ignored", cu.res == [])
     for n in range(200):                                    # now 50 % of spawn laps finish
@@ -75,7 +81,7 @@ def logic():
     cu.update(log, now=3000.0)
     cu.update(log, now=3000.0 + cu.WAIT_S)
     check("off once spawn laps finish", cu.cp is None and T.read_json(rd / "curriculum.json").get("cp") is None)
-    check("events logged", [e["what"] for e in ev] == ["wall", "back", "forward", "back", "wall"], ev)
+    check("events logged", [e["what"] for e in ev] == ["wall", "back", "forward", "back", "back", "wall"], ev)
     # pace practice: enough laps finish + a PB file -> from the PB's states near the finish, back by pace
     pc = T.Curriculum(rd, {"algo": "iqn", "pb_file": "pb.txt", "pb_seconds": 40.0})
     spawn = lambda f: [pc.add({"cp": 2, "finished": f, "cp0": 0, "race_ms": 45000, "end": "finished"}) for _ in range(200)]

@@ -56,6 +56,9 @@ assert (s["laps_total"], s["tests_total"], s["steps"], s["run_folder"]) == (6, 1
 r = {x["slug"]: x for x in s["maps"]}
 assert (r[a]["champ"], r[a]["pb"], r[a]["typical"], r[a]["fin"], r[a]["laps"], r[a]["tests"]) == (17.9, 15.398, 18.0, 67, 3, 1), r
 assert (r[b]["champ"], r[b]["fin"], r[b]["laps"], r[n]["fin"], r[n]["laps"]) == (None, 50, 3, None, 0), r
+st = D.Store()                                           # % finish leaves the search cars' laps out
+[st._add({"k": "lap", "ms": ms, "mid": 0, "t": 1, **kw}) for ms, kw in ((1, {"search": 1}), (1, {}), (None, {}))]
+assert st.finish_rate() == 50 and len(st.laps) == 3
 s = D.build_state("no such map")                         # nothing chosen: the map in Settings
 assert s["shown"]["slug"] == b and s["champion_ms"] is None and s["best_lap"] == 50.0 and len(s["targets"]) == 1
 assert s["tests_wait"] is False and D.build_state(n)["tests_wait"] is True and D.build_state(n)["laps"] == []

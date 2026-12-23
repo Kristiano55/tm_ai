@@ -302,8 +302,9 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   (not mid-starts, not spawn-forced greedy laps; same single random draw, so off = old behaviour), curriculum_p start at
   the last start point with taken < cp and s <= spot (s None = right before the wall); none fits = the spawn. Lap info /
   events `cur: 1` (+ `cur_cp`, `cur_s` = the start point's m before the shake, 0 = spawn; a lost snapshot is not a
-  curriculum lap). 50 % of 20 laps get past the wall -> spot = max `cur_s` - 1 (only the cars nearest the wall step
-  back; min jumped 202 -> 54 -> 1 m on Sapphire_A; previous spot pushed on `back`; stops at the spawn); < 10 % of 60 -> pop back one point. A resume keeps the saved wall + spot (until 50 spawn
+  curriculum lap). 50 % of 20 laps get past the wall -> spot = median `cur_s` of those that got through - 1 (min jumped
+  202 -> 54 -> 1 m on Sapphire_A; max only crept 1-6 m a time with many maps, where every map change makes new start points: Loops 1438 ->
+  1388 m in 85 min, braking point 1344 m, never reached; 2026-12-23; previous spot pushed on `back`; stops at the spawn); < 10 % of 60 -> pop back one point. A resume keeps the saved wall + spot (until 50 spawn
   laps say otherwise). Needs start points (PB file, champion or frontier; built even with `iqn_mid_start_p` 0).
   Logs "Curriculum: ...", events k=curriculum what=wall/back/forward. tests/test_curriculum.py.
 - **Pace practice (2026-12-23, same setting `curriculum_p`, runs with a `pb_file`):** when no wall is left (>= 30 % of the
@@ -321,7 +322,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   outdated rewards. Neutral = the old target exactly. The mean value (v) rises with exit_s: not a blow-up by itself.
   Logged "Adaptive rewards: ...", events k=adapt. Not proven on a real map; the fake fork test was inconclusive (too few
   updates to learn the fork with or without it).
-- Lap events of spawn laps carry `cps` (race ms at each checkpoint, 50 ms resolution), for section times.
+- Lap events of spawn laps carry `cps` (race ms at each checkpoint, 50 ms resolution) + `cpv` (km/h there), for section times; every lap
+  `car` (car number) and `ast.dy` (m above / below the line at the end).
 - **Review fixes (2026-12-21, tests/test_review_fixes.py):** a TICK connection error while start points are built reconnects
   and builds them on the next lap. IQN resume from champion.pt takes its step count from the last upd event. Resume off
   moves latest.zip / latest.pt (+ iqn.json) to `latest.<date_time>.*`. config.json: BOM accepted, read retried; unreadable

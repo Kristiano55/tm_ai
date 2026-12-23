@@ -1813,7 +1813,7 @@ def train(cfg):
                 **({"ast": info["ast"]} if info.get("ast") else {}), **({"shake": info["shake"]} if info.get("shake") else {}),
                 **({"greedy": 1} if g else {}),
                 **({"risk": 1} if rk else {}), **({"search": 1} if sc else {}),
-                **({"cps": info["cps"]} if info.get("cps") and not sc else {}),
+                **({"cps": info["cps"], "cpv": info["cpv"]} if info.get("cps") and not sc else {}), car=i,
                 **({"cur": 1} if info.get("cur") else {}), rnd=int(lap_rnd[i]))
             if sc:                       # search laps survive more than the net alone: no guard / sections / ramp
                 SS["n"] += 1

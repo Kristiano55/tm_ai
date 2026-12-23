@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import webbrowser
+from collections import deque
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -65,6 +66,7 @@ class Store:
     def clear(self):
         self.off = 0
         self.laps, self.tests, self.upds = [], [], []     # laps: (lap number, ms, greedy, t) of full laps only
+        self.fins = deque(maxlen=50)                         # full laps without search cars: finished?
         self.glaps = []                                      # IQN exploitation laps (no random actions): [n, s]
         self.n_all, self.n_mid, self.full = 0, 0, False      # full: same rule as common.full_lap_done
         self.rbs, self.ends = [], []
@@ -123,6 +125,8 @@ class Store:
                 self.n_mid += 1
             else:
                 self.full = self.full or bool(e.get("ms") and not e.get("search"))
+                if not e.get("search"):
+                    self.fins.append(bool(e.get("ms")))
                 self.laps.append((self.n_all, e.get("ms"), 1 if e.get("greedy") else 0, e.get("t") or 0))
                 if e.get("greedy") and e.get("ms"):
                     self.glaps.append([self.n_all, e["ms"] / 1000.0])
@@ -141,9 +145,8 @@ class Store:
             del self.rbs[:-10]
 
     def finish_rate(self):
-        """% of the last 50 laps from the start line that finished."""
-        last = self.laps[-50:]
-        return round(100 * sum(1 for lp in last if lp[1]) / len(last)) if last else None
+        """% of the last 50 laps from the start line that finished (search cars look ahead: they'd make it look better)."""
+        return round(100 * sum(self.fins) / len(self.fins)) if self.fins else None
 
 
 STORE = Store()

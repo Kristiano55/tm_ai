@@ -253,7 +253,9 @@ class Curriculum:
             return
         got = float(np.mean([g for _, g in self.res[-self.N:]]))
         what = f"got past checkpoint {self.cp}" if self.cp < self.BIG else f"finished within {self.PACE_MS / 1000:g} s of the PB"
-        s0 = max(x for x, _ in self.res[-self.N:])     # each car has its own start points: only the nearest ones step back
+        # Every car has its own start points, new ones each time it takes a map: the middle of the starts that got through
+        # (from the foremost one it only crept 1-6 m a time, never to the braking point: Loops and Wallrides 2026-12-23)
+        s0 = float(np.median([x for x, ok in self.res[-self.N:] if ok or not got]))
         if got >= self.PASS and (self.s is None or self.s > 0):   # mastered from here: one start point further back
             self.back.append(self.s)
             self.s, self.res = round(s0 - 1.0, 1), []
@@ -1666,15 +1668,17 @@ class TMEnv(gym.Env):
         if terminated or truncated:
             info["rb"], info["rsteps"] = dict(self.rsum), self.rsteps
             if self.start_i is None:             # race ms at each checkpoint (step resolution), laps from the spawn
-                info["cps"] = [int(b[3]) * 10 for a, b in zip(self.hist, self.hist[1:]) if b[4] > a[4]
-                               and not (t.finished and b[3] * 10 >= t.race.race_time_ms)]
+                at = [(a, b) for a, b in zip(self.hist, self.hist[1:]) if b[4] > a[4]
+                      and not (t.finished and b[3] * 10 >= t.race.race_time_ms)]
+                info["cps"] = [int(b[3]) * 10 for a, b in at]
+                info["cpv"] = [round(float(np.linalg.norm(np.subtract(b[:3], a[:3]))) / max(b[3] - a[3], 1) * 360) for a, b in at]
             a, n = self.ast, max(self.ast[7], 1)
             info["ast"] = {"m": [round(float(x) / n, 3) for x in a[:self.n_modes]], "sa": round(float(a[4] / n), 3),
                            "fl": round(float(a[5] / n), 3), "v": round(float(a[6] / n), 1), "s": round(float(a[8]), 1),
                            # how the lap ended: stuck rule (slow < 1.5 m/s 2 s / no move < 3 m in 2 s / stall on the
                            # line), speed at the end, wall hits this lap, metres off the line
                            "why": self.why, "v_end": round(speed, 1), "hits": int(self.hits),
-                           "off": round(float(self.off_line), 1),
+                           "off": round(float(self.off_line), 1), "dy": round(float(self.off_dy_s), 1),   # dy < 0 = below it
                            # metres gained along the line in the last 4 s (no-progress rule: < 5 ends the lap)
                            "dp4": round(float(self.s4[-1] - self.s4[0]), 1),
                            # closest straight-line distance to the finish this lap (line-independent: A/B)
