@@ -109,7 +109,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
 - **Mirrored maps** (`iqn_mirror` true, base runs + IQN v1, read at start; 2026-12-23): 0 of 8 maps it never trained on were finished
   after 8.7M steps on 7 maps, so half of every learning batch is flipped left-right (`env.mirror_inputs`: perm + sign for all
   inputs; opposite steer level, same throttle) = the mirror image of every map for free. A new input must be added to `mirror_inputs`;
-  tests/test_mirror.py compares it with a really mirrored world. That TICK's physics is symmetric is assumed, not measured.
+  tests/test_mirror.py compares it with a really mirrored world. TICK drives left and right alike (checked in the real game 2026-12-23).
 - Per map (`maps/<slug>/`): line, ghost, champion.pt/.txt, start points, curriculum, sections, hit ramp, own line, target check,
   loss map (`watchers(slug)` in iqn.train; messages start with the map name: `common.about`). Tests: one map per test in turn,
   only maps finished once; no rollback. Off, because they judge or change the one network by one map's times: collapse guard,
