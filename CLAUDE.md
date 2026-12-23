@@ -94,7 +94,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   with early crashes get as much driving as long ones. pnorm 0 (a metre and the time cost weigh the same everywhere).
 - **Every map is opened once in TICK** (`cars.OpenMaps`, all cars that change maps, PPO too): TickOptimizer grew ~95 MB per opening and
   never gave it back (Kris's PC 2026-12-23: +1.3 GB after 11), closing the session didn't help. A car that leaves a map keeps
-  its TICK session open; the next car (cfg `_sid`, `env.open_session`) only connects (0.1 s instead of 4-10 s). One car per open
+  its TICK session open; the next car (cfg `_sid`, `env.open_session`; ids are unsigned 64-bit) only connects (0.1 s instead of 4-10 s). One car per open
   session: the 64 snapshots belong to the session, not the gym (`TMEnv._drop_snapshots` on arrival and leaving). A car goes to the
   next map with the fewest cars. Testers share a car's session (no snapshots). `CarPool.close` closes them all. All maps stay open:
   fine for tens, not for hundreds. `TMEnv.close` now says when TICK refuses to close.

@@ -51,12 +51,13 @@ import tm_ai as T  # noqa: E402
 
 om = T.OpenMaps(3, 2)
 got = [om.take(0, 0), om.take(1, 1)]
-om.opened(got[0][1], 11), om.opened(got[1][1], 22)
-check("two cars, two maps", [g[0] for g in got] == [0, 1] and om.any(0) == 11 and om.any(2) == 0, str(got))
+BIG = 2**64 - 5                                      # TICK's ids are unsigned 64-bit
+om.opened(got[0][1], BIG), om.opened(got[1][1], 22)
+check("two cars, two maps", [g[0] for g in got] == [0, 1] and om.any(0) == BIG and om.any(2) == 0, str(got))
 k, r, sid = om.take(0, 1)
 check("a car skips a map that has a car", (k, sid) == (2, 0), str((k, sid)))
 om.opened(r, 33)
-check("the next car there gets the map that is still open", om.take(1, 0)[::2] == (0, 11))
+check("the next car there gets the map that is still open", om.take(1, 0)[::2] == (0, BIG))
 check("a replaced car frees the map its dead one had", om.take(0, 2)[::2] == (2, 33))
 om = T.OpenMaps(2, 5)
 got = [om.take(i, i) for i in range(5)] + [om.take(i % 5, i) for i in range(5, 200)]
@@ -83,7 +84,7 @@ opens, left = sessions()
 seq = [e["map"] for e in ev if e["k"] == "lap" and e.get("search")]      # the search car's maps, lap by lap
 check("cars change maps without opening them again in TICK", sorted(opens) == sorted([A, A, B, C])     # A: + its PB trace
       and sum(a != b for a, b in zip(seq, seq[1:])) >= 3, str((opens, seq)))
-check("every map is closed at the end", not left, str(left))
+check("every map is closed at the end", not left and "no longer has this map" not in out, str(left))
 check("one network, no champion or best lap of all maps mixed", (bd / "latest.pt").exists()
       and not (bd / "champion.pt").exists() and not (bd / "best.json").exists() and not (bd / "adapt.json").exists())
 check("rewards frozen once for all maps", (bd / "rewards.json").exists() and not list((bd / "maps").glob("*/rewards.json")))

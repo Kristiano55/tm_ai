@@ -214,7 +214,8 @@ class Client:
         if _SESS:
             with open(_SESS,"a") as f: f.write(line+"\n")
     def _new(s,m):
-        Client.N+=1; i=os.getpid()*10000+Client.N; s._log(f"open {i} {m}"); return i
+        Client.N+=1; i=2**63+os.getpid()*10000+Client.N   # TICK's ids are unsigned 64-bit
+        s._log(f"open {i} {m}"); return i
     def open_map(s,m):
         uid="FAKE"+hashlib.sha1(str(m).encode()).hexdigest()[:10]
         return Session(s,SessionInfo(s._new(m),None,

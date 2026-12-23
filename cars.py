@@ -34,10 +34,10 @@ class OpenMaps:
     def __init__(self, n_maps, n_cars):
         import multiprocessing as mp
         self.n = n_maps                              # rows: TICK's session id, map + 1, car + 1 (0 = nobody there)
-        self.a = mp.get_context("spawn").Array("q", 3 * (n_maps + n_cars))
+        self.a = mp.get_context("spawn").Array("Q", 3 * (n_maps + n_cars))   # TICK's ids go up to 2^64
 
     def _rows(self):
-        return np.frombuffer(self.a.get_obj(), np.int64).reshape(-1, 3)
+        return np.frombuffer(self.a.get_obj(), np.uint64).reshape(-1, 3)
 
     def take(self, car, start):
         """`car` leaves its map and goes to the first one from `start` on with the fewest cars -> (map, row, id or 0)."""
@@ -45,7 +45,7 @@ class OpenMaps:
             t = self._rows()
             t[t[:, 2] == car + 1, 2] = 0             # also the map of a car that died and was replaced
             t[(t[:, 2] == 0) & (t[:, 0] == 0)] = 0   # it died before the map was open
-            cars = np.bincount(t[t[:, 2] > 0, 1], minlength=self.n + 1)[1:]
+            cars = np.bincount(t[t[:, 2] > 0, 1].astype(np.int64), minlength=self.n + 1)[1:]
             k = min(((start + j) % self.n for j in range(self.n)), key=lambda m: cars[m])
             free = np.flatnonzero((t[:, 1] == k + 1) & (t[:, 2] == 0))
             r = int(free[0] if len(free) else np.flatnonzero(t[:, 1] == 0)[0])

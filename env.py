@@ -409,8 +409,8 @@ def open_session(cfg):
     if cfg.get("_sid"):
         try:
             return Session(c, SessionInfo(cfg["_sid"], c.status().endpoint, c.session(cfg["_sid"]).session.map))
-        except TickError:                        # closed meanwhile (idle too long, TICK restarted)
-            pass
+        except TickError as e:                   # closed meanwhile (idle too long, TICK restarted)
+            say(f"TICK no longer has this map open ({str(e)[:80]}): opening it again")
     return c.open_map(cfg["map"])
 
 
