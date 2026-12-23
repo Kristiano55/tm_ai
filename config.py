@@ -100,6 +100,7 @@ DEFAULTS = {
     "iqn_search_slide": 0,     # IQN: how many of those tries hold a speedslide above 400 km/h (0 = off, at most tries - 2)
     "iqn_search_s": 1.5,       # IQN: seconds each search try looks ahead (1..5; must stay longer than the 0.5 s driven per branch)
     "iqn_risk_laps": 0.25,     # IQN: share of the other training laps that pick by the best half of the outcomes
+    "iqn_slide_laps": 0.25,    # IQN: share of the normal training laps that try drifts / slides (held brake + steering)
     "iqn_greedy_share": 0.2,   # IQN: share of training laps driven without random actions (new IQN runs; old: 0)
     "iqn_horizon": "minirace", # IQN: "minirace" = mini-race end is terminal (Linesight) / "bootstrap"; new runs only
     "iqn_rewards": "linesight",  # IQN v1: "linesight" = new runs freeze progress 0.03 / time 0.06, no bonuses; "settings"
@@ -272,6 +273,7 @@ def coerce(cfg):
     out["promote_margin_ms"] = min(max(int(out["promote_margin_ms"]), 0), 1000)
     out["iqn_greedy_share"] = min(max(out["iqn_greedy_share"], 0.0), 1.0)
     out["iqn_risk_laps"] = min(max(out["iqn_risk_laps"], 0.0), 1.0)
+    out["iqn_slide_laps"] = min(max(out["iqn_slide_laps"], 0.0), 1.0)
     out["iqn_search_cars"] = min(max(int(out["iqn_search_cars"]), 0), 16)
     out["iqn_search_tries"] = min(max(int(out["iqn_search_tries"]), 2), 16)
     out["iqn_search_slide"] = min(max(int(out["iqn_search_slide"]), 0), 14)

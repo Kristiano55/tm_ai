@@ -958,6 +958,45 @@ def iqn_line_bursts():
 
 
 @test
+def iqn_slide_laps():
+    """Held tries: only on slide laps, on the ground and moving; one steer per try, brake part then gas part."""
+    import torch
+    import iqn
+    lv, B, old, nm0 = 41, 4, iqn._act_q, iqn.NM[0]
+    try:
+        for nm in (4, 3):
+            iqn.NM[0] = nm
+            q = np.zeros((B, lv * nm), np.float32)
+            q[:, 30 * nm] = 1.0                                           # the network steers right on full gas
+            iqn._act_q = lambda net, x, lo, mode: torch.from_numpy(q[:len(x)].copy())
+            sl = iqn.Slides(B, np.random.default_rng(1))
+            sl.on = [True, True, True, False]
+            obs = np.zeros((B, 20), np.float32)
+            obs[:, 0], obs[:, 10:14] = 0.5, 1
+            obs[1, 10:14] = 0                                             # car 1 in the air
+            n = 0
+            for _ in range(3000):
+                rnd, ng = [], []
+                a = iqn.choose(None, obs, 0.0, 0.0, np.random.default_rng(0), greedy=[False, False, True, False],
+                               rnd=rnd, ng=ng, rows=[0, 1, 2, 3], slides=sl)
+                assert (a[1:] == 30 * nm).all() and not any(rnd[1:]) and not any(ng[1:])
+                n += rnd[0]
+            assert 600 < n < 1800, n                                      # ~15 steps held, ~30 steps between tries
+            right = []
+            for _ in range(500):
+                p = [divmod(k, nm) for k in sl.plan(30 * nm, lv * nm)]
+                assert 4 <= len(p) <= 30 and len({s for s, _ in p}) == 1
+                assert 0 <= p[0][0] < lv and abs(p[0][0] - 20) >= 10, p[0]
+                m = [x for _, x in p]
+                assert sorted(m, key=lambda x: x == 0) == m and m[0] in (0, 2, nm - 1)
+                right.append(p[0][0] > 20)
+            assert 0.8 < np.mean(right) < 0.95, np.mean(right)
+        assert mkcfg()["iqn_slide_laps"] == 0.25 and mkcfg(iqn_slide_laps=3)["iqn_slide_laps"] == 1.0
+    finally:
+        iqn._act_q, iqn.NM[0] = old, nm0
+
+
+@test
 def replay_fits_ram():
     import iqn
     per = iqn.replay_bytes(1, 622)

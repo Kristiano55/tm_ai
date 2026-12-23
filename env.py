@@ -1449,7 +1449,7 @@ class TMEnv(gym.Env):
         self.cov_spd = {}
         self._seg_k, self._seg_phi = None, 0.0
         self.why, self.hits = "", 0
-        self.ast = np.zeros(9)      # this lap: steps per throttle mode (4), sum |steer|/127, full-lock steps, speed, n, max m
+        self.ast = np.zeros(10)     # this lap: steps per throttle mode (4), sum |steer|/127, full-lock steps, speed, n, max m, slides
         self.cur_lap, i = None, None
         self._read_cur()
         if self.iqn and self.has_pb and self.role == "training" and self.run_dir:
@@ -1566,6 +1566,8 @@ class TMEnv(gym.Env):
         a[6] += speed
         a[7] += 1
         a[8] = max(a[8], self._s)
+        lv = to_car_frame(t.vehicle.rotation, t.vehicle.linear_velocity)     # sliding > 5 degrees on the wheels
+        a[9] += speed > 10 and abs(lv[0]) > 0.087 * speed and np.sum(np.asarray(t.wheels.contact, dtype=bool)) >= 3
         if self.cov_on:
             self.cov_max = max(self.cov_max, self._s)
             a = self.cov_spd.setdefault(ck, [0.0, 0])
@@ -1674,7 +1676,7 @@ class TMEnv(gym.Env):
                 info["cpv"] = [round(float(np.linalg.norm(np.subtract(b[:3], a[:3]))) / max(b[3] - a[3], 1) * 360) for a, b in at]
             a, n = self.ast, max(self.ast[7], 1)
             info["ast"] = {"m": [round(float(x) / n, 3) for x in a[:self.n_modes]], "sa": round(float(a[4] / n), 3),
-                           "fl": round(float(a[5] / n), 3), "v": round(float(a[6] / n), 1), "s": round(float(a[8]), 1),
+                           "fl": round(float(a[5] / n), 3), "sl": round(float(a[9] / n), 3), "v": round(float(a[6] / n), 1), "s": round(float(a[8]), 1),
                            # how the lap ended: stuck rule (slow < 1.5 m/s 2 s / no move < 3 m in 2 s / stall on the
                            # line), speed at the end, wall hits this lap, metres off the line
                            "why": self.why, "v_end": round(speed, 1), "hits": int(self.hits),
