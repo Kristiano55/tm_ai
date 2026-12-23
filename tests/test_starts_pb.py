@@ -98,6 +98,23 @@ def main():
             check("IQN without a champion: PB only", not ai and len(pb) >= 6, zs)
         env.close()
 
+    # a start point keeps the PB's last steer + gas/brake: the shake holds them (a slide stays a slide), the AI sees them
+    (TMP / "pb.txt").write_text("0 accel 1\n3000 steer -100\n3000 brake 1\n5000 steer 40\n5000 accel 0\n6500 brake 0\n8000 accel 1\n")
+    cfg = dict(cfg, run="held", _iqn_modes=4)
+    rd = cfgmod.run_dir(cfg)
+    rd.mkdir(parents=True, exist_ok=True)
+    T.prepare_guide(cfg, rd)
+    env = T.TMEnv(cfg, rd)
+    env.reset(seed=0)
+    want = [(1000, 0.0, 0), (4100, -100 / 127, 3), (5800, 40 / 127, 2), (7300, 40 / 127, 1)]
+    got = {}
+    for st in env.starts:
+        env.g.restore(st["snap"])
+        got[env.g.next_tick * 10] = (st["pa"][0], [m for m in range(4) if list(T.MODE_VEC[m]) == list(st["pa"][1:4])][0])
+    near = [got[min(got, key=lambda x: abs(x - ms))] for ms, _, _ in want]
+    check("start points know the PB's last steer and gas / brake", all(abs(a[0] - s) < 1e-6 and a[1] == m for a, (_, s, m) in zip(near, want)), near)
+    env.close()
+
     print("ALL PASSED" if not FAILS else f"FAILED: {FAILS}")
     shutil.rmtree(TMP, ignore_errors=True)
     sys.exit(1 if FAILS else 0)

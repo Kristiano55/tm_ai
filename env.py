@@ -772,8 +772,8 @@ class TMEnv(gym.Env):
         t0 = self.g.reset(seed=0)
         if self.recall_on:
             self._recall_fill(t0)
-        rsteer = 0.0                                # last steer input seen (recall samples)
-        i, n0 = 0, len(self.starts)
+        rsteer, on = 0.0, {}                        # last steer input seen, gas / brake held
+        i, n0, pa = 0, len(self.starts), np.zeros(8)
         every = self.mid_every
         try:                                        # long PB: spread the snapshots over all of it
             every = max(every, int(np.ceil(np.load(self.run_dir / "pb_trace.npy")[-1, 3] / self.ticks / limit)))
@@ -787,16 +787,22 @@ class TMEnv(gym.Env):
                 win.append(acts[i])
                 i += 1
             for a in win:
-                if str(getattr(a.kind, "name", a.kind)).lower() == "steer":   # tickgym: InputActionKind.STEER
+                kind = str(getattr(a.kind, "name", a.kind)).lower()            # tickgym: InputActionKind.STEER
+                if kind == "steer":
                     rsteer = float(a.value) / 127.0
+                else:
+                    on[kind[:5]] = bool(a.value)                               # "accel...", "brake"
             t = self.g.step(self.ticks, win)
             self._recall_push(t, rsteer)
+            mode = (min(3, self.n_modes - 1) if on.get("accel") else 2) if on.get("brake") else 0 if on.get("accel") else 1
+            pa = np.concatenate([[rsteer], MODE_VEC[mode], pa[:4]])
             k += 1
             if t.finished or t.race.race_tick > 60000:
                 break
             if k % every == 0:
                 self.starts.append({"snap": self.g.snapshot(), "taken": int(t.race.checkpoints_taken),
-                                    "speed": float(t.vehicle.speed), "pa": np.zeros(8), "pb": True,
+                                    "speed": float(t.vehicle.speed), "pa": pa.copy(), "pb": True,   # as the car was: a
+                                    # shake with straight wheels and gas ended every slide before the AI got the car
                                     "pos": np.asarray(t.vehicle.position, dtype=np.float64)})
                 if self.recall_on:
                     self.starts[-1]["recall"] = list(self._rdq)
