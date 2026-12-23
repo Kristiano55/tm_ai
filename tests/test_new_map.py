@@ -85,6 +85,13 @@ assert c["map_pool"] == [{k: c[k] for k in ("map", "pb_file", "pb_seconds")}]
 c = go(5000, "6, https://trackmania.exchange/mapshow/7 5 99 abc")          # several; the ones that don't work are skipped
 assert names(c) == ["My_ map.Map.Gbx", "Map 6.Map.Gbx", "Map 7.Map.Gbx"], c
 assert C.coerce(c)["map_pool"] == c["map_pool"]
+real, N.world_record = N.world_record, lambda uid, ask: ("wr", 4000, lambda: ghost(4000, [(0, 1, 0)]))
+known, C.map_uid_for = C.map_uid_for, lambda f: "UID5" if "My_" in f else ""
+assert go(4001, "5")["map_pool"] == c["map_pool"]    # a world record TICK can't replay: the old record stays
+old, c = c, go(4000, "5")                            # a faster world record replaces the old one, same map file
+assert [e["pb_seconds"] for e in c["map_pool"]] == [4.0, 5.0, 5.0] and "wr_4.000" in c["map_pool"][0]["pb_file"], c
+assert [e["map"] for e in c["map_pool"]] == [e["map"] for e in old["map_pool"]], c
+N.world_record, C.map_uid_for = real, known
 assert names(go(5000, "")) == names(c)               # only Enter: the maps that are there already
 before = C.CONFIG_PATH.read_bytes()
 for bad in ("99", "abc"):

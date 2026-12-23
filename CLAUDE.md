@@ -54,7 +54,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   stdlib), replayed in TICK and only used when the time matches to the ms -> config.json map_pool + max_lap_seconds (>= 1.5 x the slowest
   record); old config kept in `old/`. World record = trackmania.io, only after Kris typed a contact (that
   site's API rules demand one in the User-Agent; kept in `runs/_tmio_contact.txt`; never fill one in), else the fastest of the
-  3 best TMX replays. Refuses while training runs. Never copy GBX.NET.LZO (GPL). tests/test_new_map.py.
+  3 best TMX replays. A map that is in the pool already gets the world record when it is faster (same map file: its folder and
+  champion stay). Refuses while training runs. Never copy GBX.NET.LZO (GPL). tests/test_new_map.py.
 - `boot.py` — light entry points of the spawned car / IQN learner processes (report import errors such as 1455).
   Cars must not import torch (common / rewards / env / cars; `N_PRIV` lives in config.py for that): it took ~0.25 GB of RAM per car
   until 2026-12-23 (Linux: 514 -> 39 MB per car). Checked by tests/test_universal.py.

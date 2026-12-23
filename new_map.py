@@ -278,8 +278,8 @@ def write_config(new):
     tmp.replace(C.CONFIG_PATH)
 
 
-def fetch(cfg, m, ask):
-    """Download a map + its record -> pool entry {map, pb_file, pb_seconds}."""
+def fetch(cfg, m, wr):
+    """Download a map + its record (wr: from world_record) -> pool entry {map, pb_file, pb_seconds}."""
     name, uid = safe(m["Name"]), m["MapUid"]
     data = get(f"{TMX}/mapgbx/{m['MapId']}")
     if data[:3] != b"GBX" or uid.encode() not in data[:20000]:
@@ -287,7 +287,6 @@ def fetch(cfg, m, ask):
     folder = Path(cfg["maps_folder"] or Path.home() / "Documents" / "Trackmania" / "Maps")
     mf = put(folder, name, ".Map.Gbx", data)
     print(f"Saved {mf}")
-    wr = world_record(uid, ask)
     tries = [(*wr, "world record")] if wr else []
     try:
         tries += [(*r, "Trackmania Exchange replay") for r in tmx_replays(m["MapId"])]
@@ -338,7 +337,14 @@ def setup(text, ask=input):
                 or old.get(m["MapUid"])
             if e:
                 print(f"You already have this map with a record of {e['pb_seconds']:.3f} s.")
-            last = e or fetch(cfg, m, ask)
+            wr = world_record(m["MapUid"], ask)
+            if not e or wr and wr[1] < round(e["pb_seconds"] * 1000):
+                new = fetch(cfg, m, wr)
+                if not e:
+                    e = new
+                elif 0 < new["pb_seconds"] < e["pb_seconds"]:      # same map file: its folder and champion stay
+                    e = {**new, "map": e["map"]}
+            last = e
             pool[last["map"]], name = last, safe(m["Name"])
         except (Stop, ConnectionError) as e:
             print(f"{t}: {e}")
