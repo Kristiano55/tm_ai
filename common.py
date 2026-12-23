@@ -748,7 +748,7 @@ def restore_target(run_dir, why, log=None):
         write_json(run_dir / "target_block.json", {"blocked_ms": bad, "t": time.time()})
         (run_dir / "target_check.json").unlink(missing_ok=True)
         say(f"Target line from the {(bad or 0) / 1000:.3f} s champion made laps crash ({why}): back to the "
-            f"{(good or 0) / 1000:.3f} s line")
+            + (f"{good / 1000:.3f} s line" if good else "line from before it"))
         if log:
             log(k="target", what="reverted", ms=bad, good_ms=good, why=why)
         return True

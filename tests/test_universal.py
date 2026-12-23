@@ -65,6 +65,12 @@ om = T.OpenMaps(2, 5)
 got = [om.take(i, i) for i in range(5)] + [om.take(i % 5, i) for i in range(5, 200)]
 check("more cars than maps: spread evenly, never out of rows", sorted(int(x) for x in __import__("numpy").bincount(
     [om.take(i, i)[0] for i in range(5)])) == [2, 3])
+om = T.OpenMaps(3, 3)                                # a car on every map (2026-12-23: they stayed there for ever)
+[om.opened(om.take(i, i)[1], 10 + i) for i in range(3)]
+check("nobody to swap with yet", not om.swap() and om.take(0, 1, 0) is None and om.swap())
+check("the next car takes the map that was given free", om.take(1, 2, 1)[::2] == (0, 10))
+check("... and the waiting car gets that one's map", om.take(0, 1, 0)[::2] == (1, 11) and not om.swap())
+check("alone at the end of its wait: back to its own map", om.take(2, 0, 2) is None and om.take(2, 0)[::2] == (2, 12))
 
 
 def sessions():
@@ -115,6 +121,13 @@ code, out = run("drive", map=m)
 res = json.loads((bd / "maps" / slug[m] / "play_result.json").read_text())
 check("Play drives the champion of the map in Settings", code == 0 and res["finished"]
       and res["ms"] == json.loads((bd / "maps" / slug[m] / "best.json").read_text())["champion_ms"], out[-1500:])
+n_ev, n_open = len(events()), len(sessions()[0])
+code, out = run("train", maps=(A, B, C), envs=3)
+new = [e for e in events()[n_ev:] if e["k"] == "lap"]
+seq = [e["map"] for e in new if e.get("search")]
+check("as many cars as maps: they swap, no map is opened twice", code == 0 and "Traceback" not in out and len(set(seq)) == 3
+      and all(any(e["map"] == slug[m] and not e.get("search") for e in new) for m in (A, B, C))
+      and len(sessions()[0]) - n_open == 3, str((len(sessions()[0]) - n_open, seq, out[-1500:])))
 for name, kw in (("PPO", dict(algo="ppo")), ("IQN v2", dict(algo="iqn2")), ("no maps", dict(maps=()))):
     code, out = run("train", **kw)
     check(f"refuses: {name}", code != 0 and "Traceback" not in out, out[-500:])

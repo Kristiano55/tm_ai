@@ -75,6 +75,8 @@ mark{background:#e8a33a55;color:inherit;border-radius:2px}
 .leave{position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:10;background:#1d1a14;border:1px solid var(--yel);border-radius:var(--r);padding:10px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;max-width:calc(100% - 24px)}
 @media(max-width:800px){.q .tip{position:fixed;left:12px;right:12px;bottom:64px;transform:none;width:auto;max-width:none}#set{grid-template-columns:1fr}.snav{display:none}#secSel{display:block;width:100%}.stop{flex-wrap:wrap}header{padding:10px 12px}main{padding:12px}.pill{max-width:100%}}
 .mapc{margin-left:auto;display:flex;gap:6px;align-items:center;flex-wrap:wrap}.mapc label{display:flex;gap:4px;align-items:center}
+#mapT tr[data-m]{cursor:pointer}#mapT tr[data-m]:hover td{background:#1c2026}#mapT tr.on td{background:#1b2838}#mapT tr.on td:first-child{box-shadow:inset 3px 0 var(--blue)}
+#mapT td{white-space:nowrap}#mapT button{background:none;padding:0;color:inherit;text-align:left}#mapT th:nth-child(n+2),#mapT td:nth-child(n+2){text-align:right}
 tr.tot td{border-top:1px solid #3a414c;font-weight:600}
 .ctl{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px}.ctl select{width:auto}.ctl .hint{margin-left:auto}
 .gap{font-variant-numeric:tabular-nums;font-size:var(--f-s);color:var(--mut)}.gap b{font-weight:600}.gap b.bad{color:var(--red)}.gap b.ok{color:var(--grn)}
@@ -100,7 +102,13 @@ tr.tot td{border-top:1px solid #3a414c;font-weight:600}
 
 <main id="dash">
   <div class="card hide" id="banner" style="border-color:var(--org)"></div>
-  <section class="grp" aria-label="Progress"><div class="gh">Progress</div>
+  <section class="grp hide" id="baseGrp" aria-label="All maps"><div class="gh">All maps</div>
+  <div class="card" id="baseCard" data-c="base"><div class="ch"><h3>One AI, every map <small id="baseSub"></small></h3></div>
+    <div class="tw"><table class="sec" id="mapT"></table></div>
+    <div class="flex" style="margin-top:10px"><span class="mut" id="trTxt">First drive: how the AI does on a map it never trained on (best of 3, no learning). New maps get one by themselves.</span>
+    <button id="bTr">Try a new map</button></div></div>
+  </section>
+  <section class="grp" aria-label="Progress"><div class="gh">Progress<span class="mn"></span></div>
   <div class="row r2">
     <div class="card" data-c="pb"><div class="ch"><h3 class="lab">Road to your PB</h3></div>
       <div><span class="big" id="champ">–</span> <span id="vsPb" style="margin-left:10px"></span></div>
@@ -115,14 +123,14 @@ tr.tot td{border-top:1px solid #3a414c;font-weight:600}
   <div class="card hide" id="playCard"><div class="lab">Champion play</div><div id="playTxt" style="margin-top:4px"></div></div>
   <div class="row kpi">
     <div class="card"><div class="lab">Training laps</div><div class="mid" id="kLaps">0</div><div class="mut" id="kFin"></div></div>
-    <div class="card"><div class="lab">Recent average</div><div class="mid" id="kAvg">–</div><div class="mut">last 20 finished laps</div></div>
+    <div class="card"><div class="lab">Recent average</div><div class="mid" id="kAvg">–</div><div class="mut">last 20 finished laps<span class="mn"></span></div></div>
     <div class="card"><div class="lab">Best training lap</div><div class="mid" id="kBest">–</div><div class="mut" id="kBestPb"></div></div>
     <div class="card"><div class="lab">Training speed</div><div class="mid" id="kSpeed">–</div><div class="mut" id="kCars"></div></div>
-    <div class="card"><div class="lab">Champion tests</div><div class="mid" id="kTests">0</div><div class="mut" id="kProm"></div></div>
+    <div class="card"><div class="lab">Champion tests<span id="kTestsAll"></span></div><div class="mid" id="kTests">0</div><div class="mut" id="kProm"></div></div>
     <div class="card"><div class="lab">Learning updates</div><div class="mid" id="kUpd">0</div><div class="mut" id="kSteps"></div></div>
   </div></section>
 
-  <section class="grp" aria-label="Laps and tests"><div class="gh">Laps &amp; tests</div>
+  <section class="grp" aria-label="Laps and tests"><div class="gh">Laps &amp; tests<span class="mn"></span></div>
   <div class="card" data-c="laps"><div class="ch"><h3>Lap times <small>every finished full training lap, lower is faster</small></h3><span class="gap" id="lapGap"></span></div>
     <div class="lg" style="margin-bottom:6px"><span><b style="background:var(--blue)"></b>Training laps</span><span><b style="background:#6fb1ff"></b>20-lap average</span><span><b style="background:var(--org)"></b>Champion (tests)</span><span title="IQN exploitation laps: driven without random actions"><b style="background:#46c37b"></b>No-random laps</span><span title="The ghost (reward target) was rebuilt from a new champion"><em style="color:#c9a227;font-style:normal;font-weight:700;margin-right:4px">G</em> ghost rebuilt</span><span title="A section's target route switched between your PB and the AI's own route"><em style="color:#a06be0;font-style:normal;font-weight:700;margin-right:4px">S</em> section target switched</span><span class="mut" id="presetTxt"></span></div>
     <div class="ctl"><button type="button" class="sm" id="lzIn" title="Zoom in on the lap axis">+</button><button type="button" class="sm" id="lzOut" title="Zoom out">−</button><button type="button" class="sm" id="lzReset">Reset view</button>
@@ -137,16 +145,12 @@ tr.tot td{border-top:1px solid #3a414c;font-weight:600}
     <div class="card" data-c="vl"><div class="ch"><h3>Value loss</h3></div><canvas id="c4"></canvas><div class="mut" id="vlTxt" style="margin-top:6px"></div></div>
   </div></section>
 
-  <section class="grp" aria-label="Sections and base maps"><div class="gh">Sections &amp; base maps</div>
-  <div class="card hide" id="baseCard" data-c="base"><div class="ch"><h3>One AI, every map <small id="baseSub">each map has its own champion, line and ghost</small></h3></div>
-    <div class="tw"><table class="sec" id="mapT"></table></div>
-    <div class="flex" style="margin-top:10px"><span class="mut" id="trTxt">First drive: how the AI does on a map it never trained on (best of 3, no learning). New maps get one by themselves.</span>
-    <button id="bTr">Try a new map</button></div></div>
+  <section class="grp" aria-label="Sections"><div class="gh">Sections<span class="mn"></span></div>
   <div class="card" data-c="secs"><div class="ch"><h3>Sections <small>CP to CP: PB/WR split, AI best, failures, target in use</small></h3></div>
     <div class="tw"><table class="sec" id="secT"><tr><td class="mut">no data yet</td></tr></table></div></div>
   </section>
 
-  <section class="grp" aria-label="Rewards and where laps end"><div class="gh">Rewards &amp; where laps end</div>
+  <section class="grp" aria-label="Rewards and where laps end"><div class="gh">Rewards &amp; where laps end<span class="mn"></span></div>
   <div class="row">
     <div class="card" data-c="rb"><div class="ch"><h3>Reward breakdown <small>per step, recent updates · red costs, green pays</small></h3></div>
       <div id="rbBars" class="mut">no data yet</div><div class="mut" id="rbSum" style="margin-top:8px"></div></div>
@@ -169,7 +173,7 @@ tr.tot td{border-top:1px solid #3a414c;font-weight:600}
     <button id="bDiag" title="Short A/B PPO trials on this map (steering levels vs analog, gas+brake on/off, then novelty) to find what stops learning. About 22 minutes, no training.">Diagnose PPO</button></div></div>
   </section>
 
-  <section class="grp" aria-label="Best inputs"><div class="gh">Best inputs</div>
+  <section class="grp" aria-label="Best inputs"><div class="gh">Best inputs<span class="mn"></span></div>
   <div class="card" data-c="inputs" id="inpCard"><div class="ch"><h3>Best inputs <small>TICK input files of the fastest saved lap and of the champion · load them in TICK to watch · view only</small></h3></div>
     <div class="inp" style="margin-bottom:12px">
       <div class="flex"><span><b>Fastest lap</b> <span class="mid" id="inpBT" style="font-size:16px">–</span> <span class="mut" id="inpBM"></span></span>
@@ -482,7 +486,7 @@ function showChoice(j){
     const c=await (await fetch('/api/state')).json(); await fetch('/api/config',{method:'POST',body:JSON.stringify({...c.config,run:r.name})});
     $('modal').classList.add('hide'); startTraining(false) };
   $('mNew').onclick=()=>{ $('modal').classList.add('hide'); startTraining(true) };
-  $('mCancel').onclick=()=>$('modal').classList.add('hide') } $('bTr').onclick=async()=>{const m=await ask('Path of a map it never trained on:',{input:''}); if(m) post('/api/transfer',{map:m})}; $('bDiag').onclick=async()=>{if(await ask('Run the PPO diagnosis on the current map now (5 trials of 4 min, about 22 minutes; training stops meanwhile)? The report goes to the log and runs/_diag/diagnose.json.'))post('/api/diagnose')}; $('bBench').onclick=async()=>{if(await ask('Run the car benchmark now (about 3 minutes, no training)?'))post('/api/bench')}; $('bStop').onclick=()=>post('/api/stop'); $('bPlay').onclick=()=>post('/api/play');
+  $('mCancel').onclick=()=>$('modal').classList.add('hide') } $('bTr').onclick=async()=>{const m=await ask('Path of a map it never trained on:',{input:''}); if(m) post('/api/transfer',{map:m})}; $('bDiag').onclick=async()=>{if(await ask('Run the PPO diagnosis on the current map now (5 trials of 4 min, about 22 minutes; training stops meanwhile)? The report goes to the log and runs/_diag/diagnose.json.'))post('/api/diagnose')}; $('bBench').onclick=async()=>{if(await ask('Run the car benchmark now (about 3 minutes, no training)?'))post('/api/bench')}; $('bStop').onclick=()=>post('/api/stop'); $('bPlay').onclick=()=>post('/api/play',{map:((S_LAST||{}).shown||{}).slug});
 const VIEWS={n1:'dash',n2:'set',n3:'hubv'}; let VIEW='n1', PENDING=null;
 function show(n){ VIEW=n; for(const m in VIEWS){$(m).className=m==n?'on':''; $(m).setAttribute('aria-current',m==n?'page':'false'); $(VIEWS[m]).classList.toggle('hide',m!=n)}
   $('saveBar').classList.toggle('hide',n!='n2'); if(n=='n3') loadHub(false); if(n=='n1'){CH={};if(S_LAST)render(S_LAST)} if(n!='n2') tick() }
@@ -529,16 +533,19 @@ function drawHub(){
 $('hRef').onclick=()=>loadHub(true); $('hVer').onclick=async()=>{if(await ask('Verify every unverified pack you have the maps for? (replays + best-of-3 drives; result pages open in the browser)')) post('/api/hub/verify_pending').then(()=>setTimeout(()=>loadHub(false),1500))};
 for(const id of ['hMap','hBench','hSort','hOnlyV','hLin']) $(id).oninput=$(id).onchange=drawHub;
 function drawBase(s){
-  const on=!!s.maps; $('baseCard').classList.toggle('hide',!on); if(!on) return;
-  const f=v=>v==null?'–':v.toFixed(3)+' s';
-  if(s.base) $('baseSub').textContent=`"${s.base.name}" · each map has its own champion, line and ghost`;
-  $('mapT').innerHTML='<tr><th>Map</th><th>Champion</th><th>PB</th><th>Difference</th><th>Champion tests</th><th>Finished (last 100 laps)</th><th>Laps</th></tr>'+
+  const on=!!s.maps, sh=s.shown||{}; $('baseGrp').classList.toggle('hide',!on);
+  for(const e of document.querySelectorAll('.mn')) e.textContent=on?' · '+sh.name:'';
+  $('kTestsAll').textContent=on?' · all maps':''; if(!on) return;
+  $('baseSub').textContent='click a map to show it in the cards below';
+  if(changed('maps',[s.maps,sh.slug])){ const f=v=>v==null?'–':v.toFixed(3)+' s';
+    $('mapT').innerHTML='<tr><th>Map</th><th>Champion</th><th title="The record in the map list">PB / WR</th><th>Gap</th><th title="Middle one of the last 20 finished laps without random actions">Typical lap</th><th title="Of the last 50 laps from the start line">Finished</th><th>Tests</th><th>Laps</th></tr>'+
     s.maps.map(r=>{const d=(r.champ!=null&&r.pb)?r.champ-r.pb:null;
-      return `<tr><td>${r.name}</td><td>${f(r.champ)}</td><td>${r.pb?f(r.pb):'–'}</td><td class="${d==null?'':d>0?'bad':'ok'}">${d==null?'–':(d>0?'+':'')+d.toFixed(3)+' s'}</td><td>${r.tests}</td><td>${r.fin==null?'–':r.fin+'%'}</td><td>${r.laps}</td></tr>`}).join('');
+      return `<tr data-m="${esc(r.slug)}" class="${r.slug==sh.slug?'on':''}"><td><button type="button" aria-pressed="${r.slug==sh.slug}">${esc(r.name)}</button></td><td>${f(r.champ)}</td><td>${r.pb?f(r.pb):'–'}</td><td class="${d==null?'':d>0?'bad':'ok'}">${d==null?'–':(d>0?'+':'')+d.toFixed(3)+' s'}</td><td>${f(r.typical)}</td><td>${r.fin==null?'–':r.fin+'%'}</td><td>${n0(r.tests)}</td><td>${n0(r.laps)}</td></tr>`}).join('') }
   const tr=s.transfers||[]; if(tr.length) $('trTxt').textContent='First drives without training: '+tr.map(t=>{const b=t.best;
     return `${t.map.split(/[\\/]/).pop()}: `+(b.finished?(b.ms/1000).toFixed(3)+' s':`no finish, ${Math.round(b.progress*100)}% (${b.end} after CP ${b.cp})`)}).join(' · ');
   $('bTr').disabled=s.state=='running'||s.state=='benchmarking';
 }
+$('mapT').onclick=e=>{ const m=e.target.closest('tr[data-m]'); if(m){ vst('map',m.dataset.m,1); LV.r=null; MV.cx=null; tick() } };
 function drawSections(rows){
   if(!rows||!rows.length){$('secT').innerHTML='<tr><td class="mut">no data yet (filled in as laps end)</td></tr>';return}
   const f=v=>v==null?'–':v.toFixed(2)+' s';
@@ -711,11 +718,11 @@ let S_LAST=null;
 function hitTxt(s){ const h=s&&s.hit_ramp; if(!h||!s.config.w_hit) return '';
   return `Wall-hit penalty at <b>${Math.round(h.factor*100)}%</b> ${h.on===false?'(ramp off)':h.reached?'(reached 60% finished: stays at 100%)':`(finish rate ${Math.round(h.rate*100)}% of the last 100 laps; 100% from 60%)`}<br>` }
 function render(s){ S_LAST=s; renderInputs(s);
-  const c=s.config; LINES=s.linesight||LINES;
+  const c=s.config; LINES=s.linesight||LINES; if(changed('shown',s.shown)){ LV.r=null; MV.cx=null }
   if(!cfgLoaded){ DEF=s.defaults||Object.assign({},c);   /* never empty: an empty DEF would save an empty config */ WMETA=s.weights||[]; BASE=c; fillForm(c); cfgLoaded=true }
   if(changed('rb',s.rb)) drawRb(s.rb||{});
   if(changed('map',[s.track,s.ends,s.marks])) drawMap($('cMap'),s.track||[],s.ends||[]);
-  $('sub').textContent=`Control Panel · run ${c.run} · league of ${c.envs} cars · ${c.steer_mode} steering`;
+  $('sub').textContent=`Control Panel · ${s.maps?`one AI for ${s.maps.length} maps "${s.run_folder}"`:'run '+c.run} · league of ${c.envs} cars · ${c.steer_mode} steering`; $('bPlay').title=s.shown?'On '+s.shown.name+', the map shown below':'';
   const run=s.state=='running'||s.state=='playing';
   $('dot').className='dot'+(s.state=='running'||s.state=='playing'?' run':(s.reason.startsWith('crash')||s.reason.includes('unexpected')?' err':''));
   $('st').textContent=s.state=='running'?'Running':s.state=='playing'?'Playing':s.state=='idle'?'Idle':'Stopped'; $('why').textContent=s.reason;
@@ -732,12 +739,12 @@ function render(s){ S_LAST=s; renderInputs(s);
   $('pbBar').style.width=(pct==null?0:Math.max(0,Math.min(100,pct)))+'%';
   $('first').textContent=f?`first test ${ms(f)}  ·  ${pct==null?'':Math.round(pct)+'% of the way'}`:''; $('pbTxt').textContent=pb?`your PB ${ms(pb)}`:'set your PB in Settings';
   $('sMin').textContent=Math.round(s.session_min)+' min'; $('sLaps').textContent=`${n0(s.session_laps)} training laps (this session)`;
-  $('mode').textContent=c.stop_at_pb&&pb?'Stops at your PB':(c.time_limit_min?`Stops after ${c.time_limit_min} min`:'Trains until you stop it');
+  $('mode').textContent=c.stop_at_pb&&pb&&!s.maps?'Stops at your PB':(c.time_limit_min?`Stops after ${c.time_limit_min} min`:'Trains until you stop it');
   $('nextTest').textContent=s.tests_wait?'Champion tests start after the first finished full lap (practice starts don\'t count)':`Next champion test in ${s.next_test_in} training laps`;
   RUNS=s.runs||[]; $('runList').innerHTML=RUNS.map(r=>`<option value="${String(r.name).replace(/"/g,'&quot;')}">${runLabel(r).replace(/</g,'&lt;')}</option>`).join(''); runInfo();
   const bn=[...(s.notice?[s.notice]:[]),...(s.run_warnings||[])]; $('banner').classList.toggle('hide',!bn.length);
   $('banner').innerHTML=bn.map(t=>`<div style="color:${t.startsWith('STARTING')?'var(--red)':'var(--org)'}">${t.replace(/</g,'&lt;')}</div>`).join(''); $('stopBar').style.width=(100-100*s.next_test_in/Math.max(1,c.test_every_laps))+'%';
-  $('kLaps').textContent=n0(s.laps_total); $('kFin').textContent=(s.finished_pct==null?'':`${s.finished_pct}% of full laps finished`)+(s.mid_laps?` · ${n0(s.mid_laps)} mid-track`:'');
+  $('kLaps').textContent=n0(s.laps_total); $('kFin').textContent=(s.maps?'on all maps':s.finished_pct==null?'':`${s.finished_pct}% of full laps finished`)+(s.mid_laps?` · ${n0(s.mid_laps)} mid-track`:'');
   $('kAvg').textContent=sec(s.recent_avg); $('kBest').textContent=sec(s.best_lap);
   $('kBestPb').textContent=s.best_lap&&pb?`${(s.best_lap-pb/1000>=0?'+':'−')}${Math.abs(s.best_lap-pb/1000).toFixed(3)} s vs PB`:'';
   drawTime(s); if(changed('sec',s.sections)) drawSections(s.sections); drawBase(s);
@@ -768,18 +775,19 @@ async function copyText(t){
   try{ await navigator.clipboard.writeText(t); return true }catch(e){}
   const ta=document.createElement('textarea'); ta.value=t; ta.setAttribute('readonly',''); ta.style.position='fixed'; ta.style.opacity='0';
   document.body.appendChild(ta); ta.select(); let ok=false; try{ ok=document.execCommand('copy') }catch(e){} ta.remove(); return ok }
-function inpKey(s){ const ic=s.inputs; return s.config.run+'|'+ic.best_ms+'|'+ic.champ_ms }
+const inpUrl=(s,w)=>'/api/inputs?run='+encodeURIComponent(s.config.run)+'&which='+w+(s.shown?'&map='+encodeURIComponent(s.shown.slug):'');
+function inpKey(s){ const ic=s.inputs; return (s.shown?s.shown.slug:s.config.run)+'|'+ic.best_ms+'|'+ic.champ_ms }
 async function loadInp(s,w){
   const k=inpKey(s); if(INP.key!==k){ INP.key=k; INP.txt={} }
   if(INP.txt[w]!==undefined) return INP.txt[w];
-  let t=null; try{ const r=await fetch('/api/inputs?run='+encodeURIComponent(s.config.run)+'&which='+w); if(r.ok) t=await r.text() }catch(e){}
+  let t=null; try{ const r=await fetch(inpUrl(s,w)); if(r.ok) t=await r.text() }catch(e){}
   if(INP.key===k) INP.txt[w]=t;
   return t;
 }
 function paintInp(s,w){
   const p=INPW[w].p, ic=s.inputs, has=w==='best'?ic.has_best:ic.has_champ, t=INP.key===inpKey(s)?INP.txt[w]:undefined;
   const ta=$(p+'Tx'), v=!has?'(no file saved for this run yet)':(t===undefined?'loading …':(t===null?'could not be loaded':t)); if(ta.value!==v) ta.value=v;
-  const dl=$(p+'D'); dl.href='/api/inputs?run='+encodeURIComponent(s.config.run)+'&which='+w; dl.setAttribute('download',INPW[w].f);
+  const dl=$(p+'D'); dl.href=inpUrl(s,w); dl.setAttribute('download',INPW[w].f);
   $(p+'C').disabled=!has; $(p+'D').classList.toggle('hide',!has);
 }
 function renderInputs(s){
@@ -802,7 +810,7 @@ for(const w of ['best','champion']){ const p=INPW[w].p;
 
 let FAILS=0, LAST_OK=null, HAVE={};   /* hashes of the big parts we already hold: the server leaves those out */
 async function tick(){ if(BUSY) return; BUSY=true; let s=null;
-  try{ s=await (await fetch('/api/state?have='+Object.entries(HAVE).map(([k,h])=>k+':'+h).join(','))).json() }catch(e){}
+  try{ s=await (await fetch('/api/state?map='+encodeURIComponent(vst('map',''))+'&have='+Object.entries(HAVE).map(([k,h])=>k+':'+h).join(','))).json() }catch(e){}
   if(s){ const h=s._h||{}; HAVE={}; for(const k in h){ if(!(k in s)&&S_LAST&&k in S_LAST) s[k]=S_LAST[k]; if(k in s) HAVE[k]=h[k] }
  FAILS=0; LAST_OK=new Date(); try{ render(s) }catch(e){ console.error(e) } }
   else if(++FAILS>=2){ $('dot').className='dot err'; $('st').textContent='Disconnected'; $('why').textContent=LAST_OK?'last update '+LAST_OK.toLocaleTimeString([],{hour12:false}):'no update yet' }

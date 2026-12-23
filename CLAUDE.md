@@ -95,10 +95,12 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   `iqn_buffer / (2 x maps)` steps (5,000..20,000; `rot["steps"]`, tests `TMAI_STAY`), so the replay always holds every map and maps
   with early crashes get as much driving as long ones. pnorm 0 (a metre and the time cost weigh the same everywhere).
 - **Every map is opened once in TICK** (`cars.OpenMaps`, all cars that change maps, PPO too): TickOptimizer grew ~95 MB per opening and
-  never gave it back (Kris's PC 2026-12-23: +1.3 GB after 11), closing the session didn't help. A car that leaves a map keeps
+  gave it back only much later (Kris's PC 2026-12-23: +1.3 GB after 11), closing the session didn't help. A car that leaves a map keeps
   its TICK session open; the next car (cfg `_sid`, `env.open_session`; ids are unsigned 64-bit) only connects (0.1 s instead of 4-10 s). One car per open
   session: the 64 snapshots belong to the session, not the gym (`TMEnv._drop_snapshots` on arrival and leaving). A car goes to the
-  next map with the fewest cars. Testers share a car's session (no snapshots). `CarPool.close` closes them all. All maps stay open:
+  next map with the fewest cars, never straight back to its own. With a car on every map (cars >= maps) they swap (`OpenMaps.swap`):
+  the one whose stay is over gives its map free and waits (up to 10 s) for the next car that has done half its stay; ~1 % of the
+  car time in a 3 h simulation. Until 2026-12-23 they never moved then: 7 cars on 7 maps, two maps had only the search cars. Testers share a car's session (no snapshots). `CarPool.close` closes them all. All maps stay open:
   fine for tens, not for hundreds. `TMEnv.close` now says when TICK refuses to close.
 - Per map (`maps/<slug>/`): line, ghost, champion.pt/.txt, start points, curriculum, sections, hit ramp, own line, target check,
   loss map (`watchers(slug)` in iqn.train; messages start with the map name: `common.about`). Tests: one map per test in turn,
@@ -423,6 +425,11 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   `cov_passes`). `novel` = progress x (w_novel x (1 - known) - w_known x wks x known); `focus` = ghost x w_focus x known.
 - **Reward presets:** dashboard buttons "Linesight preset" and "Reset to minimal" fill the weights. Zero-weight terms
   are left out of the reward breakdown.
+- **Dashboard + Discord with one AI for every map** (base runs; Kris 2026-12-23: "very messed up on multiple maps"): `Store.maps[slug]` =
+  that map's laps / tests / targets with its own lap numbers; `build_state(slug)` fills every per-map field from it and `maps/<slug>/`,
+  counters of the whole AI (laps, tests, steps, value) from the run. Page: map table on top, a click shows that map in all cards
+  (localStorage `map`, `/api/state?map=`, `/api/inputs?map=`, Play champion too). Discord: one line per map; new champions of all
+  maps together, at most every 5 min; a run's first champion is posted too. Test: tests/test_dashboard_maps.py.
 - **Dashboard sections table:** target "AI route (faster)" (build_guide chose the AI's faster section, centerline.json
   `guide`) vs "AI route (fallback: N% fail)" vs "PB/WR" vs "its own line"; column "Fail rate (of laps reaching it)"
   ("of the last N laps reaching it", window 200); "reached by practice starts only" when no lap from the start line
@@ -432,7 +439,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   - "Best inputs" card (below the Lap/reward cards, above the Log): the fastest saved lap (`best_run.txt`, time from
     `best_run.json`) and the champion (`champion.txt`, time from `best.json`): Copy (clipboard, textarea fallback),
     Download .txt, Expand. Text comes from `GET /api/inputs?run=<name>&which=best|champion` (text/plain, only these two
-    files in the run folder, 404 when missing, base runs have none), fetched only while the card is open or on Copy.
+    files in the run folder, 404 when missing, base runs: `&map=<slug>`), fetched only while the card is open or on Copy.
   - Map "Where laps end": zoom (wheel / + / −, up to x60), drag to pan, double-click / Reset view, "full laps only",
     "Clear dots" (hides lap ends up to now by event time `ends[i][4]`; "Show all" undoes). Start (green square), CPs
     (blue, "CP1".."CPn") and finish (red square) from `map_marks()` (pb_trace, else champ_trace / best_trace: counter
@@ -895,7 +902,6 @@ there (50 m braking room; braking from 80 m/s needs ~45 m), else crash. Off = ol
 ## Open ideas / backlog
 - Wheel contact material input (check tickgym telemetry fields via selftest).
 - Learning-rate warm restart when layout/timing changes (PPO).
-- Base: lap-time chart mixes maps in base runs (per-map table is the real view).
 - Run comparison view in the dashboard.
 - Check selftest's raw ice values on a real ice/snow map.
 - After the freeze (Kris: "not yet"): local IQN knowledge library `brain/` (brain add <run> / brain train, curated
