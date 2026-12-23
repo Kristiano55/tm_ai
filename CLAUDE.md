@@ -523,9 +523,12 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   at step `WARM_STEPS` 3M (LR 5e-5, end epsilon; LR 1e-3 + random driving would wipe it out) + its iqn.json (`warm` = its
   name; layout and learning rules come from there, not from Settings; search on), then the normal resume runs (fresh optimizer, 100k refill).
   Inputs that never varied on the old map (norm.var < 1e-6, e.g. surfaces it lacks) get weight 0 = neutral; norm.count
-  capped at 2e7 so the statistics follow the new map. Blow-up guard waits until 5M. New Linesight rewards. Only for runs
+  capped at 1.6e6 so the statistics follow the new map. Blow-up guard waits until 5M. New Linesight rewards. Only for runs
   without a model; unknown run / resume off on a trained run -> refuses. new_map.py asks which run (Enter = from zero).
-  Not proven on a real map. Test: tests/test_start_from_run.py.
+  Not proven: Sapphire_A's champion on Caelid without training got stuck after 9 m (30 m with all surface inputs off): it
+  steers full lock away from the line at the start, so it learned its own map's route, not line following. Input fixes
+  didn't change that. Compare a run with Caelid from zero (caelidftmicrovert: first champion 8.6 min, 47.668 at 14 min).
+  Test: tests/test_start_from_run.py.
 - **IQN speed (2026-12-08, plan v2 after caelid_8: main driving process saturated at 0.66 ms network time per step,
   cars waited 3.8 ms; learner 99% busy at 38 updates/s):**
   - `iqn_act_taus` ("grid8" default / "random32"): `choose(tau_mode=...)` -> `IQNNet.q(grid=True)` = mean over the 8

@@ -271,7 +271,7 @@ def pick_start(cfg, ask):
     runs = [r for r in C.list_runs() if fits(C.ROOT / "runs" / r["name"])][:9] if cfg["algo"] == "iqn" else []
     if not runs:
         return ""
-    print("\nThe new run can start from an AI that already drives:")
+    print("\nExperiment: the new run can start from an AI you already trained. Not proven to be faster than from zero:")
     for i, r in enumerate(runs, 1):
         print(f"  {i}. {r['name']}" + (f" (map {r['map_name']})" if r["map_name"] else ""))
     a = ask("Start from which one? (Enter = from zero): ").strip()

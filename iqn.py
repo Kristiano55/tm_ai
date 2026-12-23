@@ -455,7 +455,7 @@ def warm_from_iqn(cfg, run_dir):
     if "norm.var" in sd:
         # inputs that never changed on the old map (surfaces it doesn't have) kept their random start weights: neutral
         sd["body.0.weight"][:, sd["norm.var"] < 1e-6] = 0.0
-        sd["norm.count"].clamp_(max=2e7)                  # input statistics follow the new map within ~15 min
+        sd["norm.count"].clamp_(max=1.6e6)                # input statistics: half the new map's after ~15 min (~1,800 samples/s)
     freeze_iqn_rewards(cfg, run_dir)                      # while the run is still new: after this it has a model
     T.write_json(run_dir / "iqn.json", dict(meta, warm=src.name, search=True))     # search: like every new run
     T.atomic_save(run_dir / "latest.pt", lambda p: torch.save(

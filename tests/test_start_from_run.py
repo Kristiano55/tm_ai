@@ -49,7 +49,7 @@ def unit():
     t2 = t.clone()
     t2[:, 3] = 1.0
     check("an input the old map never used starts neutral", torch.equal(got.q(t, grid=True, k=8), got.q(t2, grid=True, k=8)))
-    check("statistics can follow the new map", float(got.norm.count) <= 2e7)
+    check("statistics can follow the new map", float(got.norm.count) <= 1.6e6)
     check("starts late in the schedules", d["steps"] == iqn.WARM_STEPS and out["resume"] is True)
     lay = iqn.layout_cfg(dict(out, iqn_steer_levels=41), new, quiet=True)
     check("takes over the old layout", (lay["_iqn_levels"], lay["_iqn_modes"], lay["_iqn_net"]) == (21, 4, spec))
