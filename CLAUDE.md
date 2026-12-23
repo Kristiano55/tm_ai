@@ -54,7 +54,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   replayed in TICK and only used when the time matches to the ms -> config.json map, run, pb_file, pb_seconds (max_lap_seconds
   if < 1.5 x the record); old config kept in `old/`. World record = trackmania.io, only after Kris typed a contact (that
   site's API rules demand one in the User-Agent; kept in `runs/_tmio_contact.txt`; never fill one in), else the fastest of the
-  3 best TMX replays. A trained run on the map can be continued: it keeps its own map + record. Refuses while training runs.
+  3 best TMX replays. A trained run on the map can be continued: it keeps its own map + record. A new run can start from a trained one (iqn_warm_run). Refuses while training runs.
   Never copy GBX.NET.LZO (GPL). tests/test_new_map.py.
 - `boot.py` — light entry points of the spawned car / IQN learner processes (report import errors such as 1455).
 - `iqn.py` — Linesight-style learner: IQN (dueling, 64-dim cos embedding, N=8/K=32, kappa 5e-3), replay buffer
@@ -65,7 +65,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   under a lock), weights published to the driving copy every 20 updates via a shared float array; cars driven
   asynchronously through `T.CarPool`; `iqn_reuse` is a target, cars never wait; **champion tests in a
   separate spawn process** (sends `ROLLBACK` file to the learner), optional **warm start** (`iqn_warm_run`: ~50k
-  steps of a PPO run's `champion.zip`, eps 0.1, into the replay memory; fresh runs only).
+  steps of a PPO run's `champion.zip`, eps 0.1, into the replay memory; fresh runs only; an IQN run there = see
+  "New IQN run from another run").
   Saves `latest.pt`, `champion.pt`, `iqn.json`.
 - `ppo_ext.py` — `PrivPolicy` (asymmetric critic: last `N_PRIV` inputs masked to 0 for the actor; `aux_head`),
   `TMPPO` (train() = normal PPO update, then 4 extra steps of self-imitation + aux losses), `SILBuffer`, `aux_labels`.
@@ -517,6 +518,14 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     Why off: caelid_13's no-random laps went from 100 % to 10 % finishing right after its kick (its latest.pt is the
     freshly kicked network, champion.pt is fine); TerraVia 45 % -> 33 % (5-20 min after) -> 12 % (20-40 min). Only two
     kicks, so weak but one-sided evidence. Existing saved configs keep their own value.
+- **New IQN run from another run** (2026-12-23, Kris asked; freeze exception): `iqn_warm_run` ("Start from run", IQN v1)
+  naming an IQN run (any map): `warm_from_iqn` writes that run's champion.pt (else latest.pt) as the new run's latest.pt
+  at step `WARM_STEPS` 3M (LR 5e-5, end epsilon; LR 1e-3 + random driving would wipe it out) + its iqn.json (`warm` = its
+  name; layout and learning rules come from there, not from Settings; search on), then the normal resume runs (fresh optimizer, 100k refill).
+  Inputs that never varied on the old map (norm.var < 1e-6, e.g. surfaces it lacks) get weight 0 = neutral; norm.count
+  capped at 2e7 so the statistics follow the new map. Blow-up guard waits until 5M. New Linesight rewards. Only for runs
+  without a model; unknown run / resume off on a trained run -> refuses. new_map.py asks which run (Enter = from zero).
+  Not proven on a real map. Test: tests/test_start_from_run.py.
 - **IQN speed (2026-12-08, plan v2 after caelid_8: main driving process saturated at 0.66 ms network time per step,
   cars waited 3.8 ms; learner 99% busy at 38 updates/s):**
   - `iqn_act_taus` ("grid8" default / "random32"): `choose(tau_mode=...)` -> `IQNNet.q(grid=True)` = mean over the 8

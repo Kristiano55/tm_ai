@@ -265,6 +265,19 @@ def pick_run(uid, name, ask):
     return run, None
 
 
+def pick_start(cfg, ask):
+    """The trained IQN run a new run starts from ("" = from zero)."""
+    fits = lambda d: (d / "champion.pt").exists() and (C._read(d / "iqn.json").get("net") or {}).get("arch") != "iqn2"
+    runs = [r for r in C.list_runs() if fits(C.ROOT / "runs" / r["name"])][:9] if cfg["algo"] == "iqn" else []
+    if not runs:
+        return ""
+    print("\nThe new run can start from an AI that already drives:")
+    for i, r in enumerate(runs, 1):
+        print(f"  {i}. {r['name']}" + (f" (map {r['map_name']})" if r["map_name"] else ""))
+    a = ask("Start from which one? (Enter = from zero): ").strip()
+    return runs[int(a) - 1]["name"] if a.isdigit() and 1 <= int(a) <= len(runs) else ""
+
+
 def write_config(new):
     no_training()
     cfg = C._read_config() if C.CONFIG_PATH.exists() else {}
@@ -332,12 +345,14 @@ def setup(text, ask=input):
             break
         else:
             print("No usable record: the map is set up without one. The AI then has no target line.")
-    new.update(run=run, run_type=C.DEFAULTS["run_type"])
+    new.update(run=run, run_type=C.DEFAULTS["run_type"], iqn_warm_run=pick_start(cfg, ask) if last is None else "")
     write_config(new)
     print("\nReady to train:")
     for k in ("run", "map", "pb_file", "pb_seconds", "max_lap_seconds"):
         if k in new:
             print(f"  {k}: {new[k] or '(none)'}")
+    if last is None:
+        print(f"  starts from: {new['iqn_warm_run'] or 'zero'}")
     with socket.socket() as s:
         s.settimeout(0.5)
         if s.connect_ex(("127.0.0.1", 8765)) == 0:

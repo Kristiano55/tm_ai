@@ -429,6 +429,42 @@ def algo_conflict(cfg, run_dir):
     return None
 
 
+WARM_STEPS = 3_000_000    # a run started from another run's network begins here in the schedules (LR, random actions)
+
+
+def warm_from_iqn(cfg, run_dir):
+    """New IQN v1 run with iqn_warm_run naming an IQN run: start from that run's champion network (weights + input
+    statistics) and its iqn.json (layout + learning rules). It is saved as this run's latest.pt, so the normal resume
+    does the rest: fresh optimizer, replay refill, LR 5e-5 and few random actions from the first step (LR 1e-3 and
+    random driving would wipe out what it knows). A PPO run in iqn_warm_run keeps its old meaning. Returns cfg."""
+    run_dir, name = Path(run_dir), cfg.get("iqn_warm_run", "")
+    if cfg.get("algo") != "iqn" or not name or (cfgmod.has_model(run_dir) and cfg.get("resume", True)):
+        return cfg
+    src = cfgmod.find_run(name)
+    if src is not None and (src / "champion.zip").exists():
+        return cfg
+    pt = next((src / f for f in ("champion.pt", "latest.pt") if (src / f).exists()), None) if src is not None else None
+    meta = T.read_json(src / "iqn.json") if pt else {}
+    why = (f"there is no trained run '{name}'" if not meta else
+           f"'{src.name}' is an IQN v2 run, its network doesn't fit" if (meta.get("net") or {}).get("arch") == "iqn2" else
+           f"'{run_dir.name}' already has a trained network, use a new run name" if cfgmod.has_model(run_dir) else "")
+    if why:
+        raise SystemExit(f"Can't start from another run (setting 'Start from run'): {why}. Nothing was changed.")
+    sd = torch.load(pt, map_location="cpu")
+    sd = sd if pt.name == "champion.pt" else sd.get("ema") or sd["net"]
+    if "norm.var" in sd:
+        # inputs that never changed on the old map (surfaces it doesn't have) kept their random start weights: neutral
+        sd["body.0.weight"][:, sd["norm.var"] < 1e-6] = 0.0
+        sd["norm.count"].clamp_(max=2e7)                  # input statistics follow the new map within ~15 min
+    freeze_iqn_rewards(cfg, run_dir)                      # while the run is still new: after this it has a model
+    T.write_json(run_dir / "iqn.json", dict(meta, warm=src.name, search=True))     # search: like every new run
+    T.atomic_save(run_dir / "latest.pt", lambda p: torch.save(
+        {"net": sd, "tgt": sd, "steps": WARM_STEPS, "learner": meta.get("learner", "classic")}, p))
+    T.say(f"New run '{run_dir.name}' starts from the network of '{src.name}' ({pt.name}), with its steering levels and "
+          f"learning rules. Its step count starts at {WARM_STEPS:,}, so it learns gently from the start.")
+    return dict(cfg, resume=True)
+
+
 def iqn2_rules(cfg):
     """IQN v2 keeps the target still: no section fallback, no own-line switching, no laps cut behind the ghost."""
     return dict(cfg, sec_fallback=False, own_line_s=0.0, cut_behind_s=0.0)
@@ -1239,7 +1275,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                     if d.get("learner", "classic") != learner:   # never Adam state into RAdam (or back)
                         T.say(f"IQN: the saved optimizer belongs to the {d.get('learner', 'classic')} learner; "
                               f"starting a fresh {learner} optimizer")
-                    else:
+                    elif "opt" in d:                         # not there in a run just started from another run
                         try:
                             opt.load_state_dict(d["opt"])
                         except Exception as e:
@@ -1302,6 +1338,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                                             "surf_more": bool(cfg.get("_surf2", False)),
                                             "grip": bool(cfg.get("_grip", False)),
                                             "learner": learner,
+                                            **({"warm": meta["warm"]} if resumed and meta.get("warm") else {}),
                                             **({"search": True} if cfg.get("_iqn_search_on") else {}),
                                             **({"mr_end": float(cfg["_iqn_mr_end"])} if cfg.get("_iqn_mr_end") else {}),
                                             **({"net": cfg["_net"]} if cfg.get("_net") else {})})
@@ -1362,6 +1399,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
         # blow-up guard: window mean losses (WIN updates each), CPU snapshots every 10 healthy windows.
         # shortcut: st["lr_scale"] is not saved in latest.pt, a resume learns at full speed again
         guard, WIN = bool(cfg.get("iqn_blowup_guard", True)), 700
+        guard_from = 2e6 + (WARM_STEPS if resumed and meta.get("warm") else 0)      # a new map: early swings again
         hist, snaps, lsum, ln, last_blow = [], [], torch.zeros((), device=dev), 0, 0.0
         st["lr_scale"] = 1.0
         nets = {"net": net, "tgt": tgt, **({"ema": ema} if ema is not None else {})}
@@ -1405,7 +1443,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
             if guard:
                 lsum += loss.detach().float()
                 ln += 1
-            if guard and ln == WIN and steps < 2e6:          # early learning swings are normal (caelid_9 too)
+            if guard and ln == WIN and steps < guard_from:          # early learning swings are normal (caelid_9 too)
                 ln = 0
                 lsum.zero_()
             elif guard and ln == WIN:
@@ -1481,6 +1519,7 @@ def train(cfg):
     why = algo_conflict(cfg, run_dir) if cfg.get("resume", True) else None
     if why:
         raise SystemExit(why)
+    cfg = warm_from_iqn(cfg, run_dir)
     if cfg["algo"] == "iqn2":
         cfg = iqn2_rules(cfg)
         freeze_iqn2_rewards(run_dir)

@@ -50,7 +50,7 @@ DEFAULTS = {
     "iqn_rollback": False,          # IQN: roll back to the champion after bad tests (PPO always can)
     "iqn_device": "auto",           # IQN learner: "auto" (GPU if PyTorch sees one), "cpu" or "cuda"; driving stays on CPU
     "lidar_every": 1,               # 1 = lidar scan every step; 2 = every other step (reuses the last scan)
-    "iqn_warm_run": "",
+    "iqn_warm_run": "",        # NEW IQN runs: start from the network of this IQN run (any map); a PPO run: its champion fills the replay first; empty = off
     "sec_fallback": True,           # with a PB/WR target line: sections where most laps fail use the AI's own route             # IQN: fill the replay memory with laps of this PPO run's champion first (empty = off)
     "test_tries_close": 8,     # ... and this many once the champion is within test_close_s of your PB
     "test_close_s": 0.5,

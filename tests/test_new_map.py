@@ -92,6 +92,15 @@ rd.mkdir()
 c = go(5000, "1")
 assert (c["run"], c["pb_file"], c["pb_seconds"]) == ("R1", "p.txt", 4.5), c
 
+assert c["iqn_warm_run"] == ""
+START["algo"] = "iqn"                                # a new run can start from a trained IQN run
+(rd / "champion.pt").write_bytes(b"x")
+C.CONFIG_PATH.write_text(json.dumps(START), encoding="utf-8")
+N.setup("5", ask=lambda q: "1" if "Start from" in q else "")
+c = json.loads(C.CONFIG_PATH.read_text(encoding="utf-8"))
+assert c["iqn_warm_run"] == "R1" and c["run"] != "R1", c
+assert go(5000)["iqn_warm_run"] == ""
+
 (rd / "status.json").write_text(json.dumps({"state": "running", "heartbeat": time.time()}))
 try:
     go(5000)

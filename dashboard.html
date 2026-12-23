@@ -311,7 +311,7 @@ const I={step:1}, F={
  iqn_eps_mid_steps:['... at step','Step count of the middle random share.','number',{min:0,max:1e10,...I,iqn:1}],
  iqn_eps_end:['Random share (end)','Final random-action share.','number',{min:0,max:1,step:'any',iqn:1}],
  iqn_eps_end_steps:['... at step','Step count of the final random share.','number',{min:0,max:1e10,...I,iqn:1}],
- iqn_warm_run:['Warm start run','Fill the replay memory from this PPO run\'s champion first. Empty = off.','text',{iqn:1}],
+ iqn_warm_run:['Start from run','A new run starts with what this trained IQN run learned, from any map, instead of from zero. Runs that already have a network ignore it. If it names a PPO run, that run\'s champion drives the first 50k steps instead. Empty = off.','text',{iqn:1}],
  curriculum_p:['Curriculum starts','When laps from the start line keep failing before one checkpoint (less than 30 % get past it for 10 min), this share of the laps that would start at the start line begin right before that checkpoint instead. Each time half of them get through, the start moves one start point back, until laps start at the start line again. Once enough laps finish, a run with a PB file practises the end of the map from the PB\'s own speed the same way: the start moves back each time half of those laps finish within 0.4 s of the PB. 0 = off. IQN only.','number',{min:0,max:0.9,step:'any',iqn:1}],
  iqn_mid_start_p:['PB/WR starts','Share of IQN laps that start along your PB/WR or the champion lap.','number',{min:0,max:1,step:'any',iqn:1}],
  iqn_gas_brake:['Gas + brake mode (IQN)','IQN: a 4th throttle choice, gas and brake together. NEW IQN runs only: an existing IQN run keeps its layout (IQN checkpoints can\'t be converted).','checkbox',{iqn:1}],
@@ -338,7 +338,7 @@ const I={step:1}, F={
  reward_v:['Reward layout version','Internal (config migration); not editable.','hidden'],
 };
 const SECTIONS=[
- ['run','Run & map',['run','run_type','map','pb_seconds','pb_file','resume','base_from']],
+ ['run','Run & map',['run','run_type','map','pb_seconds','pb_file','resume','base_from','iqn_warm_run']],
  ['cars','Cars & speed',['envs','ticks_per_step','time_limit_min','max_lap_seconds','lidar_every']],
  ['rew','Rewards',['w_progress','w_time','w_checkpoint','w_finish','w_stuck','w_offzone','ghost_weight','ghost_window_s','w_hit','w_hit_ramp']],
  ['tests','Champion tests',['test_every_laps','test_tries','test_tries_close','stop_at_pb','test_close_s','rollback_after','rollback_margin_s','promote_min_finish','promote_margin_ms','target_check','collapse_guard']],
@@ -347,7 +347,7 @@ const SECTIONS=[
  ['base','Base driver',['base_name','map_pool','pool_rotate_laps','pool_cars','progress_norm_m']],
  ['hub','Sharing (hub)',['github_user','github_token','maps_folder','hub_repo','hub_index_url','hub_benchmark_url']],
  ['note','Notifications',['discord_webhook','discord_every_min']],
- ['adv','Advanced',['algo','extra_obs','steer_mode','minirace_s','iqn_minirace_end_s','iqn_reuse','iqn_buffer','iqn_resume_fill','iqn_learner','iqn_lr_hold_m','iqn_adapt','iqn_nstep','progress_on_line_only','fall_end_s','iqn_kick_flat_min','iqn_eps_full_steps','iqn_eps_mid','iqn_eps_mid_steps','iqn_eps_end','iqn_eps_end_steps','iqn_warm_run','iqn_mid_start_p','curriculum_p','iqn_gas_brake','iqn_steer_levels','iqn_greedy_share','iqn_risk_laps','iqn_search_cars','iqn_search_tries','iqn_search_slide','iqn_search_s','iqn_burst','iqn_gamma_max','iqn_horizon','iqn_rewards','iqn_net','iqn_amp','iqn_act_taus','iqn_ghost_inputs','iqn_per','iqn_blowup_guard','iqn_ema','iqn_rollback','iqn_device','cam_w','cam_h','cam_fov','iqn2_actions','iqn2_head','frontier_p','reward_v']],
+ ['adv','Advanced',['algo','extra_obs','steer_mode','minirace_s','iqn_minirace_end_s','iqn_reuse','iqn_buffer','iqn_resume_fill','iqn_learner','iqn_lr_hold_m','iqn_adapt','iqn_nstep','progress_on_line_only','fall_end_s','iqn_kick_flat_min','iqn_eps_full_steps','iqn_eps_mid','iqn_eps_mid_steps','iqn_eps_end','iqn_eps_end_steps','iqn_mid_start_p','curriculum_p','iqn_gas_brake','iqn_steer_levels','iqn_greedy_share','iqn_risk_laps','iqn_search_cars','iqn_search_tries','iqn_search_slide','iqn_search_s','iqn_burst','iqn_gamma_max','iqn_horizon','iqn_rewards','iqn_net','iqn_amp','iqn_act_taus','iqn_ghost_inputs','iqn_per','iqn_blowup_guard','iqn_ema','iqn_rollback','iqn_device','cam_w','cam_h','cam_fov','iqn2_actions','iqn2_head','frontier_p','reward_v']],
 ];
 let DEF={}, BASE={}, WMETA=[], LINES={}, cfgLoaded=false, DIRTY=false, BAD=new Set();
 const meta=k=>{const f=F[k]||[k,'','text'];return {k,label:f[0],hint:f[1],type:f[2],o:f[3]||{}}};
