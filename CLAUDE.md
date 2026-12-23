@@ -49,6 +49,13 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   [--runs-dir DIR]` -> per resume segment and N-min bucket: steps, no-random laps from the spawn (finished/total,
   median, p10, best), test best/median, v, value loss, marks C (promoted) K (kick) B (blow-up in train.log); settings
   that differ between the runs; median at 1h/2h/3h. Also written to runs/_timeline.txt. Judge runs by these medians.
+- `new_map.py` / `new_map.bat` — map setup (Kris asked 2026-12-23; freeze exception): paste a TMX map ID or link -> map from
+  trackmania.exchange into `maps_folder`, the record's ghost -> TICK input file (own GBX / LZO / input-bit reader, stdlib),
+  replayed in TICK and only used when the time matches to the ms -> config.json map, run, pb_file, pb_seconds (max_lap_seconds
+  if < 1.5 x the record); old config kept in `old/`. World record = trackmania.io, only after Kris typed a contact (that
+  site's API rules demand one in the User-Agent; kept in `runs/_tmio_contact.txt`; never fill one in), else the fastest of the
+  3 best TMX replays. A trained run on the map can be continued: it keeps its own map + record. Refuses while training runs.
+  Never copy GBX.NET.LZO (GPL). tests/test_new_map.py.
 - `boot.py` — light entry points of the spawned car / IQN learner processes (report import errors such as 1455).
 - `iqn.py` — Linesight-style learner: IQN (dueling, 64-dim cos embedding, N=8/K=32, kappa 5e-3), replay buffer
   (float16), 3-step returns, 7 s **mini-races** (time-left input appended, random per sample, gamma 0.999 -> 1),
