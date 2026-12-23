@@ -68,11 +68,11 @@ DEFAULTS = {
     "mid_jitter_s": 0.5,       # mid-track starts: drive 0..N s of noisy last action after the restore (0 = exact snapshot)
     "mid_jitter_steer": 25.0,  # steering noise of that shake (std, of 127)
     "mid_start_every_s": 2.0,  # spacing of those start points along the champion lap, seconds     # rebuild the reference line + ghost when the champion beats it by this much (0 = never)
-    "run_type": "map",         # "map" = one map (run folder runs/<run>), "base" = shared driver over map_pool
+    "run_type": "map",         # "map" = one map (run folder runs/<run>), "base" = one AI for all maps in map_pool
     "base_name": "base",       # base runs live in runs/_base/<base_name>/ (one sub-folder per pool map)
     "map_pool": [],            # [{"map": path, "pb_file": path or "", "pb_seconds": 0}, ...]
-    "pool_rotate_laps": 20,    # base: a car moves to another pool map every N laps (if more maps than cars)
-    "progress_norm_m": 1000,   # base (and runs started from a base): progress pays as if every lap were this long
+    "pool_rotate_laps": 20,    # PPO base: a car moves to another pool map every N laps (if more maps than cars)
+    "progress_norm_m": 1000,   # PPO base (and runs started from a base): progress pays as if every lap were this long
     "base_from": "",           # map run: start from this base model (name in runs/_base); empty = off
     "pool_cars": 1,            # map run with a map pool: cars that keep driving pool maps (no forgetting); 0 = off
     "hub_index_url": "https://kristiano55.github.io/tm_ai-brains/index.json",   # public brain hub index
@@ -487,6 +487,25 @@ def map_slug(path):
             stem = stem[: -len(ext)]
     clean = "".join(c if c.isalnum() or c in "-_" else "_" for c in stem)[:40].strip("_") or "map"
     return f"{clean}_{hashlib.sha1(str(path).encode('utf-8')).hexdigest()[:6]}"
+
+
+def base_conflict(cfg):
+    """Why this base run can't start with these settings, or None."""
+    d = base_dir(cfg["base_name"])
+    if not cfg["map_pool"]:
+        return "Add maps to the map pool first (Settings, or new_map.bat)."
+    if cfg["algo"] == "iqn2":
+        return "One AI for many maps works with IQN or PPO, not with IQN v2."
+    if (d / ("latest.zip" if cfg["algo"] == "iqn" else "latest.pt")).exists():
+        return (f"'{d.name}' was trained with {'PPO' if cfg['algo'] == 'iqn' else 'IQN'}: choose that algorithm or another "
+                "base name. Nothing was changed.")
+    return None
+
+
+def play_entry(cfg):
+    """Base run: the pool map to play = the map in Settings when it is in the pool, else the first one."""
+    pool = cfg["map_pool"]
+    return next((e for e in pool if e["map"].lower() == str(cfg["map"]).lower()), pool[0] if pool else None)
 
 
 def map_cfg(cfg, entry, pnorm=0, pool=False):

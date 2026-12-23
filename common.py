@@ -271,8 +271,16 @@ def onehot_ids(kind, ids, valid=None):
     return out.ravel()
 
 
+ABOUT = [""]
+
+
+def about(slug=None):
+    """Runs over several maps: the messages of this process name this map from now on (None = no map)."""
+    ABOUT[0] = f"{slug.rsplit('_', 1)[0]}: " if slug else ""
+
+
 def say(msg):
-    print(time.strftime("%H:%M:%S ") + msg, flush=True)
+    print(time.strftime("%H:%M:%S ") + ABOUT[0] + msg, flush=True)
 
 
 class file_lock:

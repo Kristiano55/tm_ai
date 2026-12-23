@@ -54,56 +54,72 @@ C.ROOT, C.CONFIG_PATH, N.CONTACT = tmp, tmp / "config.json", tmp / "runs" / "con
 (tmp / "runs").mkdir()
 START = {"map": "old", "run": "old", "pb_file": "old.txt", "pb_seconds": 9.0, "maps_folder": str(tmp / "maps"), "envs": 3,
          "max_lap_seconds": 6}
-MAP = b"GBX map UID1"
+MAP = b"GBX map UID5"
 
 
 def web(url, ua=N.UA):
     assert "trackmania.exchange" in url, url         # trackmania.io never without a contact
     if "/api/maps" in url:
-        return json.dumps({"Results": [{"MapId": 5, "MapUid": "UID1", "Name": "My: map", "MapType": "TM_Race",
-                                        "VehicleName": "CarSport"}]}).encode()
+        i = int(url.split("id=")[1].split("&")[0])
+        return json.dumps({"Results": [{"MapId": i, "MapUid": f"UID{i}", "Name": "My: map" if i == 5 else f"Map {i}",
+                                        "MapType": "TM_Race", "VehicleName": "CarSport"}] if i < 90 else []}).encode()
     if "/api/replays" in url:
         return json.dumps({"Results": [{"ReplayId": 1, "ReplayTime": 5000, "HasFile": True, "User": {"Name": "a/b"}}]}).encode()
-    return MAP if "/mapgbx/5" in url else G
+    return b"GBX map UID" + url.split("/mapgbx/")[1].encode() if "/mapgbx/" in url else G
 
 
-def go(ms, answer=""):
-    C.CONFIG_PATH.write_text(json.dumps(START), encoding="utf-8")
+def go(ms, ids="5", start=None):
+    if start is not None:
+        C.CONFIG_PATH.write_text(json.dumps(start), encoding="utf-8")
     N.get, N.replay_ms = web, lambda *a: ms
-    N.setup("5", ask=lambda q: answer if "Number" in q else "")
+    N.setup(ids, ask=lambda q: "")
     return json.loads(C.CONFIG_PATH.read_text(encoding="utf-8"))
 
 
-c = go(5000)
+names = lambda c: [Path(e["map"]).name for e in c["map_pool"]]
+c = go(5000, start=START)
 assert (c["run"], c["pb_seconds"], c["max_lap_seconds"], c["envs"]) == ("My_ map", 5.0, 8, 3), c
+assert (c["run_type"], c["algo"], c["base_name"], names(c)) == ("base", "iqn", "universal", ["My_ map.Map.Gbx"]), c
 assert Path(c["map"]).read_bytes() == MAP and Path(c["pb_file"]).read_text().startswith("0 seed 77")
+assert c["map_pool"] == [{k: c[k] for k in ("map", "pb_file", "pb_seconds")}]
+c = go(5000, "6, https://trackmania.exchange/mapshow/7 5 99 abc")          # several; the ones that don't work are skipped
+assert names(c) == ["My_ map.Map.Gbx", "Map 6.Map.Gbx", "Map 7.Map.Gbx"], c
+assert C.coerce(c)["map_pool"] == c["map_pool"]
+before = C.CONFIG_PATH.read_bytes()
+for bad in ("99", "abc", ""):
+    try:
+        go(5000, bad)
+        raise SystemExit(f"accepted {bad!r}")
+    except N.Stop:
+        assert C.CONFIG_PATH.read_bytes() == before
 for wrong in (5010, None):                           # TICK drives another time: never used as the record
-    c = go(wrong)
+    c = go(wrong, start=START)
     assert c["pb_file"] == "" and c["pb_seconds"] == 0, c
-assert [json.loads(f.read_text()) for f in (tmp / "old").glob("*.json")][0] == START   # same second = one backup
+assert START in [json.loads(f.read_text()) for f in (tmp / "old").glob("*.json")]
 Path(c["map"]).write_bytes(b"another map")           # a different file of that name is kept
-assert go(5000)["map"].endswith("My_ map (2).Map.Gbx") and Path(c["map"]).read_bytes() == b"another map"
+assert go(5000, start=START)["map"].endswith("My_ map (2).Map.Gbx") and Path(c["map"]).read_bytes() == b"another map"
 
-rd = tmp / "runs" / "R1"                             # continuing a run keeps the map + record it was trained with
-rd.mkdir()
-(rd / "latest.pt").write_bytes(b"x")
-(rd / "map_info.json").write_text(json.dumps({"uid": "UID1"}))
-(rd / "events.jsonl").write_text(json.dumps({"k": "start", "cfg": {"map": c["map"], "pb_file": "p.txt", "pb_seconds": 4.5}}) + "\n")
-c = go(5000, "1")
-assert (c["run"], c["pb_file"], c["pb_seconds"]) == ("R1", "p.txt", 4.5), c
-
-assert c["iqn_warm_run"] == ""
-START["algo"] = "iqn"                                # a new run can start from a trained IQN run
-(rd / "champion.pt").write_bytes(b"x")
-C.CONFIG_PATH.write_text(json.dumps(START), encoding="utf-8")
-N.setup("5", ask=lambda q: "1" if "Start from" in q else "")
-c = json.loads(C.CONFIG_PATH.read_text(encoding="utf-8"))
-assert c["iqn_warm_run"] == "R1" and c["run"] != "R1", c
-assert go(5000)["iqn_warm_run"] == ""
+# the maps trained on before are in the list from the first time on, each with its fastest record
+(tmp / "slow.txt").write_text("0 accel 1"), (tmp / "fast.txt").write_text("0 accel 1")
+for run, uid, pb, sec, mp in (("A1", "UIDA", "slow.txt", 4.5, "a.Map.Gbx"), ("A2", "UIDA", "fast.txt", 0, "a.Map.Gbx"),
+                              ("B", "UIDB", "gone.txt", 3, "b.Map.Gbx"), ("C", "UID8", "slow.txt", 7, "c.Map.Gbx")):
+    rd = tmp / "runs" / run
+    rd.mkdir()
+    (tmp / mp).write_bytes(b"map")
+    (rd / "map_info.json").write_text(json.dumps({"uid": uid}))
+    (rd / "pb_trace.json").write_text(json.dumps({"ms": 4100}))
+    (rd / "events.jsonl").write_text(json.dumps({"k": "start", "cfg": {"map": str(tmp / mp), "pb_file": str(tmp / pb),
+                                                                        "pb_seconds": sec}}) + "\n")
+c = go(5000, "8 5", start=START)                     # map 8 is one of them: not downloaded again
+assert sorted(names(c)) == ["My_ map (2).Map.Gbx", "a.Map.Gbx", "c.Map.Gbx"], c
+assert next(e for e in c["map_pool"] if e["map"].endswith("a.Map.Gbx"))["pb_seconds"] == 4.1, c
+assert c["max_lap_seconds"] == 11, c
+(tmp / "runs" / "My_map").mkdir()
+assert go(5000, start=START)["run"] == "My_ map_2"   # Run type "One map" would never continue another run by accident
 
 (rd / "status.json").write_text(json.dumps({"state": "running", "heartbeat": time.time()}))
 try:
-    go(5000)
+    go(5000, start=START)
     raise SystemExit("changed the settings during training")
 except N.Stop:
     assert json.loads(C.CONFIG_PATH.read_text()) == START

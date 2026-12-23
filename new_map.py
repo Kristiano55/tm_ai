@@ -1,5 +1,5 @@
-"""Set up training on a new map: paste a Trackmania Exchange (TMX) map ID, and this downloads the map and its record,
-turns the record's inputs into a TICK input file (checked by replaying it) and fills them in in config.json.
+"""Add maps to the one AI that learns every map: paste Trackmania Exchange (TMX) map IDs, and this downloads each map and
+its record, turns the record's inputs into a TICK input file (checked by replaying it) and fills them in in config.json.
 Start: new_map.bat. The record is only used like any PB file (target line, ghost, practice starts), never imitated."""
 import json
 import math
@@ -239,43 +239,27 @@ def replay_ms(cfg, map_file, inputs):
         env.close()
 
 
-def pick_run(uid, name, ask):
-    """(run name, last start settings of the run to continue or None)."""
-    old = [r for r in C.list_runs() if r["uid"] == uid and r["has_model"]]
-    if old:
-        print("\nYou already trained on this map:")
-        for i, r in enumerate(old, 1):
-            best = f"champion {r['champion_ms'] / 1000:.3f} s" if r["champion_ms"] else "no champion yet"
-            print(f"  {i}. {r['name']} ({best})")
-        a = ask("Number to continue that run, Enter for a new run: ").strip()
-        if a.isdigit() and 1 <= int(a) <= len(old):
-            r, cfg = old[int(a) - 1], {}
-            for line in open(C.ROOT / "runs" / r["name"] / "events.jsonl", encoding="utf-8", errors="replace"):
-                if '"start"' in line:
-                    try:
-                        e = json.loads(line)
-                    except ValueError:
-                        continue
-                    cfg = e.get("cfg") or cfg if e.get("k") == "start" else cfg
-            return r["name"], cfg
-    n, run = 1, name
-    while C.find_run(run):
-        n += 1
-        run = f"{name}_{n}"
-    return run, None
-
-
-def pick_start(cfg, ask):
-    """The trained IQN run a new run starts from ("" = from zero)."""
-    fits = lambda d: (d / "champion.pt").exists() and (C._read(d / "iqn.json").get("net") or {}).get("arch") != "iqn2"
-    runs = [r for r in C.list_runs() if fits(C.ROOT / "runs" / r["name"])][:9] if cfg["algo"] == "iqn" else []
-    if not runs:
-        return ""
-    print("\nExperiment: the new run can start from an AI you already trained. Not proven to be faster than from zero:")
-    for i, r in enumerate(runs, 1):
-        print(f"  {i}. {r['name']}" + (f" (map {r['map_name']})" if r["map_name"] else ""))
-    a = ask("Start from which one? (Enter = from zero): ").strip()
-    return runs[int(a) - 1]["name"] if a.isdigit() and 1 <= int(a) <= len(runs) else ""
+def trained_maps():
+    """{map UID: pool entry} of every map a run was trained on, if its map and record files are still there. More than
+    one record for a map: the fastest."""
+    out = {}
+    for r in C.list_runs():
+        d, cfg = C.ROOT / "runs" / r["name"], {}
+        if not r["uid"] or not (d / "events.jsonl").exists():
+            continue
+        for line in open(d / "events.jsonl", encoding="utf-8", errors="replace"):
+            if '"start"' in line:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                cfg = e.get("cfg") or cfg if e.get("k") == "start" else cfg
+        e = {"map": cfg.get("map") or "", "pb_file": cfg.get("pb_file") or "",
+             "pb_seconds": cfg.get("pb_seconds") or (C._read(d / "pb_trace.json").get("ms") or 0) / 1000}
+        if (e["pb_seconds"] and Path(e["map"]).is_file() and Path(e["pb_file"]).is_file()
+                and e["pb_seconds"] < out.get(r["uid"], e | {"pb_seconds": 1e9})["pb_seconds"]):
+            out[r["uid"]] = e
+    return out
 
 
 def write_config(new):
@@ -293,76 +277,92 @@ def write_config(new):
     tmp.replace(C.CONFIG_PATH)
 
 
-def setup(text, ask=input):
-    no_training()
-    cfg = C.load()
-    m = map_info(map_id(text))
+def fetch(cfg, m, ask):
+    """Download a map + its record -> pool entry {map, pb_file, pb_seconds}."""
     name, uid = safe(m["Name"]), m["MapUid"]
-    print(f"Map: {m['Name']}")
-    if m.get("VehicleName") != "CarSport":
-        print(f"Note: this map starts with the {m.get('VehicleName')}, the AI was only ever tried with the normal car.")
-    run, last = pick_run(uid, name, ask)
-    if last is not None and Path(last.get("map", "")).is_file():   # its own map + record: a new line could upset it
-        new = {k: last[k] for k in ("map", "pb_file", "pb_seconds", "max_lap_seconds") if k in last}
-        print(f"Continuing {run} with the map and record it was trained with.")
-    else:
-        data = get(f"{TMX}/mapgbx/{m['MapId']}")
-        if data[:3] != b"GBX" or uid.encode() not in data[:20000]:
-            raise Stop("The downloaded file is not this map. Nothing was changed.")
-        folder = Path(cfg["maps_folder"] or Path.home() / "Documents" / "Trackmania" / "Maps")
-        mf = put(folder, name, ".Map.Gbx", data)
-        print(f"Saved {mf}")
-        new = {"map": str(mf), "pb_file": "", "pb_seconds": 0.0}
-        wr = world_record(uid, ask)
-        tries = [(*wr, "world record")] if wr else []
+    data = get(f"{TMX}/mapgbx/{m['MapId']}")
+    if data[:3] != b"GBX" or uid.encode() not in data[:20000]:
+        raise Stop("The downloaded file is not this map.")
+    folder = Path(cfg["maps_folder"] or Path.home() / "Documents" / "Trackmania" / "Maps")
+    mf = put(folder, name, ".Map.Gbx", data)
+    print(f"Saved {mf}")
+    wr = world_record(uid, ask)
+    tries = [(*wr, "world record")] if wr else []
+    try:
+        tries += [(*r, "Trackmania Exchange replay") for r in tmx_replays(m["MapId"])]
+    except (ConnectionError, ValueError, KeyError) as e:
+        print(f"Could not list the replays on Trackmania Exchange ({str(e)[:120]}).")
+    for who, ms, load, what in tries:
         try:
-            tries += [(*r, "Trackmania Exchange replay") for r in tmx_replays(m["MapId"])]
-        except (ConnectionError, ValueError, KeyError) as e:
-            print(f"Could not list the replays on Trackmania Exchange ({str(e)[:120]}).")
-        for who, ms, load, what in tries:
-            try:
-                txt = next((t for g, t in ghosts(load()) if g == ms), None)
-                if txt is None:
-                    raise ValueError(f"no ghost of {ms / 1000:.3f} s in the file")
-                pf = put(folder, f"{name}_{safe(who)}_{ms / 1000:.3f}", "_inputs.txt", txt.encode())
-                print(f"Replaying the {what} by {who} ({ms / 1000:.3f} s) in TICK ...")
-                got = replay_ms(cfg, mf, pf)
-            except Exception as e:                  # a bad record must not stop the map setup
-                print(f"The {what} by {who} can't be used: {str(e)[:160]}")
-                continue
-            if got != ms:
-                print(f"The {what} by {who} can't be used: TICK gets "
-                      f"{f'{got / 1000:.3f} s' if got else 'no finish'} instead of {ms / 1000:.3f} s.")
-                continue
-            print(f"Exact match: {ms / 1000:.3f} s.")
-            if wr and what != "world record":
-                print(f"This is not the world record: {(ms - wr[1]) / 1000:.3f} s slower.")
-            elif not wr:
-                print("This is the best replay on Trackmania Exchange; the real world record may be faster.")
-            new.update(pb_file=str(pf), pb_seconds=ms / 1000)
-            if cfg["max_lap_seconds"] < 1.5 * ms / 1000:
-                new["max_lap_seconds"] = math.ceil(1.5 * ms / 1000)
-            break
-        else:
-            print("No usable record: the map is set up without one. The AI then has no target line.")
-    new.update(run=run, run_type=C.DEFAULTS["run_type"], iqn_warm_run=pick_start(cfg, ask) if last is None else "")
-    write_config(new)
-    print("\nReady to train:")
-    for k in ("run", "map", "pb_file", "pb_seconds", "max_lap_seconds"):
-        if k in new:
-            print(f"  {k}: {new[k] or '(none)'}")
+            txt = next((t for g, t in ghosts(load()) if g == ms), None)
+            if txt is None:
+                raise ValueError(f"no ghost of {ms / 1000:.3f} s in the file")
+            pf = put(folder, f"{name}_{safe(who)}_{ms / 1000:.3f}", "_inputs.txt", txt.encode())
+            print(f"Replaying the {what} by {who} ({ms / 1000:.3f} s) in TICK ...")
+            got = replay_ms(cfg, mf, pf)
+        except Exception as e:                  # a bad record must not stop the map setup
+            print(f"The {what} by {who} can't be used: {str(e)[:160]}")
+            continue
+        if got != ms:
+            print(f"The {what} by {who} can't be used: TICK gets "
+                  f"{f'{got / 1000:.3f} s' if got else 'no finish'} instead of {ms / 1000:.3f} s.")
+            continue
+        print(f"Exact match: {ms / 1000:.3f} s.")
+        if wr and what != "world record":
+            print(f"This is not the world record: {(ms - wr[1]) / 1000:.3f} s slower.")
+        elif not wr:
+            print("This is the best replay on Trackmania Exchange; the real world record may be faster.")
+        return {"map": str(mf), "pb_file": str(pf), "pb_seconds": ms / 1000}
+    print("No usable record: the map is added without one. The AI then has no target line there.")
+    return {"map": str(mf), "pb_file": "", "pb_seconds": 0.0}
+
+
+def setup(text, ask=input):
+    """Add the maps (IDs or links, separated by spaces) to the one AI that learns every map; nothing else to choose."""
+    no_training()
+    cfg, old, last = C.load(), trained_maps(), None
+    pool = {e["map"]: e for e in cfg["map_pool"] or old.values()}
+    if pool and not cfg["map_pool"]:
+        print(f"The {len(pool)} maps you already trained on, with a record, are in its list too.")
+    for t in re.split(r"[\s,;]+", text.strip()):
+        try:
+            m = map_info(map_id(t))
+            print(f"\nMap: {m['Name']}")
+            if m.get("VehicleName") != "CarSport":
+                print(f"Note: this map starts with the {m.get('VehicleName')}, the AI was only ever tried with the normal car.")
+            e = next((e for e in pool.values() if e["pb_file"] and C.map_uid_for(e["map"]) == m["MapUid"]), None) \
+                or old.get(m["MapUid"])
+            if e:
+                print(f"You already have this map with a record of {e['pb_seconds']:.3f} s.")
+            last = e or fetch(cfg, m, ask)
+            pool[last["map"]], name = last, safe(m["Name"])
+        except (Stop, ConnectionError) as e:
+            print(f"{t}: {e}")
     if last is None:
-        print(f"  starts from: {new['iqn_warm_run'] or 'zero'}")
+        raise Stop("Nothing was changed.")
+    n, run = 1, name                                 # for a run on this map alone (Run type: One map)
+    while C.find_run(run):
+        n += 1
+        run = f"{name}_{n}"
+    ai = cfg["base_name"] if cfg["run_type"] == "base" and cfg["algo"] == "iqn" else "universal"
+    need = math.ceil(1.5 * max(e["pb_seconds"] for e in pool.values()))
+    write_config({**last, "run": run, "run_type": "base", "algo": "iqn", "base_name": ai,
+                  "map_pool": list(pool.values()), "max_lap_seconds": max(cfg["max_lap_seconds"], need)})
+    print(f"\nReady to train: one AI ('{ai}') that learns these {len(pool)} maps together:")
+    for e in pool.values():
+        print(f"  {Path(e['map']).name.removesuffix('.Map.Gbx')}: "
+              + (f"record {e['pb_seconds']:.3f} s" if e["pb_file"] else "no record"))
+    print("A new map is first driven without any training on it, so you can see how well the AI copes with it.")
     with socket.socket() as s:
         s.settimeout(0.5)
         if s.connect_ex(("127.0.0.1", 8765)) == 0:
-            print("\nThe dashboard is open: reload it (F5) before you press Save or Start, or it puts the old map back.")
+            print("\nThe dashboard is open: reload it (F5) before you press Save or Start, or it puts the old maps back.")
         else:
             print("\nOpen the dashboard (start_dashboard.bat) and press Start.")
 
 
 def main():
-    text = " ".join(sys.argv[1:]) or input("Trackmania Exchange map ID or link: ")
+    text = " ".join(sys.argv[1:]) or input("Trackmania Exchange map ID or link (more maps: put a space in between): ")
     try:
         setup(text)
     except (Stop, ConnectionError) as e:

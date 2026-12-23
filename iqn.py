@@ -18,6 +18,7 @@ import os
 import time
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import torch
@@ -438,9 +439,11 @@ def warm_from_iqn(cfg, run_dir):
     does the rest: fresh optimizer, replay refill, LR 5e-5 and few random actions from the first step (LR 1e-3 and
     random driving would wipe out what it knows). A PPO run in iqn_warm_run keeps its old meaning. Returns cfg."""
     run_dir, name = Path(run_dir), cfg.get("iqn_warm_run", "")
+    if cfg.get("run_type") == "base":                         # the AI for every map starts from zero
+        return cfg
     if cfg.get("algo") != "iqn" or not name or (cfgmod.has_model(run_dir) and cfg.get("resume", True)):
         return cfg
-    src = cfgmod.find_run(name)
+    src = cfgmod.find_run(name) or (cfgmod.base_dir(name) if cfgmod.has_model(cfgmod.base_dir(name)) else None)
     if src is not None and (src / "champion.zip").exists():
         return cfg
     pt = next((src / f for f in ("champion.pt", "latest.pt") if (src / f).exists()), None) if src is not None else None
@@ -773,23 +776,49 @@ def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None, ris
     return out
 
 
+def run_lap(env, net, cfg, sd=None, steps=1e12):
+    """One lap without learning: the best action every time, or (sd) a repeatable try with 2 % random ones."""
+    rng = np.random.default_rng(sd)
+    torch.manual_seed(0 if sd is None else sd)            # IQN quantiles can be sampled: reproducible tries
+    obs, _ = env.reset()
+    done, info = False, {}
+    while not done:
+        a = choose(net, obs[None], 0.0 if sd is None else 0.02, 0.0, rng, tau_mode=act_tau_mode(cfg),
+                   tau_frac=act_frac(cfg, steps))[0]
+        obs, _, term, trunc, info = env.step(act_index(a))
+        done = term or trunc
+    return info
+
+
+def load_driver(cfg, run_dir):
+    """(cfg with the run's input layout, the network its cars drive with, its step count) from latest.pt."""
+    cfg, meta = layout_cfg(cfg, run_dir, quiet=True), T.read_json(Path(run_dir) / "iqn.json")
+    net = make_net(meta.get("net"), meta["n_in"], meta["n_act"])
+    d = torch.load(Path(run_dir) / "latest.pt", map_location="cpu")
+    load_net(net, d.get("ema") or d["net"])
+    return cfg, net, int(d.get("steps", 0))
+
+
 # --- champion tests in their own process -----------------------------------------------------------
-def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None):
+def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None, maps=None):
+    """maps (one AI for many maps): [(cfg, map folder, slug), ...] tested in turn, one map per test, each with its own
+    champion, line and ghost in its folder; no rollback (one network for all of them)."""
     NM[0] = int(cfg.get("_iqn_modes") or 3)
     torch.set_num_threads(1)
     T.raise_priority()
     run_dir = Path(run_dir)
-    best_file, events = run_dir / "best.json", run_dir / "events.jsonl"
-    line_file, line_meta = run_dir / "centerline.npy", run_dir / "centerline.json"
+    events, slug, turn = run_dir / "events.jsonl", None, 0
 
     def log(**kw):
         kw["t"] = round(time.time(), 2)
+        if slug:
+            kw["map"] = slug
         with open(events, "a", encoding="utf-8") as f:
             f.write(json.dumps(kw) + "\n")
 
     env = None
     net = make_net(cfg.get("_net"), n_in, n_act)
-    best, bad, tests = T.read_json(best_file), 0, 0
+    bad, tests = 0, 0
     to_warned = False                                 # 'test hit the lap limit' is said once
     while True:
         T.watchdog_off()                                 # waiting for the next test is not a hang (hang.txt)
@@ -798,20 +827,25 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None):
             break
         t_test = time.time()
         try:
+            if maps:                                         # the next map that has been finished at least once
+                order = [maps[(turn + k) % len(maps)] for k in range(len(maps))]
+                nxt = next((m for m in order if (Path(m[1]) / "best_run.json").exists()), None)
+                if nxt is None:
+                    continue
+                turn = maps.index(nxt) + 1
+                if nxt[2] != slug and env is not None:       # one test gym at a time
+                    env.close()
+                    env = None
+                cfg, run_dir, slug = nxt[0], Path(nxt[1]), nxt[2]
+                T.about(slug)
+            best_file = run_dir / "best.json"
+            line_file, line_meta = run_dir / "centerline.npy", run_dir / "centerline.json"
             if env is None:
                 env = T.TMEnv(cfg, run_dir, shorten=False, role="champion test")
             load_net(net, msg["sd"])
             best_try, tries = None, []
             for sd in [None] + [1000 + i for i in range(max(0, T.test_tries(cfg, run_dir) - 1))]:   # 8 when close to the PB
-                rng = np.random.default_rng(sd)
-                torch.manual_seed(0 if sd is None else sd)        # IQN quantiles are sampled: reproducible tries
-                obs, _ = env.reset()
-                done, info = False, {}
-                while not done:
-                    a = choose(net, obs[None], 0.0 if sd is None else 0.02, 0.0, rng,
-                               tau_mode=act_tau_mode(cfg), tau_frac=act_frac(cfg, msg.get("steps", 1e12)))[0]
-                    obs, _, term, trunc, info = env.step(act_index(a))
-                    done = term or trunc
+                info = run_lap(env, net, cfg, sd, msg.get("steps", 1e12))
                 tr = {"info": info, "seed": sd, "hist": list(env.hist), "acts": list(env.acts), "rec": env.g.export()}
                 tries.append(tr)
                 key = (0, info["race_ms"]) if info["finished"] else (1, -info.get("cp", 0))
@@ -848,7 +882,7 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None):
                           "for rollback. Raise 'Max lap (s)' to at least 1.3 x the champion / PB time.")
             elif champ is not None and (not fin or ms > champ + cfg["rollback_margin_s"] * 1000):
                 bad += 1
-                if cfg["iqn_rollback"] and bad >= cfg["rollback_after"] and (run_dir / "champion.pt").exists():
+                if not maps and cfg["iqn_rollback"] and bad >= cfg["rollback_after"] and (run_dir / "champion.pt").exists():
                     (run_dir / "ROLLBACK").write_text("1")
                     rolled, bad = True, 0
             else:
@@ -1514,8 +1548,21 @@ def freeze_iqn_rewards(cfg, run_dir):
     return True
 
 
+def first_drives(cfg, run_dir):
+    """One AI for many maps: every map that is new in the list is driven before any training on it (T.transfer, best of
+    3). That is the honest score of how well it copes with a map it has never seen."""
+    if not (run_dir / "latest.pt").exists() or not cfg["resume"]:
+        return
+    for e in cfg["map_pool"]:
+        if not (run_dir / "maps" / cfgmod.map_slug(e["map"])).exists():
+            try:
+                T.transfer(cfg, e["map"], e["pb_file"])
+            except Exception as ex:                        # a map that can't be opened must not stop the training here
+                T.say(f"Could not drive the new map {e['map']}: {str(ex)[:120]}")
+
+
 def train(cfg):
-    run_dir = cfgmod.run_dir(cfg)
+    run_dir, many = cfgmod.run_dir(cfg), cfg["run_type"] == "base"       # many: one network for all maps in the pool
     why = algo_conflict(cfg, run_dir) if cfg.get("resume", True) else None
     if why:
         raise SystemExit(why)
@@ -1530,8 +1577,9 @@ def train(cfg):
     torch.set_num_threads(1)                                  # driving: tiny batches, one thread is fastest
     T.raise_priority(tick_too=True)
     T.ensure_tick_services(T.say)
-    T.prepare_guide(cfg, run_dir)
-    T.own_line_update(cfg, run_dir)                          # existing runs close to their PB: own line now
+    if not many:
+        T.prepare_guide(cfg, run_dir)
+        T.own_line_update(cfg, run_dir)                      # existing runs close to their PB: own line now
     events, status_file = run_dir / "events.jsonl", run_dir / "status.json"
 
     def log(**kw):
@@ -1539,6 +1587,8 @@ def train(cfg):
         with open(events, "a", encoding="utf-8") as f:
             f.write(json.dumps(kw) + "\n")
 
+    if many:                       # these judge or change the whole network by the lap times of ONE map: off
+        cfg = dict(cfg, collapse_guard=False, iqn_adapt=False, iqn_kick_flat_min=0, stop_at_pb=False)
     guard = CollapseGuard(run_dir, cfg, log)             # collapse guard (guard.py): main process only
     t0 = time.time()
 
@@ -1577,9 +1627,20 @@ def train(cfg):
             T.say("IQN hint: this run uses checkpoint / finish / give-up bonuses (" + ", ".join(bonus) + "); the best "
                   "IQN run (caelid 45.187 s) used none of them (Linesight rewards). New IQN runs get the Linesight "
                   "rewards automatically.")
-    if T.lap_limit_warning(cfg, run_dir):
-        T.say("Warning: " + T.lap_limit_warning(cfg, run_dir))
-    pool = T.CarPool(cfg, run_dir, n_env)                     # cars in their own processes, not in lock-step
+    specs = maps = None
+    if many:
+        status("starting")                                   # first drives + PB traces can take minutes: not a freeze
+        first_drives(cfg, run_dir)
+        specs, maps = T.setup_cars(cfg, run_dir, 0)          # 0: a metre pays the same on every map, like the time cost
+    by_slug = {slug: (mc, Path(md)) for mc, md, slug in maps or [(cfg, run_dir, None)]}
+    for slug, (mc, md) in by_slug.items():
+        T.about(slug)
+        if many:
+            T.own_line_update(mc, md)
+        if T.lap_limit_warning(mc, md):
+            T.say("Warning: " + T.lap_limit_warning(mc, md))
+    T.about()
+    pool = T.CarPool(cfg, run_dir, n_env, specs)              # cars in their own processes, not in lock-step
     dim, nvec = pool.dim, pool.nvec
     n_act = int(nvec[0] * nvec[1])
     if cfg["algo"] == "iqn" and cfg.get("_iqn_net") is not None:
@@ -1658,7 +1719,7 @@ def train(cfg):
     def start_tester():
         nonlocal tester, inbox, busy
         inbox, busy = ctx.Queue(), ctx.Value("i", 0)
-        tester = ctx.Process(target=test_worker, args=(cfg, str(run_dir), n_in, n_act, inbox, busy, tstat),
+        tester = ctx.Process(target=test_worker, args=(cfg, str(run_dir), n_in, n_act, inbox, busy, tstat, maps),
                              daemon=True)
         tester.start()
 
@@ -1672,10 +1733,17 @@ def train(cfg):
     cur_ng = [False] * n_env                    # True = car i's current action is not the argmax pick
     C = {"laps": 0, "since": 0, "full": T.full_lap_done(run_dir)}
     rb, rb_steps = {}, 0
-    stuckw = T.StuckWatch()
-    tracker = T.SectionTracker(run_dir, cfg, T.n_sections(run_dir, pool.n_seg))
-    curric = T.Curriculum(run_dir, cfg)
-    ramp = T.HitRamp(run_dir, cfg)
+    watch = {}                              # per map (None = the run's own map): sections, curriculum, hit ramp, hints
+
+    def watchers(slug, n_seg):
+        if slug not in watch:
+            mc, md = by_slug[slug]
+            watch[slug] = SimpleNamespace(stuck=T.StuckWatch(), sect=T.SectionTracker(md, mc, T.n_sections(md, n_seg)),
+                                          curric=T.Curriculum(md, mc), ramp=T.HitRamp(md, mc))
+        return watch[slug]
+
+    if not many:
+        watchers(None, pool.n_seg)
     adapt = T.Adapt(run_dir, cfg)
 
     # search while training (plan docs/plans/search_update.md): the last n_s cars try several ways every 0.5 s
@@ -1738,6 +1806,7 @@ def train(cfg):
                     C["full"] = True                          # champion tests start after the first FULL finish
             log(k="lap", ms=int(info["race_ms"]) if fin else None, cp=int(info.get("cp", 0)),
                 end=info.get("end", ""), mid=1 if info.get("mid") else 0, s0=int(round(info.get("start_s", 0))),
+                **({"map": info["map"]} if many else {}),
                 x=info.get("x"), z=info.get("z"),
                 **({"ast": info["ast"]} if info.get("ast") else {}), **({"shake": info["shake"]} if info.get("shake") else {}),
                 **({"greedy": 1} if g else {}),
@@ -1778,11 +1847,13 @@ def train(cfg):
             for kk, vv in (info.get("rb") or {}).items():
                 rb[kk] = rb.get(kk, 0.0) + vv
             rb_steps += int(info.get("rsteps", 0))
-            stuckw.add(info)
-            tracker.add(info)
-            curric.add(info)
+            slug = info["map"] if many else None
+            T.about(slug)
+            w = watchers(slug, info.get("n_seg") or 1)
+            for x in (w.stuck, w.sect, w.curric, w.ramp):
+                x.add(info)
+            T.about()
             adapt.add(info)
-            ramp.add(info)
         elif len(pend[i]) > N_STEP:
             w = pend[i][:N_STEP]
             kk = cut_steps(w, cut)
@@ -2052,12 +2123,12 @@ def train(cfg):
                     T.say(f"  exploitation laps (no random actions): {GS['n']} in the last {wall / 60:.0f} min, "
                           f"{GS['fin'] / max(GS['n'], 1):.0%} finished"
                           + (f", best {GS['best'] / 1000:.3f} s, median {np.median(GS['ms']) / 1000:.3f} s"
-                             if GS["best"] else ""))
+                             if GS["best"] and not many else ""))     # many: times of different maps don't mix
                     GS.update(n=0, fin=0, best=None, ms=[])
                 if r_share > 0:
                     T.say(f"  risk laps (best-half outcomes): {RS['n']} in the last {wall / 60:.0f} min, "
                           f"{RS['fin'] / max(RS['n'], 1):.0%} finished"
-                          + (f", best {RS['best'] / 1000:.3f} s" if RS["best"] else ""))
+                          + (f", best {RS['best'] / 1000:.3f} s" if RS["best"] and not many else ""))
                     RS.update(n=0, fin=0, best=None)
                 ss = srch.stats() if srch is not None else None
                 if ss and ss["branches"]:
@@ -2065,7 +2136,7 @@ def train(cfg):
                     T.say(f"  search: {b} branches, winners greedy {ss['greedy'] / b:.0%} / kept {ss['kept'] / b:.0%} / slide {ss['slide'] / b:.0%} "
                           f"/ offset {ss['offset'] / b:.0%}, +{ss['gap']:.2f} over greedy; search laps {SS['n']}, "
                           f"{SS['fin'] / max(SS['n'], 1):.0%} finished"
-                          + (f", best {SS['best'] / 1000:.3f} s" if SS["best"] else ""))
+                          + (f", best {SS['best'] / 1000:.3f} s" if SS["best"] and not many else ""))
                     SS.update(n=0, fin=0, best=None)
                 tgt_r = float(cfg["iqn_reuse"])
                 learning = c[2] > ctr_p[2]          # no updates in this or the last window: resume refill, no warning
@@ -2080,21 +2151,25 @@ def train(cfg):
                 ctr_p, st_p, ts_p, last_prof = c, s_, ts, now
             if now - last_chk > 2.0:
                 last_chk = now
-                ramp.update(log)
                 kick = kickw.check(int(ctr[0]), now)
                 if kick:
                     T.write_json(run_dir / "KICK", {"med": round(kick[0], 3), "best": round(kick[1], 3)})
                     T.say(f"Plateau kick: no-random median {kick[0]:.3f} s has not improved for "
                           f"{kickw.flat / 60:.0f} min (best {kick[1]:.3f} s): shaking the network up a little")
                     log(k="kick", med=round(kick[0], 3), best=round(kick[1], 3))
-                try:
-                    tracker.update(log)
-                except Exception as e:
-                    T.say(f"Section tracking error: {str(e)[:100]}")
-                try:
-                    curric.update(log)
-                except Exception as e:                         # file trouble must never stop training
-                    T.say(f"Curriculum error: {str(e)[:100]}")
+                for slug, w in watch.items():
+                    mlog = partial(log, map=slug) if slug else log
+                    T.about(slug)
+                    w.ramp.update(mlog)
+                    try:
+                        w.sect.update(mlog)
+                    except Exception as e:
+                        T.say(f"Section tracking error: {str(e)[:100]}")
+                    try:
+                        w.curric.update(mlog)
+                    except Exception as e:                     # file trouble must never stop training
+                        T.say(f"Curriculum error: {str(e)[:100]}")
+                T.about()
                 adapt.update(T.read_json(run_dir / "best.json").get("champion_ms"), T.pb_ms_of(cfg, run_dir), log)
                 if not learner.is_alive():
                     em = errq.get() if not errq.empty() else "unknown"
@@ -2140,7 +2215,8 @@ def train(cfg):
         buf.close()
         try:
             import lossmap
-            lossmap.write_report(run_dir)
+            for _, md in by_slug.values():
+                lossmap.write_report(md)
         except Exception as e:
             T.say(f"Loss map not written: {str(e)[:100]}")
 
@@ -2148,42 +2224,38 @@ def train(cfg):
 def drive(cfg):
     """Play champion for IQN: the same best-of-N lap the champion test kept (same weights + same seed).
     No champion yet: one greedy lap of latest.pt -> latest_play.txt (also when it does not finish)."""
-    run_dir = cfgmod.run_dir(cfg)
+    run_dir = brain = cfgmod.run_dir(cfg)                  # brain: where the network is (one for all maps in a base run)
     cfg = layout_cfg(cfg, run_dir, quiet=True)
     if cfg["algo"] == "iqn2":
         cfg = iqn2_rules(cfg)
+    if cfg["run_type"] == "base":
+        cfg = cfgmod.map_cfg(cfg, cfgmod.play_entry(cfg))
+        run_dir = brain / "maps" / cfg["_slug"]
+        if not run_dir.exists():                          # made when training starts, after the map's first drive
+            raise SystemExit(f"Not trained on {cfg['map']} yet: press Start, or use Try a new map.")
+        T.say(f"Map: {cfg['map']}")
     env = T.TMEnv(cfg, run_dir, shorten=False, role="play")
     res = T.replay_champion(cfg, run_dir, env)            # exact: the test's own lap
     if res is not None:
         T.write_json(run_dir / "play_result.json", res)
         env.close()
         return
-    meta = T.read_json(run_dir / "iqn.json")
-    net = make_net(meta.get("net"), meta["n_in"], meta["n_act"])
     champ = (run_dir / "champion.pt").exists()
     if champ:
         T.say("No recorded champion lap (champion_actions.json): driving the champion network instead.")
+        meta = T.read_json(brain / "iqn.json")
+        net = make_net(meta.get("net"), meta["n_in"], meta["n_act"])
         load_net(net, torch.load(run_dir / "champion.pt", map_location="cpu"))
         sd, steps = T.read_json(run_dir / "best.json").get("champion_seed"), 1e12
         T.say("Driving the champion (simulated in the background; load play.txt in TICK to watch) ...")
-    elif (run_dir / "latest.pt").exists():            # no champion yet: watch what the cars drive now, no random actions
-        d = torch.load(run_dir / "latest.pt", map_location="cpu")
-        load_net(net, d.get("ema") or d["net"])
-        sd, steps = None, int(d.get("steps", 0))
+    elif (brain / "latest.pt").exists():              # no champion yet: watch what the cars drive now, no random actions
+        sd, (_, net, steps) = None, load_driver(cfg, brain)
         T.say(f"No champion yet: driving latest.pt ({steps:,} steps) without random actions ...")
     else:
         T.say("No champion and no latest.pt yet: nothing to drive.")
         env.close()
         return
-    rng = np.random.default_rng(sd)
-    torch.manual_seed(0 if sd is None else sd)
-    obs, _ = env.reset()
-    done, info = False, {}
-    while not done:
-        a = choose(net, obs[None], 0.0 if sd is None else 0.02, 0.0, rng, tau_mode=act_tau_mode(cfg),
-                   tau_frac=act_frac(cfg, steps))[0]
-        obs, _, term, trunc, info = env.step(act_index(a))
-        done = term or trunc
+    info = run_lap(env, net, cfg, sd, steps)
     if not champ:                                     # inputs even when it does not finish; no play.txt / play_result.json
         out = run_dir / "latest_play.txt"
         T.InputText.write(str(out), env.g.export().actions)

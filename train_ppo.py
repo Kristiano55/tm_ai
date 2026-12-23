@@ -788,18 +788,30 @@ def setup_cars(cfg, run_dir, pnorm):
     pool maps (no forgetting). Returns (specs for CarPool or None, maps for the tester / trackers or None)."""
     n, pool = cfg["envs"], cfg["map_pool"]
     if cfg["run_type"] == "base":
+        for e in [e for e in pool if Path(e["map"]).is_absolute() and not Path(e["map"]).is_file()]:
+            say(f"Map left out, its file is gone: {e['map']}")
+            pool = [x for x in pool if x is not e]
         if not pool:
             raise SystemExit("Base run: add maps to the map pool first (Settings).")
         maps = []
         for e in pool:
             c = cfgmod.map_cfg(cfg, e, pnorm)
+            about(c["_slug"])
             d = run_dir / "maps" / c["_slug"]
             d.mkdir(parents=True, exist_ok=True)
             write_json(d / "map.json", e)
             prepare_guide(c, d)
             maps.append((c, str(d), c["_slug"]))
+        about()
         base_info(cfg["base_name"], [m[2] for m in maps])
         pairs = [(m[0], m[1]) for m in maps]
+        if cfg["algo"] == "iqn":
+            # every car drives every map in turn (the search cars too); a stay is short enough that the replay memory
+            # always holds all maps, long enough that opening the next map doesn't cost much
+            stay = int(os.environ.get("TMAI_STAY", min(max(cfg["iqn_buffer"] // (2 * len(maps)), 5000), 20000)))   # env: tests
+            say(f"One AI for {len(maps)} maps, {n} cars; a car goes to its next map after {stay:,} steps "
+                f"({stay * cfg['ticks_per_step'] / 6000:.0f} min of driving)")
+            return [(cfg, str(run_dir), {"maps": pairs, "start": i, "stride": 1, "steps": stay}) for i in range(n)], maps
         if len(maps) > n:
             specs = [(cfg, str(run_dir), {"maps": pairs, "start": i, "stride": n, "every": cfg["pool_rotate_laps"]})
                      for i in range(n)]
@@ -1019,10 +1031,10 @@ def drive(cfg, model_path=None):
     from stable_baselines3 import PPO
 
     run_dir = cfgmod.run_dir(cfg)
-    if cfg["run_type"] == "base":                 # base run: the champion of the first pool map
+    if cfg["run_type"] == "base":                 # base run: the champion of one pool map
         if not cfg["map_pool"]:
             raise SystemExit("Base run without pool maps.")
-        cfg = cfgmod.map_cfg(cfg, cfg["map_pool"][0], cfg["progress_norm_m"])
+        cfg = cfgmod.map_cfg(cfg, cfgmod.play_entry(cfg), cfg["progress_norm_m"])
         run_dir = run_dir / "maps" / cfg["_slug"]
     mp = Path(model_path or run_dir / "champion.zip")
     try:
@@ -1056,30 +1068,39 @@ def drive(cfg, model_path=None):
 
 
 def transfer(cfg, map_path, pb_file=""):
-    """Transfer score: drive the base model (no learning) on a map that is NOT in its pool, best of 3 (most likely
+    """Transfer score: drive the base model (no learning) on a map it was NOT trained on, best of 3 (most likely
     actions + 2 seeds). Reports the time, or where it fails (checkpoint, position, share of the lap)."""
-    from stable_baselines3 import PPO
-    name = cfg["base_name"]
+    name, is_iqn = cfg["base_name"], cfg["algo"] == "iqn"
     bd = cfgmod.base_dir(name)
-    if not (bd / "latest.zip").exists():
-        raise SystemExit(f"Base '{name}' has no model yet ({bd / 'latest.zip'}).")
+    mf = bd / ("latest.pt" if is_iqn else "latest.zip")
+    if not mf.exists():
+        raise SystemExit(f"Base '{name}' has no model yet ({mf}).")
+    if is_iqn:
+        import iqn
+        cfg, net, steps = iqn.load_driver(cfg, bd)
     entry = {"map": map_path, "pb_file": pb_file, "pb_seconds": 0}
-    c = cfgmod.map_cfg(cfg, entry, cfg["progress_norm_m"])
+    c = cfgmod.map_cfg(cfg, entry, 0 if is_iqn else cfg["progress_norm_m"])
     slug = c["_slug"]
-    if slug in [cfgmod.map_slug(e["map"]) for e in cfg["map_pool"]]:
-        say(f"Note: {map_path} is in the base's pool, so this is not a transfer test.")
+    if (bd / "maps" / slug).exists():
+        say(f"Note: the base has trained on {map_path}, so this is not a transfer test.")
     d = bd / "transfer" / slug
     d.mkdir(parents=True, exist_ok=True)
     prepare_guide(c, d)
-    model = PPO.load(str(bd / "latest.zip"), device="cpu")
-    env = TMEnv(fit_depth(c, model), d, shorten=False, role="transfer test")
-    if model.observation_space.shape != env.observation_space.shape:
-        env.close()
-        raise SystemExit("The base model uses an older input layout: train the base once with this version first.")
+    if is_iqn:
+        env = TMEnv(c, d, shorten=False, role="transfer test")
+        lap = lambda sd: iqn.run_lap(env, net, c, sd, steps)
+    else:
+        from stable_baselines3 import PPO
+        model = PPO.load(str(mf), device="cpu")
+        env = TMEnv(fit_depth(c, model), d, shorten=False, role="transfer test")
+        lap = lambda sd: run_episode(env, model, sd)
+        if model.observation_space.shape != env.observation_space.shape:
+            env.close()
+            raise SystemExit("The base model uses an older input layout: train the base once with this version first.")
     say(f"Transfer test: base '{name}' on {map_path} (not trained on it), best of 3 ...")
     tries = []
     for sd in (None, 1000, 1001):
-        inf = run_episode(env, model, sd)
+        inf = lap(sd)
         length = env.dense[2][-1] if env.dense is not None else env.lap_len
         tries.append({"seed": sd, "finished": bool(inf["finished"]), "ms": int(inf["race_ms"]) if inf["finished"] else None,
                       "end": inf.get("end", ""), "cp": int(inf.get("cp", 0)), "x": inf.get("x"), "z": inf.get("z"),

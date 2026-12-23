@@ -29,12 +29,15 @@ def car_worker(cfg, run_dir, conn, rot=None):
     """One car in its own process. Steps as soon as it gets an action; resets by itself when a lap ends.
     Replies (obs, reward, done, info, timing) where timing = (TICK, observation, rest of env, waited for action).
     rot (map pool): {"maps": [(cfg, run_dir), ...], "start": i, "stride": k, "every": N}: the car drives
-    maps[start] and moves on by `stride` maps every N laps (only when there are more maps than such cars)."""
+    maps[start] and moves on by `stride` maps every N laps (only when there are more maps than such cars).
+    "steps" instead of "every": it moves on at the end of the lap in which it has driven that many steps there, so a map
+    with short laps (early crashes) gets as much driving as a long one."""
     raise_priority()
     try:
-        idx, laps = (rot["start"] % len(rot["maps"]), 0) if rot else (0, 0)
+        idx, laps, driven = (rot["start"] % len(rot["maps"]), 0, 0) if rot else (0, 0, 0)
         if rot:
             cfg, run_dir = rot["maps"][idx]
+            about(cfg.get("_slug"))
         env = TMEnv(cfg, run_dir)
         obs, _ = env.reset()
         conn.send(("ready", obs, int(env.observation_space.shape[0]), [int(x) for x in env.nvec],
@@ -74,6 +77,7 @@ def car_worker(cfg, run_dir, conn, rot=None):
                 msg, cov = msg
                 env.set_cov(cov)
             tm0 = dict(env.tm)
+            driven += 1
             obs, r, term, trunc, info = env.step(msg)
             done = term or trunc
             tm1 = info.get("tm", env.tm)
@@ -84,9 +88,11 @@ def car_worker(cfg, run_dir, conn, rot=None):
             if done and not env.trial:                 # trial mode: no reset, the next message is a restore
                 r0 = time.perf_counter()
                 laps += 1
-                if rot and len(rot["maps"]) > rot["stride"] and laps % rot["every"] == 0:   # next pool map
+                if (rot and len(rot["maps"]) > rot["stride"]
+                        and (driven >= rot["steps"] if "steps" in rot else laps % rot["every"] == 0)):   # next pool map
                     env.close()
-                    idx = (idx + rot["stride"]) % len(rot["maps"])
+                    idx, driven = (idx + rot["stride"]) % len(rot["maps"]), 0
+                    about(rot["maps"][idx][0].get("_slug"))
                     env = TMEnv(*rot["maps"][idx])
                 env.spawn_next = spawn
                 obs, _ = env.reset()

@@ -49,13 +49,12 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   [--runs-dir DIR]` -> per resume segment and N-min bucket: steps, no-random laps from the spawn (finished/total,
   median, p10, best), test best/median, v, value loss, marks C (promoted) K (kick) B (blow-up in train.log); settings
   that differ between the runs; median at 1h/2h/3h. Also written to runs/_timeline.txt. Judge runs by these medians.
-- `new_map.py` / `new_map.bat` — map setup (Kris asked 2026-12-23; freeze exception): paste a TMX map ID or link -> map from
-  trackmania.exchange into `maps_folder`, the record's ghost -> TICK input file (own GBX / LZO / input-bit reader, stdlib),
-  replayed in TICK and only used when the time matches to the ms -> config.json map, run, pb_file, pb_seconds (max_lap_seconds
-  if < 1.5 x the record); old config kept in `old/`. World record = trackmania.io, only after Kris typed a contact (that
+- `new_map.py` / `new_map.bat` — add maps to the one AI for every map (Kris asked 2026-12-23; freeze exception): paste TMX map IDs or
+  links -> each map from trackmania.exchange into `maps_folder`, the record's ghost -> TICK input file (own GBX / LZO / input-bit reader,
+  stdlib), replayed in TICK and only used when the time matches to the ms -> config.json map_pool + max_lap_seconds (>= 1.5 x the slowest
+  record); old config kept in `old/`. World record = trackmania.io, only after Kris typed a contact (that
   site's API rules demand one in the User-Agent; kept in `runs/_tmio_contact.txt`; never fill one in), else the fastest of the
-  3 best TMX replays. A trained run on the map can be continued: it keeps its own map + record. A new run can start from a trained one (iqn_warm_run). Refuses while training runs.
-  Never copy GBX.NET.LZO (GPL). tests/test_new_map.py.
+  3 best TMX replays. Refuses while training runs. Never copy GBX.NET.LZO (GPL). tests/test_new_map.py.
 - `boot.py` — light entry points of the spawned car / IQN learner processes (report import errors such as 1455).
 - `iqn.py` — Linesight-style learner: IQN (dueling, 64-dim cos embedding, N=8/K=32, kappa 5e-3), replay buffer
   (float16), 3-step returns, 7 s **mini-races** (time-left input appended, random per sample, gamma 0.999 -> 1),
@@ -86,7 +85,28 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
 - Folder layout: top level = the program (.py modules must stay there: saved models reference `ppo_ext`, cars start via `boot.py`) + `start_dashboard.bat`, `start_tick.bat`, `setup.bat`. Helper .bat files live in `scripts/` (they `cd` to the parent folder), plans + prompt notes in `docs/`, local backups in `old/` (git-ignored).
 - `tests/tickgym.py` — **fake tickgym** for testing without Windows/TICK/the game (see Testing).
 
-## Base driver (PPO only) `runs/_base/<base_name>/`
+## One AI for every map (IQN; Kris asked 2026-12-23, freeze exception: "an AI that adapts to every map, universal AI")
+- `run_type` "base" + `algo` "iqn" + `map_pool`: ONE network, replay and learner in `runs/_base/<base_name>/` (new_map.py: name
+  "universal"), trained on all maps at once; reuses the PPO base's folders, `map_slug`, dashboard card and transfer test.
+  Why: Sapphire_A's champion on Caelid without training got stuck after 9 m, it had learned its own route.
+- `setup_cars` (IQN branch): every car goes round ALL maps (stride 1, search cars too) and moves on at a lap end after
+  `iqn_buffer / (2 x maps)` steps (5,000..20,000; `rot["steps"]`, tests `TMAI_STAY`), so the replay always holds every map and maps
+  with early crashes get as much driving as long ones. pnorm 0 (a metre and the time cost weigh the same everywhere).
+- Per map (`maps/<slug>/`): line, ghost, champion.pt/.txt, start points, curriculum, sections, hit ramp, own line, target check,
+  loss map (`watchers(slug)` in iqn.train; messages start with the map name: `common.about`). Tests: one map per test in turn,
+  only maps finished once; no rollback. Off, because they judge or change the one network by one map's times: collapse guard,
+  adaptive rewards, plateau kick, stop at PB. rewards.json / iqn.json once in the base folder.
+- **First drive** (`iqn.first_drives` -> `transfer()`): a map that is new in the pool is driven best of 3 BEFORE any training on it
+  = the score for "adapts to a map it never saw"; `transfers.json`, dashboard "First drives without training".
+- Input `track_fraction` is always 0 here (and in transfer tests): it could be used to learn each route by heart.
+- new_map.py takes one or more TMX IDs and adds them to the pool without asking anything; the first time the pool also gets every map
+  a run was trained on that still has its map + record file (`trained_maps`, fastest record). It sets algo iqn, run type base, and
+  a fresh run name for "One map". Play champion = the map in Settings when it is in the pool, else the first (`play_entry`).
+- A run on one map can start from it: `iqn_warm_run` = its name (not proven to help).
+- Not proven on real maps. Expect slower per map than an AI for that map alone; 8 maps is few (OpenAI Procgen: 500-1,000 levels
+  before agents cope with new ones). Judge by first drives of new maps, not by the champions. Test: tests/test_universal.py.
+
+## Base driver (PPO) `runs/_base/<base_name>/`
 - `run_type` "base" + `map_pool` ([{map, pb_file, pb_seconds}], dashboard: one line per map "path | PB file | PB s").
   Base folder: latest.zip, vecnorm.pkl (one shared reward scaling), levels.json, tester_base.zip, events.jsonl (laps +
   tests tagged `map`), status.json, `base.json` (`base_id` uuid, maps). Per map `maps/<slug>/` (`map_slug` = file name +
@@ -524,7 +544,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   name; layout and learning rules come from there, not from Settings; search on), then the normal resume runs (fresh optimizer, 100k refill).
   Inputs that never varied on the old map (norm.var < 1e-6, e.g. surfaces it lacks) get weight 0 = neutral; norm.count
   capped at 1.6e6 so the statistics follow the new map. Blow-up guard waits until 5M. New Linesight rewards. Only for runs
-  without a model; unknown run / resume off on a trained run -> refuses. new_map.py asks which run (Enter = from zero).
+  without a model; unknown run / resume off on a trained run -> refuses. Setting under Advanced; new_map.py no longer asks.
   Not proven: Sapphire_A's champion on Caelid without training got stuck after 9 m (30 m with all surface inputs off): it
   steers full lock away from the line at the start, so it learned its own map's route, not line following. Input fixes
   didn't change that. Compare a run with Caelid from zero (caelidftmicrovert: first champion 8.6 min, 47.668 at 14 min).

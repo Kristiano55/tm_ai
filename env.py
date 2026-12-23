@@ -1302,7 +1302,8 @@ class TMEnv(gym.Env):
         length = self.dense[2][-1] if self.dense is not None else self.lap_len
         cp, ahead = self._route_points([s, s + 5.0])
         off, tan = to_car_frame(q, cp - pos), to_car_frame(q, ahead - cp)
-        out += [min(s / max(length, 1.0), 2.0), float(np.clip(off[0] / 10.0, -3.0, 3.0)),
+        # one AI for many maps (IQN): not how far into the lap it is, or it could learn each route by heart with it
+        out += [0.0 if self.iqn and self.slug else min(s / max(length, 1.0), 2.0), float(np.clip(off[0] / 10.0, -3.0, 3.0)),
                 float(np.arctan2(tan[0], tan[2]) / np.pi)]
         self.since_hit = 0 if hit else min(self.since_hit + 1, 20)
         self.air = 0 if np.any(np.asarray(w.contact, dtype=bool)) else min(self.air + 1, 20)
@@ -1829,7 +1830,7 @@ class StuckWatch:
             return
         mx, mz = np.median([[e[2], e[3]] for e in self.spawn if e[1] == cp], axis=0)
         self.last_cp = now
-        say((f"{info['map']}: " if info.get("map") else "")
+        say((f"{info['map']}: " if info.get("map") and not ABOUT[0] else "")
             + f"Hint: {k * 100 // self.n}% of the last {self.n} laps from the start line ended before checkpoint "
             f"{cp + 1} (median end x={mx:.0f} z={mz:.0f}). Watch one with `python tm_ai.py drive`.")
 

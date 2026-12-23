@@ -668,8 +668,10 @@ def _main():
                       f"  {r['name']:30s} no champion yet", f" {r['steps']:,} steps")
             print("Continue one with --run NAME (or pick it in the dashboard), or start fresh with --new.")
             raise SystemExit(2)
-    if cfg["run_type"] == "base" and cfg["algo"] in ("iqn", "iqn2"):
-        raise SystemExit("Base runs are PPO only: set the algorithm to PPO.")
+    if cfg["run_type"] == "base" and a.cmd in ("train", "drive"):
+        why = cfgmod.base_conflict(cfg)
+        if why:
+            raise SystemExit(why)
     if cfg["algo"] in ("iqn", "iqn2") and a.cmd in ("train", "drive"):
         if cfg.get("analog_steer"):
             say("Analog steering is PPO-only: IQN drives with steering levels (setting: Steering levels (IQN)).")

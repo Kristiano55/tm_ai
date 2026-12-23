@@ -1,0 +1,92 @@
+"""One AI for many maps (IQN base run): cars and tests go round the maps, everything per map, first drive of a new map,
+resume, Play, transfer. Usage: python tests/test_universal.py   (~5 min, fake tickgym; PASS / FAIL lines, exit 1 on failure)"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(REPO), str(REPO / "tests")]
+import torch  # noqa: E402
+
+import config as cfgmod  # noqa: E402
+
+FAILS = []
+
+
+def check(name, ok, extra=""):
+    print(("PASS " if ok else "FAIL ") + name + (f" ({extra})" if extra and not ok else ""), flush=True)
+    if not ok:
+        FAILS.append(name)
+
+
+tmp = Path(tempfile.mkdtemp(prefix="tmai_universal_"))
+for f in REPO.glob("*.py"):
+    shutil.copy(f, tmp)
+(tmp / "pb.txt").write_text("0 accel 1\n")
+A, B, C, NEW, NEVER = "fake:1000:asphalt", "fake:600:dirt", "fake:800:grass", "fake:900:dirt", "fake:700:asphalt"
+entry = lambda m: {"map": m, "pb_file": str(tmp / "pb.txt") if m in (A, NEW) else "", "pb_seconds": 0}
+env = dict(os.environ, PYTHONPATH=str(REPO / "tests"), TMAI_IQN_WARMUP="3000", PYTHONIOENCODING="utf-8", TMAI_PROF_S="20",
+           TMAI_STAY="600")
+bd = tmp / "runs" / "_base" / "universal"
+
+
+def run(*args, maps=(A, B, C), **kw):
+    (tmp / "config.json").write_text(json.dumps(dict({
+        "algo": "iqn", "run_type": "base", "base_name": "universal", "map_pool": [entry(m) for m in maps], "map": A, "envs": 2,
+        "test_every_laps": 3, "time_limit_min": 1, "iqn_resume_fill": 3000, "iqn_search_cars": 1, "iqn_search_tries": 2, "iqn_search_s": 1, "iqn_buffer": 30000}, **kw)))
+    p = subprocess.run([sys.executable, "-u", "tm_ai.py", *args], cwd=tmp, env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=500)
+    return p.returncode, p.stdout + p.stderr
+
+
+def events():
+    return [json.loads(x) for x in (bd / "events.jsonl").read_text().splitlines()]
+
+
+slug = {m: cfgmod.map_slug(m) for m in (A, B, C, NEW, NEVER)}
+gone = str(tmp / "gone.Map.Gbx")
+code, out = run("train", maps=(A, B, C, gone))
+check("trains", code == 0 and "Traceback" not in out and "stopped" not in out.lower().replace("stopped: time limit", ""), out[-2500:])
+check("a map file that is gone is left out", "Map left out" in out and "One AI for 3 maps" in out, out[:1500])
+check("no first drive without a network", "Transfer" not in out)
+ev = events()
+laps = {m: sum(e["k"] == "lap" and e.get("map") == slug[m] for e in ev) for m in (A, B, C)}
+check("drives every map", min(laps.values()) >= 5, str(laps))
+check("the search car goes round too", len({e["map"] for e in ev if e["k"] == "lap" and e.get("search")}) >= 2)
+check("one network, no champion or best lap of all maps mixed", (bd / "latest.pt").exists()
+      and not (bd / "champion.pt").exists() and not (bd / "best.json").exists() and not (bd / "adapt.json").exists())
+check("rewards frozen once for all maps", (bd / "rewards.json").exists() and not list((bd / "maps").glob("*/rewards.json")))
+steps = torch.load(bd / "latest.pt", map_location="cpu")["steps"]
+
+n_ev = len(ev)
+code, out = run("train", maps=(A, B, C, NEW))
+check("resumes with a map more", code == 0 and "Resumed IQN from latest.pt" in out and "Traceback" not in out
+      and torch.load(bd / "latest.pt", map_location="cpu")["steps"] > steps, out[-2500:])
+tr = [e for e in events()[n_ev:] if e["k"] == "transfer"]
+check("only the new map gets a first drive, before training", [e["map"] for e in tr] == [slug[NEW]]
+      and events()[n_ev]["k"] == "transfer", str(tr))
+check("... with a result", tr and (tr[0]["best"]["finished"] or 0 <= tr[0]["best"]["progress"] <= 1), str(tr))
+check("and is trained after that", any(e["k"] == "lap" and e.get("map") == slug[NEW] for e in events()[n_ev:]))
+
+tested = {e["map"] for e in events() if e["k"] == "test"}
+check("tests more than one map", len(tested) >= 2, str(tested))
+champs = [m for m in (A, B, C, NEW) if (bd / "maps" / slug[m] / "best.json").exists()
+          and json.loads((bd / "maps" / slug[m] / "best.json").read_text()).get("champion_ms")]
+check("a champion per map", len(champs) >= 2 and all((bd / "maps" / slug[m] / "champion.pt").exists() for m in champs), str(champs))
+code, out = run("transfer", "--map", NEVER)
+check("drives a map it never trained on", code == 0 and "Transfer score" in out and "Note:" not in out
+      and not (bd / "maps" / slug[NEVER]).exists(), out[-1500:])
+m = champs[0]
+code, out = run("drive", map=m)
+res = json.loads((bd / "maps" / slug[m] / "play_result.json").read_text())
+check("Play drives the champion of the map in Settings", code == 0 and res["finished"]
+      and res["ms"] == json.loads((bd / "maps" / slug[m] / "best.json").read_text())["champion_ms"], out[-1500:])
+for name, kw in (("PPO", dict(algo="ppo")), ("IQN v2", dict(algo="iqn2")), ("no maps", dict(maps=()))):
+    code, out = run("train", **kw)
+    check(f"refuses: {name}", code != 0 and "Traceback" not in out, out[-500:])
+print("ALL PASSED" if not FAILS else f"{len(FAILS)} FAILED")
+sys.exit(bool(FAILS))

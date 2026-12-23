@@ -138,10 +138,10 @@ tr.tot td{border-top:1px solid #3a414c;font-weight:600}
   </div></section>
 
   <section class="grp" aria-label="Sections and base maps"><div class="gh">Sections &amp; base maps</div>
-  <div class="card hide" id="baseCard" data-c="base"><div class="ch"><h3>Base maps <small id="baseSub">one shared driver, each map with its own champion, line and ghost</small></h3></div>
+  <div class="card hide" id="baseCard" data-c="base"><div class="ch"><h3>One AI, every map <small id="baseSub">each map has its own champion, line and ghost</small></h3></div>
     <div class="tw"><table class="sec" id="mapT"></table></div>
-    <div class="flex" style="margin-top:10px"><span class="mut" id="trTxt">Transfer test: the base on a map it never trained on (best of 3, no learning).</span>
-    <button id="bTr">Transfer test</button></div></div>
+    <div class="flex" style="margin-top:10px"><span class="mut" id="trTxt">First drive: how the AI does on a map it never trained on (best of 3, no learning). New maps get one by themselves.</span>
+    <button id="bTr">Try a new map</button></div></div>
   <div class="card" data-c="secs"><div class="ch"><h3>Sections <small>CP to CP: PB/WR split, AI best, failures, target in use</small></h3></div>
     <div class="tw"><table class="sec" id="secT"><tr><td class="mut">no data yet</td></tr></table></div></div>
   </section>
@@ -223,11 +223,11 @@ const store={get(k,d){try{const v=localStorage.getItem('tmai.'+k);return v==null
 // key: [short label, help, type, {min,max,step,opts,more,live,wide,group}]
 const I={step:1}, F={
  run:['Run name','Pick an existing run or type a new name. Spaces, - and _ do not matter.','run'],
- run_type:['Run type','One map, or a base driver that learns all maps in the pool with one shared model.','select',{opts:[['map','One map'],['base','Base driver (map pool)']]}],
+ run_type:['Run type','One AI that learns every map in its list at the same time (new_map.bat adds maps), or a run on one map only.','select',{opts:[['map','One map'],['base','One AI for every map']]}],
  map:['Map file','Full path to the .Map.Gbx.','text',{wide:1}],
  pb_seconds:['Your PB (s)','Your personal best. 0 = unset. Used for best-of-8 tests and "stop at PB".','number',{min:0,max:3600,step:'any'}],
  pb_file:['PB input file','Your PB as a TICK input file (.txt): traced once into the target line + ghost. Empty = off.','text',{wide:1}],
- base_from:['Start from base','Map run: start from this base model (base name). Empty = off.','text',{more:1}],
+ base_from:['Start from base','PPO, run on one map: start from this base model (base name). Empty = off.','text',{more:1}],
  resume:['Resume','Continue from the run\'s latest checkpoint. Off = start from scratch.','checkbox'],
  envs:['Cars','Parallel gyms. One more is used for champion tests.','number',{min:1,max:64,...I}],
  ticks_per_step:['Ticks / decision','5 = 50 ms per decision, 3 = 30 ms.','number',{min:1,max:20,...I}],
@@ -279,11 +279,11 @@ const I={step:1}, F={
  cut_behind_s:['Cut when behind (s)','End a training lap this far behind the champion\'s pace. 0 = off.','number',{min:0,max:120,step:'any',live:1,more:1}],
  horizon_s:['Horizon (s)','How far ahead the AI weighs rewards (sets gamma).','number',{min:1,max:600,step:'any'}],
  decay_steps:['Decay every N steps','Learning rate + exploration halve every N env steps. 0 = off.','number',{min:0,max:1e10,...I}],
- base_name:['Base name','Base runs live in runs/_base/<name>.','text'],
- map_pool:['Map pool','Maps of the base driver (and the pool cars of a map run).','pool',{wide:1}],
- pool_rotate_laps:['Rotate every N laps','A car moves to another pool map every N laps (when there are more maps than cars).','number',{min:1,max:10000,...I}],
- pool_cars:['Pool cars','Map run with a pool: cars that keep driving pool maps (no forgetting). 0 = off.','number',{min:0,max:64,...I}],
- progress_norm_m:['Common lap length (m)','Base: progress pays as if every lap were this long.','number',{min:0,max:100000,step:'any',more:1}],
+ base_name:['Name of the AI','It lives in runs/_base/<name>, with one folder per map.','text'],
+ map_pool:['Its maps','The more maps, the better it should cope with new ones. A map you add is first driven once without training on it (see the card "One AI, every map"). A PPO run on one map also uses them for its pool cars.','pool',{wide:1}],
+ pool_rotate_laps:['Rotate every N laps','PPO only: a car moves to another map every N laps (when there are more maps than cars). IQN cars change map by themselves.','number',{min:1,max:10000,...I}],
+ pool_cars:['Pool cars','PPO, run on one map: cars that keep driving pool maps (no forgetting). 0 = off.','number',{min:0,max:64,...I}],
+ progress_norm_m:['Common lap length (m)','PPO only: progress pays as if every lap were this long.','number',{min:0,max:100000,step:'any',more:1}],
  github_user:['GitHub user','Your GitHub name: pack author and verifier.','text'],
  github_token:['GitHub token','Optional, for direct release uploads. Empty = the browser does it; nothing stored.','password'],
  hub_repo:['Hub repository','owner/name of the brain hub.','text',{more:1}],
@@ -311,7 +311,7 @@ const I={step:1}, F={
  iqn_eps_mid_steps:['... at step','Step count of the middle random share.','number',{min:0,max:1e10,...I,iqn:1}],
  iqn_eps_end:['Random share (end)','Final random-action share.','number',{min:0,max:1,step:'any',iqn:1}],
  iqn_eps_end_steps:['... at step','Step count of the final random share.','number',{min:0,max:1e10,...I,iqn:1}],
- iqn_warm_run:['Start from run','A new run starts with what this trained IQN run learned, from any map, instead of from zero. Runs that already have a network ignore it. If it names a PPO run, that run\'s champion drives the first 50k steps instead. Empty = off.','text',{iqn:1}],
+ iqn_warm_run:['Start from run','A new run on one map starts with what this trained IQN run (or the AI for every map: its name) learned, instead of from zero. Runs that already have a network ignore it. If it names a PPO run, that run\'s champion drives the first 50k steps instead. Empty = off.','text',{iqn:1}],
  curriculum_p:['Curriculum starts','When laps from the start line keep failing before one checkpoint (less than 30 % get past it for 10 min), this share of the laps that would start at the start line begin right before that checkpoint instead. Each time half of them get through, the start moves one start point back, until laps start at the start line again. Once enough laps finish, a run with a PB file practises the end of the map from the PB\'s own speed the same way: the start moves back each time half of those laps finish within 0.4 s of the PB. 0 = off. IQN only.','number',{min:0,max:0.9,step:'any',iqn:1}],
  iqn_mid_start_p:['PB/WR starts','Share of IQN laps that start along your PB/WR or the champion lap.','number',{min:0,max:1,step:'any',iqn:1}],
  iqn_gas_brake:['Gas + brake mode (IQN)','IQN: a 4th throttle choice, gas and brake together. NEW IQN runs only: an existing IQN run keeps its layout (IQN checkpoints can\'t be converted).','checkbox',{iqn:1}],
@@ -338,16 +338,16 @@ const I={step:1}, F={
  reward_v:['Reward layout version','Internal (config migration); not editable.','hidden'],
 };
 const SECTIONS=[
- ['run','Run & map',['run','run_type','map','pb_seconds','pb_file','resume','base_from','iqn_warm_run']],
+ ['run','Run & map',['run','run_type','map','pb_seconds','pb_file','resume','base_from']],
  ['cars','Cars & speed',['envs','ticks_per_step','time_limit_min','max_lap_seconds','lidar_every']],
  ['rew','Rewards',['w_progress','w_time','w_checkpoint','w_finish','w_stuck','w_offzone','ghost_weight','ghost_window_s','w_hit','w_hit_ramp']],
  ['tests','Champion tests',['test_every_laps','test_tries','test_tries_close','stop_at_pb','test_close_s','rollback_after','rollback_margin_s','promote_min_finish','promote_margin_ms','target_check','collapse_guard']],
  ['line','Track & line',['line_refresh_s','own_line_s','mid_start_p','start_focus','mid_start_every_s','mid_jitter_s','mid_jitter_steer','sec_fallback','cut_behind_s']],
  ['learn','Learning (PPO)',['horizon_s','decay_steps','obs_norm','analog_steer','gas_brake','recall','surf_more','grip_inputs','depth_view','sil_weight','aux_weight']],
- ['base','Base driver',['base_name','map_pool','pool_rotate_laps','pool_cars','progress_norm_m']],
+ ['base','One AI for every map',['base_name','map_pool','pool_rotate_laps','pool_cars','progress_norm_m']],
  ['hub','Sharing (hub)',['github_user','github_token','maps_folder','hub_repo','hub_index_url','hub_benchmark_url']],
  ['note','Notifications',['discord_webhook','discord_every_min']],
- ['adv','Advanced',['algo','extra_obs','steer_mode','minirace_s','iqn_minirace_end_s','iqn_reuse','iqn_buffer','iqn_resume_fill','iqn_learner','iqn_lr_hold_m','iqn_adapt','iqn_nstep','progress_on_line_only','fall_end_s','iqn_kick_flat_min','iqn_eps_full_steps','iqn_eps_mid','iqn_eps_mid_steps','iqn_eps_end','iqn_eps_end_steps','iqn_mid_start_p','curriculum_p','iqn_gas_brake','iqn_steer_levels','iqn_greedy_share','iqn_risk_laps','iqn_search_cars','iqn_search_tries','iqn_search_slide','iqn_search_s','iqn_burst','iqn_gamma_max','iqn_horizon','iqn_rewards','iqn_net','iqn_amp','iqn_act_taus','iqn_ghost_inputs','iqn_per','iqn_blowup_guard','iqn_ema','iqn_rollback','iqn_device','cam_w','cam_h','cam_fov','iqn2_actions','iqn2_head','frontier_p','reward_v']],
+ ['adv','Advanced',['algo','extra_obs','steer_mode','minirace_s','iqn_minirace_end_s','iqn_reuse','iqn_buffer','iqn_resume_fill','iqn_learner','iqn_lr_hold_m','iqn_adapt','iqn_nstep','progress_on_line_only','fall_end_s','iqn_kick_flat_min','iqn_eps_full_steps','iqn_eps_mid','iqn_eps_mid_steps','iqn_eps_end','iqn_eps_end_steps','iqn_warm_run','iqn_mid_start_p','curriculum_p','iqn_gas_brake','iqn_steer_levels','iqn_greedy_share','iqn_risk_laps','iqn_search_cars','iqn_search_tries','iqn_search_slide','iqn_search_s','iqn_burst','iqn_gamma_max','iqn_horizon','iqn_rewards','iqn_net','iqn_amp','iqn_act_taus','iqn_ghost_inputs','iqn_per','iqn_blowup_guard','iqn_ema','iqn_rollback','iqn_device','cam_w','cam_h','cam_fov','iqn2_actions','iqn2_head','frontier_p','reward_v']],
 ];
 let DEF={}, BASE={}, WMETA=[], LINES={}, cfgLoaded=false, DIRTY=false, BAD=new Set();
 const meta=k=>{const f=F[k]||[k,'','text'];return {k,label:f[0],hint:f[1],type:f[2],o:f[3]||{}}};
@@ -482,7 +482,7 @@ function showChoice(j){
     const c=await (await fetch('/api/state')).json(); await fetch('/api/config',{method:'POST',body:JSON.stringify({...c.config,run:r.name})});
     $('modal').classList.add('hide'); startTraining(false) };
   $('mNew').onclick=()=>{ $('modal').classList.add('hide'); startTraining(true) };
-  $('mCancel').onclick=()=>$('modal').classList.add('hide') } $('bTr').onclick=async()=>{const m=await ask('Map path for the transfer test (a map NOT in the pool):',{input:''}); if(m) post('/api/transfer',{map:m})}; $('bDiag').onclick=async()=>{if(await ask('Run the PPO diagnosis on the current map now (5 trials of 4 min, about 22 minutes; training stops meanwhile)? The report goes to the log and runs/_diag/diagnose.json.'))post('/api/diagnose')}; $('bBench').onclick=async()=>{if(await ask('Run the car benchmark now (about 3 minutes, no training)?'))post('/api/bench')}; $('bStop').onclick=()=>post('/api/stop'); $('bPlay').onclick=()=>post('/api/play');
+  $('mCancel').onclick=()=>$('modal').classList.add('hide') } $('bTr').onclick=async()=>{const m=await ask('Path of a map it never trained on:',{input:''}); if(m) post('/api/transfer',{map:m})}; $('bDiag').onclick=async()=>{if(await ask('Run the PPO diagnosis on the current map now (5 trials of 4 min, about 22 minutes; training stops meanwhile)? The report goes to the log and runs/_diag/diagnose.json.'))post('/api/diagnose')}; $('bBench').onclick=async()=>{if(await ask('Run the car benchmark now (about 3 minutes, no training)?'))post('/api/bench')}; $('bStop').onclick=()=>post('/api/stop'); $('bPlay').onclick=()=>post('/api/play');
 const VIEWS={n1:'dash',n2:'set',n3:'hubv'}; let VIEW='n1', PENDING=null;
 function show(n){ VIEW=n; for(const m in VIEWS){$(m).className=m==n?'on':''; $(m).setAttribute('aria-current',m==n?'page':'false'); $(VIEWS[m]).classList.toggle('hide',m!=n)}
   $('saveBar').classList.toggle('hide',n!='n2'); if(n=='n3') loadHub(false); if(n=='n1'){CH={};if(S_LAST)render(S_LAST)} if(n!='n2') tick() }
@@ -531,11 +531,11 @@ for(const id of ['hMap','hBench','hSort','hOnlyV','hLin']) $(id).oninput=$(id).o
 function drawBase(s){
   const on=!!s.maps; $('baseCard').classList.toggle('hide',!on); if(!on) return;
   const f=v=>v==null?'–':v.toFixed(3)+' s';
-  if(s.base) $('baseSub').textContent=`base "${s.base.name}" · id ${s.base.base_id} · one shared driver, each map with its own champion, line and ghost`;
+  if(s.base) $('baseSub').textContent=`"${s.base.name}" · each map has its own champion, line and ghost`;
   $('mapT').innerHTML='<tr><th>Map</th><th>Champion</th><th>PB</th><th>Difference</th><th>Champion tests</th><th>Finished (last 100 laps)</th><th>Laps</th></tr>'+
     s.maps.map(r=>{const d=(r.champ!=null&&r.pb)?r.champ-r.pb:null;
       return `<tr><td>${r.name}</td><td>${f(r.champ)}</td><td>${r.pb?f(r.pb):'–'}</td><td class="${d==null?'':d>0?'bad':'ok'}">${d==null?'–':(d>0?'+':'')+d.toFixed(3)+' s'}</td><td>${r.tests}</td><td>${r.fin==null?'–':r.fin+'%'}</td><td>${r.laps}</td></tr>`}).join('');
-  const tr=s.transfers||[]; if(tr.length) $('trTxt').textContent='Transfer: '+tr.map(t=>{const b=t.best;
+  const tr=s.transfers||[]; if(tr.length) $('trTxt').textContent='First drives without training: '+tr.map(t=>{const b=t.best;
     return `${t.map.split(/[\\/]/).pop()}: `+(b.finished?(b.ms/1000).toFixed(3)+' s':`no finish, ${Math.round(b.progress*100)}% (${b.end} after CP ${b.cp})`)}).join(' · ');
   $('bTr').disabled=s.state=='running'||s.state=='benchmarking';
 }

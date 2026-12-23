@@ -66,6 +66,14 @@ def unit():
             check(f"refuses: {name}", False)
         except SystemExit as e:
             check(f"refuses: {name}", "Nothing was changed" in str(e) and not list(empty.iterdir()), str(e))
+    ai, solo = root / "runs" / "_base" / "universal", root / "runs" / "Solo"        # the AI for every map -> one map
+    ai.mkdir(parents=True), solo.mkdir()
+    torch.save({"net": net.state_dict(), "tgt": net.state_dict(), "steps": 9}, ai / "latest.pt")
+    shutil.copy(src / "iqn.json", ai)
+    iqn.warm_from_iqn(dict(cfg, iqn_warm_run="universal"), solo)
+    check("a run on one map can start from the AI for every map", (solo / "latest.pt").exists())
+    check("the AI for every map ignores it", iqn.warm_from_iqn(dict(cfg, run_type="base"), empty)["resume"] is False
+          and not list(empty.iterdir()))
     (src / "champion.zip").write_bytes(b"x")
     check("a PPO run keeps its old meaning", iqn.warm_from_iqn(cfg, empty) is cfg and not list(empty.iterdir()))
 

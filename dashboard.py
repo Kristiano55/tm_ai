@@ -613,7 +613,7 @@ def input_text(run, which):
 def champion_path(cfg):
     rd = cfgmod.run_dir(cfg)
     if cfg["run_type"] == "base":
-        return rd / "maps" / cfgmod.map_slug(cfg["map_pool"][0]["map"]) / "champion.zip" if cfg["map_pool"] else rd / "-"
+        rd = rd / "maps" / cfgmod.map_slug((cfgmod.play_entry(cfg) or {"map": "-"})["map"])
     return rd / ("champion.pt" if cfg["algo"] in ("iqn", "iqn2") else "champion.zip")
 
 
@@ -624,12 +624,10 @@ def start(kind, extra=()):
     base = cfg["run_type"] == "base"
     if kind == "hub":
         pass
-    elif base and not cfg["map_pool"]:
-        return 400, "Add maps to the map pool in Settings first (base run)."
+    elif base and cfgmod.base_conflict(cfg):
+        return 400, cfgmod.base_conflict(cfg)
     elif not base and not cfg["map"]:
         return 400, "Set the map path in Settings first."
-    if base and cfg["algo"] != "ppo" and kind == "train":
-        return 400, "Base runs are PPO only."
     if kind == "play" and not champion_path(cfg).exists():
         return 400, "No champion yet."
     if kind == "hub":
@@ -640,7 +638,8 @@ def start(kind, extra=()):
                                      stderr=subprocess.STDOUT)
         PROC["kind"], PROC["t0"] = kind, time.time()
         return 200, "started - see the Hub tab's log"
-    if kind == "transfer" and not (cfgmod.base_dir(cfg["base_name"]) / "latest.zip").exists():
+    if kind == "transfer" and not (cfgmod.base_dir(cfg["base_name"])
+                                   / ("latest.pt" if cfg["algo"] == "iqn" else "latest.zip")).exists():
         return 400, f"Base '{cfg['base_name']}' has no model yet."
     rd = cfgmod.run_dir(cfg)
     logf = open(rd / "train.log", "a", encoding="utf-8")
