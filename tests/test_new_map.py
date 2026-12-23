@@ -85,8 +85,9 @@ assert c["map_pool"] == [{k: c[k] for k in ("map", "pb_file", "pb_seconds")}]
 c = go(5000, "6, https://trackmania.exchange/mapshow/7 5 99 abc")          # several; the ones that don't work are skipped
 assert names(c) == ["My_ map.Map.Gbx", "Map 6.Map.Gbx", "Map 7.Map.Gbx"], c
 assert C.coerce(c)["map_pool"] == c["map_pool"]
+assert names(go(5000, "")) == names(c)               # only Enter: the maps that are there already
 before = C.CONFIG_PATH.read_bytes()
-for bad in ("99", "abc", ""):
+for bad in ("99", "abc"):
     try:
         go(5000, bad)
         raise SystemExit(f"accepted {bad!r}")
@@ -95,6 +96,11 @@ for bad in ("99", "abc", ""):
 for wrong in (5010, None):                           # TICK drives another time: never used as the record
     c = go(wrong, start=START)
     assert c["pb_file"] == "" and c["pb_seconds"] == 0, c
+try:
+    go(5000, "", start=START)
+    raise SystemExit("accepted nothing")
+except N.Stop:
+    pass
 assert START in [json.loads(f.read_text()) for f in (tmp / "old").glob("*.json")]
 Path(c["map"]).write_bytes(b"another map")           # a different file of that name is kept
 assert go(5000, start=START)["map"].endswith("My_ map (2).Map.Gbx") and Path(c["map"]).read_bytes() == b"another map"

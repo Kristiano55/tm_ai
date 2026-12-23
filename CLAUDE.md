@@ -99,7 +99,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
 - **First drive** (`iqn.first_drives` -> `transfer()`): a map that is new in the pool is driven best of 3 BEFORE any training on it
   = the score for "adapts to a map it never saw"; `transfers.json`, dashboard "First drives without training".
 - Input `track_fraction` is always 0 here (and in transfer tests): it could be used to learn each route by heart.
-- new_map.py takes one or more TMX IDs and adds them to the pool without asking anything; the first time the pool also gets every map
+- new_map.py takes one or more TMX IDs (only Enter: just the maps that are there) and adds them to the pool without asking anything; the first time the pool also gets every map
   a run was trained on that still has its map + record file (`trained_maps`, fastest record). It sets algo iqn, run type base, and
   a fresh run name for "One map". Play champion = the map in Settings when it is in the pool, else the first (`play_entry`).
 - A run on one map can start from it: `iqn_warm_run` = its name (not proven to help).

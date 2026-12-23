@@ -324,7 +324,10 @@ def setup(text, ask=input):
     pool = {e["map"]: e for e in cfg["map_pool"] or old.values()}
     if pool and not cfg["map_pool"]:
         print(f"The {len(pool)} maps you already trained on, with a record, are in its list too.")
-    for t in re.split(r"[\s,;]+", text.strip()):
+    if not text.strip() and pool:                    # only Enter: the maps that are there already
+        last = next(iter(pool.values()))
+        name = safe(Path(last["map"]).name.removesuffix(".Map.Gbx"))
+    for t in re.split(r"[\s,;]+", text.strip()) if text.strip() or not pool else []:
         try:
             m = map_info(map_id(t))
             print(f"\nMap: {m['Name']}")
@@ -362,7 +365,8 @@ def setup(text, ask=input):
 
 
 def main():
-    text = " ".join(sys.argv[1:]) or input("Trackmania Exchange map ID or link (more maps: put a space in between): ")
+    text = " ".join(sys.argv[1:]) or input("Trackmania Exchange map ID or link (several: put a space in between; "
+                                           "only Enter: use the maps you already have): ")
     try:
         setup(text)
     except (Stop, ConnectionError) as e:
