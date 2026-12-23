@@ -103,6 +103,13 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   the one whose stay is over gives its map free and waits (up to 10 s) for the next car that has done half its stay; ~1 % of the
   car time in a 3 h simulation. Until 2026-12-23 they never moved then: 7 cars on 7 maps, two maps had only the search cars. Testers share a car's session (no snapshots). `CarPool.close` closes them all. All maps stay open:
   fine for tens, not for hundreds. `TMEnv.close` now says when TICK refuses to close.
+- **Limit of open maps** (2026-12-23, `cars.open_limit` -> `OpenMaps(limit)`): TICK takes ~0.18 GB per open map (measured), so with
+  many maps only as many stay open as fit the free RAM at Start (after the replay and 4.5 GB for the rest, at least cars + 2); then the
+  map nobody used for the longest time is closed. Logged "TICK keeps N of the M maps open". tests/test_universal.py.
+- **Mirrored maps** (`iqn_mirror` true, base runs + IQN v1, read at start; 2026-12-23): 0 of 8 maps it never trained on were finished
+  after 8.7M steps on 7 maps, so half of every learning batch is flipped left-right (`env.mirror_inputs`: perm + sign for all
+  inputs; opposite steer level, same throttle) = the mirror image of every map for free. A new input must be added to `mirror_inputs`;
+  tests/test_mirror.py compares it with a really mirrored world. That TICK's physics is symmetric is assumed, not measured.
 - Per map (`maps/<slug>/`): line, ghost, champion.pt/.txt, start points, curriculum, sections, hit ramp, own line, target check,
   loss map (`watchers(slug)` in iqn.train; messages start with the map name: `common.about`). Tests: one map per test in turn,
   only maps finished once; no rollback. Off, because they judge or change the one network by one map's times: collapse guard,
@@ -259,6 +266,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   still saved), then sets ctr[1] = (steps - WARMUP) * reuse (no catch-up burst). Why: caelid_7/10 got worse after
   resumes (learning at reuse x16 on a tiny one-policy replay). The 5-min "learner is the limit" warning skips refill.
 - **Replay vs RAM** (`replay_fit`, all IQN runs): before the shared replay is made, its size (`replay_bytes`: ~2.5 KB per experience at 622 inputs) is checked against free RAM minus `REPLAY_HEADROOM_GB` 1 (cars already run); too big -> shrunk, never below min(asked, `REPLAY_FLOOR` 300k) (a 3 GB headroom shrank caelid_11's resume to 100k with 2.2 GB free and it collapsed in 20 min) with a message; the size + GB is logged. caelid runs plateaued after ~2 h on a 300k replay (~4 min of driving); Kris has 16 GB and allows ~8 GB, so caelid uses 1.2M (~3 GB).
+- **Replay bits** (`BitObs`, `bit_cols`; 2026-12-23): the 0/1 surface one-hots (544 of 863 inputs) take 1 bit each in the shared
+  replay, same values out: 600k experiences 2.1 -> 0.9 GB, +0.5 ms per update. A new on/off input can join `bit_cols`.
 - **IQN line bursts** (`iqn_burst` 0.5, 0 = off = old behaviour, picked up on resume): `Bursts` (owned by train,
   `choose(bursts=, rows=)`) spends that share of epsilon as 6-20 step runs steering a constant 2..levels/5 levels off
   the argmax (argmax throttle; 20 % hold a random GAS_P mode); single random actions get eps*(1-share). Normal laps
@@ -654,6 +663,9 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   `self.np_random`; no reward/stats, last-action inputs + speed/checkpoints from the final state. Finish / checkpoint
   taken / slowed below 1.5 m/s (from a faster start point) during the shake -> re-restore, no shake. Snapshot spacing
   gets a random offset [0, mid_every) per rebuild (`_build_starts`, `_starts_from_record`). Lap events `shake` (steps).
+  Until 2026-12-23 start points from the PB had no last action (`pa` zeros), so the shake drove them straight on full gas: a start inside
+  a ghost's drift or braking zone was straightened out before the AI got the car. Now `pa` = the PB's last two inputs (part of the
+  car's state, never learned from). tests/test_starts_pb.py.
   mid_jitter_s 0 = old behaviour exactly (seeded resets byte-identical). Tests / Play champion never shake.
 - **Branch save / restore (search, car side; plan docs/plans/search_update.md A):** `TMEnv.branch_save()` discards the
   previous branch snapshot, takes `g.snapshot()` and deep-copies `env.BRANCH_STATE` (every per-lap attribute step()

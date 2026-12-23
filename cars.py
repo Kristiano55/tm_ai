@@ -102,13 +102,13 @@ class OpenMaps:
 
 def open_limit(n_maps, n_cars, replay_gb):
     """How many maps TICK may keep open: ~0.2 GB each (measured 2026-12-23: 0.18) in the RAM that is free now, after the
-    replay memory and ~3.6 GB for the cars, learner, tester and Windows. psutil missing = no limit."""
+    replay memory and ~4.5 GB for the cars (also inside TICK), learner, tester and Windows. psutil missing = no limit."""
     try:
         import psutil
         free = psutil.virtual_memory().available / 1e9
     except Exception:
         return n_maps
-    k = min(max(int((free - replay_gb - 3.6) / 0.2), n_cars + 2), n_maps)
+    k = min(max(int((free - replay_gb - 4.5) / 0.2), n_cars + 2), n_maps)
     if k < n_maps:
         say(f"TICK keeps {k} of the {n_maps} maps open at a time ({free:.1f} GB of RAM free). Closing Chrome, Discord or the "
             "game before Start lets it keep more, which saves opening them again.")
