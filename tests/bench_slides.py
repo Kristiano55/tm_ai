@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path[0] = str(Path(__file__).resolve().parent.parent)     # not tests/: the fake game lives there
 import config as cfgmod  # noqa: E402
 import iqn  # noqa: E402
 import tm_ai as T  # noqa: E402

@@ -416,6 +416,53 @@ def open_session(cfg):
     return c.open_map(cfg["map"])
 
 
+def mirror_inputs(recall=False, surf2=False, grip=False):
+    """The same moment on the left-right mirrored map: (perm, sign), mirrored inputs = inputs[perm] * sign (IQN v1 layout:
+    _obs + the 41 lidar rays). A mirrored steer is just the opposite level. tests/test_mirror.py checks every input."""
+    E, w = TMEnv, N_SURF + 1
+    ex, n = N_BASE0 + len(EXTRA_NAMES), E.N_BASE + recall * N_RECALL + surf2 * N_SURF2 + grip * N_GRIP
+    perm, sign = np.arange(n + 41), np.ones(n + 41, np.float32)
+
+    def swap(a, b, m=1):
+        perm[a:a + m], perm[b:b + m] = np.arange(b, b + m), np.arange(a, a + m)
+
+    def wheels(c, m=1):                                     # fl, fr, rl, rr: m inputs each
+        swap(c, c + m, m)
+        swap(c + 2 * m, c + 3 * m, m)
+
+    ray = {i: 31 - i for i in range(32)} | {38: 39, 39: 38}  # the fan, the two sideways up rays
+
+    def rays(c):                                            # material one-hots of SURF_RAYS
+        for j, i in enumerate(E.SURF_RAYS):
+            perm[c + j * w:c + (j + 1) * w] = np.arange(w) + c + E.SURF_RAYS.index(ray.get(i, i)) * w
+
+    sign[[1, 5, 6, 7]] = -1                                 # sideways speed, yaw + roll rate, roll
+    wheels(10), wheels(14)                                  # contact, slipping
+    sign[[18, 20, 24]] = -1                                 # steer, the last two steers sent
+    sign[E.LOOK_OFF:N_BASE0:2] = -1                         # route ahead: angles
+    sign[N_BASE0] = -1                                      # extras: sideways acceleration, wheel spin, line offset + angle
+    wheels(N_BASE0 + 3)
+    sign[[N_BASE0 + EXTRA_NAMES.index(k) for k in ("line_offset", "line_angle")]] = -1
+    sign[ex:ex + 2 * len(E.PREVIEW):2] = -1
+    c = ex + 2 * len(E.PREVIEW)                             # short history: sideways speed, yaw rate, speed
+    sign[c:c + 3 * E.N_HIST:3] = sign[c + 1:c + 3 * E.N_HIST:3] = -1
+    c = ex + E.N_MEM                                        # 3D line ahead, 3 older actions
+    sign[c:c + 3 * E.PATH3D:3] = sign[c + 3 * E.PATH3D:c + E.N_PATH:4] = -1
+    c = E.DIFF_COL + 1                                      # surfaces: wheel material, wheel gameplay, rays, ice
+    wheels(c, w), wheels(c + 4 * w, w), rays(c + 8 * w)
+    wheels(E.N_BASE - E.N_ICE), wheels(E.N_BASE - E.N_ICE + 4)
+    c = E.N_BASE
+    if recall:                                              # sideways speed, yaw rate, steer, speed
+        for j in range(3):
+            sign[c + j:c + N_RECALL:4] = -1
+        c += N_RECALL
+    if surf2:
+        wheels(c, w), rays(c + 4 * w)
+    for i, j in ray.items():
+        perm[n + i] = n + j
+    return perm, sign
+
+
 class TMEnv(gym.Env):
     """One car on one map. Action = (steer level, throttle mode)."""
 

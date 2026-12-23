@@ -490,12 +490,50 @@ REPLAY_HEADROOM_GB = 1.0   # RAM kept free for the learner, the tester and Windo
 REPLAY_FLOOR = 300000      # never shrunk below this (the old default; caelid_11 collapsed on a shrunk 100k replay)
 
 
-def replay_bytes(cap, dim):
-    """RAM of a SharedReplay: two float16 observations + action, rewards, steps, end, cost, priority per experience."""
-    return int(cap) * (2 * 2 * dim + 8 + 4 * N_STEP + 8 + 1 + 4 + 4)
+def replay_bytes(cap, dim, bits=()):
+    """RAM of a SharedReplay: two observations (float16, on/off inputs 1 bit) + action, rewards, steps, end, cost, priority."""
+    nb = sum(b - a for a, b in bits)
+    return int(cap) * (2 * (2 * (dim - nb) + (nb + 7) // 8) + 8 + 4 * N_STEP + 8 + 1 + 4 + 4)
 
 
-def replay_fit(cap, dim, avail=None):
+def bit_cols(cfg):
+    """Input columns that are only ever 0 or 1: the surface one-hots of page 1 (material, gameplay, rays) and page 2."""
+    E = T.TMEnv
+    a, b = E.DIFF_COL + 1, E.N_BASE + (T.N_RECALL if cfg.get("_recall") else 0)
+    return ((a, E.N_BASE - E.N_ICE),) + (((b, b + T.N_SURF2),) if cfg.get("_surf2") else ())
+
+
+class BitObs:
+    """float16 observations [cap, dim] of which the columns `bits` ((start, stop), ...) are stored as single bits."""
+    TAB = np.unpackbits(np.arange(256, dtype=np.uint8)[:, None], axis=1).astype(np.float16).view("V16").ravel()  # byte -> 8 inputs
+
+    def __init__(self, f, b, dim, bits):
+        self.f, self.b, self.shape = f, b, (len(f), dim)
+        edge = [0] + [x for ab in bits for x in ab] + [dim]
+        self.parts, nf, nb = [], 0, 0                         # (is bit, columns, columns in f / unpacked b)
+        for j, (x, y) in enumerate(zip(edge, edge[1:])):
+            at = nb if j % 2 else nf
+            self.parts.append((j % 2, slice(x, y), slice(at, at + y - x)))
+            nb, nf = (nb + y - x, nf) if j % 2 else (nb, nf + y - x)
+
+    def __setitem__(self, j, o):
+        o = np.asarray(o)
+        for bit, x, y in self.parts:
+            if not bit:
+                self.f[j, y] = o[x]
+        self.b[j] = np.packbits(np.concatenate([o[x] for bit, x, _ in self.parts if bit]) > 0.5)
+
+    def take(self, idx, out):
+        f, b = self.f[idx], self.TAB[self.b[idx]].view(np.float16).reshape(len(idx), -1)
+        for bit, x, y in self.parts:
+            out[:, x] = b[:, y] if bit else f[:, y]
+        return out
+
+    def __getitem__(self, idx):
+        return self.take(idx, np.empty((len(idx), self.shape[1]), np.float16))
+
+
+def replay_fit(cap, dim, avail=None, bits=()):
     """Replay size that fits the free RAM (keeps REPLAY_HEADROOM_GB free); logs the size and the RAM it takes. A too
     big replay on Windows ends in error 1455 (paging file too small), so it is shrunk with a message instead."""
     if avail is None:
@@ -504,7 +542,7 @@ def replay_fit(cap, dim, avail=None):
             avail = psutil.virtual_memory().available
         except Exception:
             avail = None
-    per = replay_bytes(1, dim)
+    per = replay_bytes(1, dim, bits)
     if avail is not None:
         room = max(0.0, avail - REPLAY_HEADROOM_GB * 1e9)
         if cap * per > room:
@@ -1020,12 +1058,14 @@ def _attach(name):
 
 
 class SharedReplay(Replay):
-    def __init__(self, cap, dim, names=None):
+    def __init__(self, cap, dim, names=None, bits=()):
         from multiprocessing import shared_memory
-        fields = [("o", (cap, dim), np.float16), ("o2", (cap, dim), np.float16), ("a", (cap,), np.int64),
+        nb = sum(b - a for a, b in bits)
+        fields = [("o", (cap, dim - nb), np.float16), ("o2", (cap, dim - nb), np.float16), ("a", (cap,), np.int64),
                   ("r", (cap, N_STEP), np.float32), ("k", (cap,), np.int64), ("end", (cap,), np.int8),
                   ("c", (cap,), np.float32), ("ctr", (2,), np.int64), ("p", (cap,), np.float32),
                   ("pm", (1,), np.float32)]
+        fields += [("b", (cap, (nb + 7) // 8), np.uint8), ("b2", (cap, (nb + 7) // 8), np.uint8)] if nb else []
         self.cap, self.shms, self.names, self.owner = cap, [], {}, names is None
         for f, shape, dt in fields:
             size = max(1, int(np.prod(shape)) * np.dtype(dt).itemsize)
@@ -1036,12 +1076,14 @@ class SharedReplay(Replay):
         if self.owner:
             self.ctr[:] = 0
             self.pm[:] = 1.0
+        if nb:
+            self.o, self.o2 = BitObs(self.o, self.b, dim, bits), BitObs(self.o2, self.b2, dim, bits)
 
     i = property(lambda self: int(self.ctr[0]), lambda self, v: self.ctr.__setitem__(0, v))
     n = property(lambda self: int(self.ctr[1]), lambda self, v: self.ctr.__setitem__(1, v))
 
     def close(self):
-        for f in ("o", "o2", "a", "r", "k", "end", "c", "ctr", "p", "pm"):
+        for f in ("o", "o2", "a", "r", "k", "end", "c", "ctr", "p", "pm", "b", "b2"):
             setattr(self, f, None)
         shms, self.shms = self.shms, []            # idempotent: unlink exactly once
         for shm in shms:
@@ -1119,8 +1161,8 @@ def sample_batch(buf, rlock, st, per, steps, dev):
     if idx is None:
         idx = np.random.randint(0, buf.n, BATCH)
     with rlock:
-        np.take(buf.o, idx, axis=0, out=s["o"])
-        np.take(buf.o2, idx, axis=0, out=s["o2"])
+        buf.o.take(idx, out=s["o"]) if isinstance(buf.o, BitObs) else np.take(buf.o, idx, axis=0, out=s["o"])
+        buf.o2.take(idx, out=s["o2"]) if isinstance(buf.o2, BitObs) else np.take(buf.o2, idx, axis=0, out=s["o2"])
         ac, r, k, end, c = buf.a[idx], buf.r[idx], buf.k[idx], buf.end[idx], buf.c[idx]
     if per:
         s["w"][:] = w
@@ -1200,6 +1242,11 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
         pin["ev"] = torch.cuda.Event()
         pin["ev"].record()
     ac_t = sm[:, 4].long()
+    if st.get("mirror"):                                       # half of the batch as if driven on the mirrored map
+        perm, sign, n_act, nm = st["mirror"]
+        m = torch.rand(BATCH, device=dev) < 0.5
+        x, x2 = (torch.where(m[:, None], v[:, perm] * sign, v) for v in (x, x2))
+        ac_t = torch.where(m, n_act - nm - ac_t + 2 * (ac_t % nm), ac_t)     # opposite level, same throttle
     ls = st.get("learner") == "linesight"                       # Linesight learner (new runs; see LR_LS)
     lr = lr_at(st.get("learner"), steps, st.get("lr_hold", 12)) * st.get("lr_scale", 1.0)    # lr_scale: halved by the blow-up guard
     for g in opt.param_groups:
@@ -1413,7 +1460,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                                             **({"mr_end": float(cfg["_iqn_mr_end"])} if cfg.get("_iqn_mr_end") else {}),
                                             **({"net": cfg["_net"]} if cfg.get("_net") else {})})
         ctr[0], ctr[1], ctr[2] = steps0, max(0, steps0 - WARMUP) * cfg["iqn_reuse"], 0
-        buf = SharedReplay(cfg["iqn_buffer"], dim, names=rnames)
+        buf = SharedReplay(cfg["iqn_buffer"], dim, names=rnames, bits=bit_cols(cfg))
         wnp = np.frombuffer(wbuf, dtype=np.float32)
 
         def publish():
@@ -1459,6 +1506,11 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
             T.say("IQN learner: half precision on the GPU (iqn_amp)")
         st["learner"], st["wp"] = learner, st_wp
         read_adapt()
+        if cfg["run_type"] == "base" and cfg["algo"] == "iqn" and cfg.get("iqn_mirror", True):
+            perm, sign = T.mirror_inputs(bool(cfg.get("_recall")), bool(cfg.get("_surf2")), bool(cfg.get("_grip")))
+            st["mirror"] = (torch.from_numpy(np.append(perm, dim)).to(dev), torch.from_numpy(np.append(sign, 1.0).astype(np.float32))
+                            .to(dev), n_act, int(cfg["_iqn_modes"]))               # + the time-left input
+            T.say("IQN: half of what it learns from is mirrored left-right, like driving every map's mirror image too")
         if learner == "linesight":                       # self-loss EMAs [typical, typical clamped] (Linesight: 0.01)
             st["sl"] = torch.tensor([float(v) for v in (sl_sd or (0.01, 0.01))], device=dev)
             st["lr_hold"] = hold = float(cfg.get("iqn_lr_hold_m", 12))
@@ -1706,9 +1758,9 @@ def train(cfg):
     time_cost = float((T.run_rewards(run_dir) or cfg).get("w_time", cfg["w_time"])) * cfg["ticks_per_step"] / 5.0
     EPS_PTS = eps_points(cfg)
 
-    cfg["iqn_buffer"] = replay_fit(int(cfg["iqn_buffer"]), dim)
+    cfg["iqn_buffer"] = replay_fit(int(cfg["iqn_buffer"]), dim, bits=bit_cols(cfg))
     ctx = mp.get_context("spawn")
-    buf = SharedReplay(cfg["iqn_buffer"], dim)
+    buf = SharedReplay(cfg["iqn_buffer"], dim, bits=bit_cols(cfg))
     act = make_net(cfg.get("_net"), n_in, n_act)
     rlock, wlock = ctx.Lock(), ctx.Lock()
     ctr, stats = ctx.RawArray("q", 4), ctx.RawArray("d", 4)

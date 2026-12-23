@@ -997,6 +997,35 @@ def iqn_slide_laps():
 
 
 @test
+def replay_packs_surface_bits():
+    """The on/off surface inputs take 1 bit each in the replay and come back exactly, at less than half the RAM."""
+    import iqn
+    env, cfg = env_for("iqn", run="bits", surf_more=True, recall=True)
+    o, _ = env.reset()
+    dim, bits = len(o), iqn.bit_cols(cfg)
+    assert sum(b - a for a, b in bits) == 544, bits
+    buf = iqn.SharedReplay(50, dim, bits=bits)
+    try:
+        other = iqn.SharedReplay(50, dim, names=buf.names, bits=bits)          # the learner's view of the same memory
+        plain = iqn.Replay(50, dim)
+        for j in range(70):                                                    # past the end: the oldest are overwritten
+            o2, r, term, trunc, _ = env.step([10, 0])
+            for a, b in bits:
+                assert np.isin(o2[a:b], (0, 1)).all() and o2[a:b].any() == (a < 564)
+            for x in (buf, plain):
+                x.add(o, 3, [r], 1, o2, 0, 0.06)
+            o = o2
+        idx = np.array([3, 3, 49, 0])
+        for x, y in zip(other.sample_raw(4, idx), plain.sample_raw(4, idx)):
+            assert x.dtype == y.dtype and (x == y).all()
+        assert iqn.replay_bytes(1, dim, bits) < 0.45 * iqn.replay_bytes(1, dim), iqn.replay_bytes(1, dim, bits)
+        other.close()
+    finally:
+        buf.close()
+        env.close()
+
+
+@test
 def replay_fits_ram():
     import iqn
     per = iqn.replay_bytes(1, 622)
