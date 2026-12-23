@@ -107,18 +107,19 @@ assert go(5000, start=START)["map"].endswith("My_ map (2).Map.Gbx") and Path(c["
 
 # the maps trained on before are in the list from the first time on, each with its fastest record
 (tmp / "slow.txt").write_text("0 accel 1"), (tmp / "fast.txt").write_text("0 accel 1")
-for run, uid, pb, sec, mp in (("A1", "UIDA", "slow.txt", 4.5, "a.Map.Gbx"), ("A2", "UIDA", "fast.txt", 0, "a.Map.Gbx"),
-                              ("B", "UIDB", "gone.txt", 3, "b.Map.Gbx"), ("C", "UID8", "slow.txt", 7, "c.Map.Gbx")):
+for run, uid, pb, sec, mp, ms in (("A1", "UIDA", "slow.txt", 4.5, "a.Map.Gbx", 0), ("A2", "UIDA", "fast.txt", 0, "a.Map.Gbx", 4100),
+                                  ("B", "UIDB", "gone.txt", 3, "b.Map.Gbx", 3000), ("C", "UID8", "slow.txt", 7, "c.Map.Gbx", 7047)):
     rd = tmp / "runs" / run
     rd.mkdir()
     (tmp / mp).write_bytes(b"map")
     (rd / "map_info.json").write_text(json.dumps({"uid": uid}))
-    (rd / "pb_trace.json").write_text(json.dumps({"ms": 4100}))
+    (rd / "pb_trace.json").write_text(json.dumps({"ms": ms or 1000, "file": str(tmp / pb) if ms else "another"}))
     (rd / "events.jsonl").write_text(json.dumps({"k": "start", "cfg": {"map": str(tmp / mp), "pb_file": str(tmp / pb),
                                                                         "pb_seconds": sec}}) + "\n")
 c = go(5000, "8 5", start=START)                     # map 8 is one of them: not downloaded again
 assert sorted(names(c)) == ["My_ map (2).Map.Gbx", "a.Map.Gbx", "c.Map.Gbx"], c
 assert next(e for e in c["map_pool"] if e["map"].endswith("a.Map.Gbx"))["pb_seconds"] == 4.1, c
+assert next(e for e in c["map_pool"] if e["map"].endswith("c.Map.Gbx"))["pb_seconds"] == 7.047, c   # not Settings' 7
 assert c["max_lap_seconds"] == 11, c
 (tmp / "runs" / "My_map").mkdir()
 assert go(5000, start=START)["run"] == "My_ map_2"   # Run type "One map" would never continue another run by accident

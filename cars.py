@@ -25,20 +25,75 @@ from env import *  # noqa: F401,F403
 from env import _make_env  # noqa: F401
 
 
+class OpenMaps:
+    """The maps TICK has open for the cars that change maps, shared by their processes. TICK's memory grew with every map
+    it opened (2026-12-23: +1.3 GB after 11 openings, not given back), so a car that leaves a map keeps it open and the next
+    car there only connects. One car at a time per open map, because its practice starts use the map's 64 snapshots.
+    shortcut: every map stays open, fine for tens of maps; close the longest unused one when a pool has hundreds."""
+
+    def __init__(self, n_maps, n_cars):
+        import multiprocessing as mp
+        self.n = n_maps                              # rows: TICK's session id, map + 1, car + 1 (0 = nobody there)
+        self.a = mp.get_context("spawn").Array("q", 3 * (n_maps + n_cars))
+
+    def _rows(self):
+        return np.frombuffer(self.a.get_obj(), np.int64).reshape(-1, 3)
+
+    def take(self, car, start):
+        """`car` leaves its map and goes to the first one from `start` on with the fewest cars -> (map, row, id or 0)."""
+        with self.a.get_lock():
+            t = self._rows()
+            t[t[:, 2] == car + 1, 2] = 0             # also the map of a car that died and was replaced
+            t[(t[:, 2] == 0) & (t[:, 0] == 0)] = 0   # it died before the map was open
+            cars = np.bincount(t[t[:, 2] > 0, 1], minlength=self.n + 1)[1:]
+            k = min(((start + j) % self.n for j in range(self.n)), key=lambda m: cars[m])
+            free = np.flatnonzero((t[:, 1] == k + 1) & (t[:, 2] == 0))
+            r = int(free[0] if len(free) else np.flatnonzero(t[:, 1] == 0)[0])
+            t[r, 1:] = k + 1, car + 1
+            return k, r, int(t[r, 0])
+
+    def opened(self, row, sid):
+        self.a[3 * row] = int(sid)
+
+    def any(self, k):
+        """An open map k for the test driver (it takes no snapshots, so it can share one with a car); 0 = none."""
+        t = self._rows()
+        ids = t[t[:, 1] == k + 1, 0]
+        return int(ids.max()) if len(ids) else 0
+
+    def close(self):
+        for sid in self._rows()[:, 0]:
+            if sid:
+                try:
+                    Client(timeout=20).close_session(int(sid))
+                except Exception as e:
+                    say(f"TICK did not close a map: {str(e)[:120]}")
+        self._rows()[:] = 0
+
+
 def car_worker(cfg, run_dir, conn, rot=None):
     """One car in its own process. Steps as soon as it gets an action; resets by itself when a lap ends.
     Replies (obs, reward, done, info, timing) where timing = (TICK, observation, rest of env, waited for action).
-    rot (map pool): {"maps": [(cfg, run_dir), ...], "start": i, "stride": k, "every": N}: the car drives
-    maps[start] and moves on by `stride` maps every N laps (only when there are more maps than such cars).
+    rot (map pool): {"maps": [(cfg, run_dir), ...], "start": i, "stride": k, "every": N, "open": OpenMaps}: car i drives
+    maps[start] and moves on by `stride` maps (or the next one with fewer cars) every N laps (only when there are more
+    maps than such cars).
     "steps" instead of "every": it moves on at the end of the lap in which it has driven that many steps there, so a map
     with short laps (early crashes) gets as much driving as a long one."""
     raise_priority()
     try:
-        idx, laps, driven = (rot["start"] % len(rot["maps"]), 0, 0) if rot else (0, 0, 0)
+        idx, laps, driven = 0, 0, 0
+
+        def next_map(start):
+            k, row, sid = rot["open"].take(rot["start"], start % len(rot["maps"]))
+            c, d = rot["maps"][k]
+            about(c.get("_slug"))
+            e = TMEnv(dict(c, _sid=sid), d)
+            rot["open"].opened(row, e.session.id)
+            return k, e
         if rot:
-            cfg, run_dir = rot["maps"][idx]
-            about(cfg.get("_slug"))
-        env = TMEnv(cfg, run_dir)
+            idx, env = next_map(rot["start"])
+        else:
+            env = TMEnv(cfg, run_dir)
         obs, _ = env.reset()
         conn.send(("ready", obs, int(env.observation_space.shape[0]), [int(x) for x in env.nvec],
                    int(env.n_seg), bool(env.analog)))
@@ -91,9 +146,7 @@ def car_worker(cfg, run_dir, conn, rot=None):
                 if (rot and len(rot["maps"]) > rot["stride"]
                         and (driven >= rot["steps"] if "steps" in rot else laps % rot["every"] == 0)):   # next pool map
                     env.close()
-                    idx, driven = (idx + rot["stride"]) % len(rot["maps"]), 0
-                    about(rot["maps"][idx][0].get("_slug"))
-                    env = TMEnv(*rot["maps"][idx])
+                    (idx, env), driven = next_map(idx + rot["stride"]), 0
                 env.spawn_next = spawn
                 obs, _ = env.reset()
                 tm = (tm[0] + time.perf_counter() - r0,) + tm[1:]     # reset = TICK work
@@ -288,6 +341,8 @@ class CarPool:
             p.join(timeout=10)
             if p.is_alive():
                 p.terminate()
+        for o in {id(s[2]["open"]): s[2]["open"] for s in self.specs if s[2]}.values():
+            o.close()
 
 
 def make_pool_vecenv(cfg, run_dir, specs=None):

@@ -267,7 +267,7 @@ def test_tries(cfg, run_dir):
     return cfg["test_tries"]
 
 
-def ppo_test_worker(cfg, run_dir, inbox, busy, maps=None):
+def ppo_test_worker(cfg, run_dir, inbox, busy, maps=None, opened=None):
     """Champion tests for PPO in their own process (spawn): best of N laps with the EMA weights it is sent.
     Writes champion.zip/.txt, champ_trace, champion_actions, the reference line; asks for a rollback via ROLLBACK.
     maps (base run): [(cfg, map folder, slug), ...] tested round-robin, one map per test, files in that map's
@@ -312,7 +312,8 @@ def ppo_test_worker(cfg, run_dir, inbox, busy, maps=None):
             mlog = (lambda **kw: log(**kw, map=slug)) if slug else log
             if env is None:
                 try:                           # needs one extra gym slot besides the training cars
-                    env = TMEnv(mcfg, R, shorten=False, role="champion test")
+                    sid = opened.any((rr - 1) % len(maps)) if opened else 0    # as in iqn.test_worker
+                    env = TMEnv(dict(mcfg, _sid=sid) if sid else mcfg, R, shorten=False, role="champion test")
                 except Exception as e:
                     say(f"Champion tests disabled: {e}. Lower 'envs' by one to enable them.")
                     busy.value = -1
@@ -421,7 +422,7 @@ def ppo_test_worker(cfg, run_dir, inbox, busy, maps=None):
         env.close()
 
 
-def _make_callback(cfg, run_dir, tracker=None, maps=None, notice=None):
+def _make_callback(cfg, run_dir, tracker=None, maps=None, notice=None, opened=None):
     """maps (base run): [(cfg, folder, slug), ...]: per-map section trackers + stuck hints, round-robin tests."""
     by_slug = {m[2]: m for m in maps or []}
     from stable_baselines3.common.callbacks import BaseCallback
@@ -647,7 +648,7 @@ def _make_callback(cfg, run_dir, tracker=None, maps=None, notice=None):
             ctx = mp.get_context("spawn")
             self.inbox, self.busy = ctx.Queue(), ctx.Value("i", 0)
             self.tester = ctx.Process(target=ppo_test_worker, args=(cfg, str(run_dir), self.inbox, self.busy,
-                                                                    maps), daemon=True)
+                                                                    maps, opened), daemon=True)
             self.tester.start()
 
         def champion_test(self):
@@ -805,16 +806,18 @@ def setup_cars(cfg, run_dir, pnorm):
         about()
         base_info(cfg["base_name"], [m[2] for m in maps])
         pairs = [(m[0], m[1]) for m in maps]
+        opened = OpenMaps(len(maps), n)
         if cfg["algo"] == "iqn":
             # every car drives every map in turn (the search cars too); a stay is short enough that the replay memory
             # always holds all maps, long enough that opening the next map doesn't cost much
             stay = int(os.environ.get("TMAI_STAY", min(max(cfg["iqn_buffer"] // (2 * len(maps)), 5000), 20000)))   # env: tests
             say(f"One AI for {len(maps)} maps, {n} cars; a car goes to its next map after {stay:,} steps "
                 f"({stay * cfg['ticks_per_step'] / 6000:.0f} min of driving)")
-            return [(cfg, str(run_dir), {"maps": pairs, "start": i, "stride": 1, "steps": stay}) for i in range(n)], maps
+            return [(cfg, str(run_dir), {"maps": pairs, "start": i, "stride": 1, "steps": stay, "open": opened})
+                    for i in range(n)], maps
         if len(maps) > n:
-            specs = [(cfg, str(run_dir), {"maps": pairs, "start": i, "stride": n, "every": cfg["pool_rotate_laps"]})
-                     for i in range(n)]
+            specs = [(cfg, str(run_dir), {"maps": pairs, "start": i, "stride": n, "every": cfg["pool_rotate_laps"],
+                                          "open": opened}) for i in range(n)]
         else:
             specs = [(maps[i % len(maps)][0], maps[i % len(maps)][1], None) for i in range(n)]
         say(f"Base run '{cfg['base_name']}': {len(maps)} maps, {n} cars"
@@ -837,8 +840,10 @@ def setup_cars(cfg, run_dir, pnorm):
                     shutil.copyfile(src / f, d / f)
         prepare_guide(c, d)
         pmaps.append((c, str(d)))
+    opened = OpenMaps(len(pmaps), k)
     specs = [(main, str(run_dir), None)] * (n - k) + [
-        (main, str(run_dir), {"maps": pmaps, "start": j, "stride": k, "every": cfg["pool_rotate_laps"]}) for j in range(k)]
+        (main, str(run_dir), {"maps": pmaps, "start": j, "stride": k, "every": cfg["pool_rotate_laps"], "open": opened})
+        for j in range(k)]
     say(f"{k} of {n} cars keep driving the {len(pmaps)} pool maps (their laps don't count for this map)")
     return specs, None
 
@@ -972,7 +977,8 @@ def train(cfg):
         say(f"Started from base '{from_base['base_name']}' (id {from_base['base_id']}, "
             f"{model.num_timesteps:,} steps of pool driving)")
     focus_entropy(model)
-    cb = _make_callback(cfg, run_dir, tracker, maps, notice)
+    cb = _make_callback(cfg, run_dir, tracker, maps, notice,
+                        specs[0][2]["open"] if maps and specs[0][2] else None)
     try:
         model.learn(total_timesteps=10 ** 12, callback=cb, reset_num_timesteps=False)
     except KeyboardInterrupt:

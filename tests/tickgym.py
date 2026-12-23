@@ -194,12 +194,35 @@ class G:
         for x in a:
             G.snaps.pop(x.id,None); s.__dict__.get("_live",set()).discard(x.id)
     def export(s): return NS(finish_ms=s.tick*10,actions=list(getattr(s,"rec",[])))
+    def snapshots(s): return tuple(NS(id=i,tick=G.snaps[i]["tick"]) for i in sorted(s.__dict__.get("_live",())))
     def close(s): pass
 if _OLD: del G.render
+class TickError(Exception): pass
+class SessionInfo(NS):
+    def __init__(s,session_id,endpoint,map): super().__init__(session_id=session_id,endpoint=endpoint,map=map)
+class Session:
+    def __init__(s,client,info): s.client,s.info,s.id=client,info,info.session_id
+    def connect(s,g,l,timeout=None): return G(l,s.info.map.path)
+    def close(s): s.client.close_session(s.id)
+# Open maps, seen by every process: TICKGYM_FAKE_SESS=<file> gets a line "open <id> <map>" / "close <id>" each time.
+# Without it a session id is unknown again right away, like one TICK closed.
+_SESS=os.environ.get("TICKGYM_FAKE_SESS","")
 class Client:
     def __init__(s,*a,**k): pass
+    N=0
+    def _log(s,line):
+        if _SESS:
+            with open(_SESS,"a") as f: f.write(line+"\n")
+    def _new(s,m):
+        Client.N+=1; i=os.getpid()*10000+Client.N; s._log(f"open {i} {m}"); return i
     def open_map(s,m):
-        import hashlib
         uid="FAKE"+hashlib.sha1(str(m).encode()).hexdigest()[:10]
-        return NS(connect=lambda g,l,timeout=None:G(l,m),close=lambda:None,
-                  info=NS(map=NS(map_uid=uid,sha256=hashlib.sha256(str(m).encode()).hexdigest())))
+        return Session(s,SessionInfo(s._new(m),None,
+                                     NS(path=m,map_uid=uid,sha256=hashlib.sha256(str(m).encode()).hexdigest())))
+    def status(s): return NS(endpoint=None)
+    def session(s,i):
+        rows=[l.split(" ",2) for l in open(_SESS).read().splitlines()] if _SESS else []
+        m=next((r[2] for r in rows if r[:2]==["open",str(i)]),None)
+        if m is None or ["close",str(i)] in rows: raise TickError(f"no session {i}")
+        return NS(session=NS(map=Client.open_map(NS(_new=lambda _:i),m).info.map))
+    def close_session(s,i): s._log(f"close {i}")

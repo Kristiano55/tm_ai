@@ -254,8 +254,9 @@ def trained_maps():
                 except ValueError:
                     continue
                 cfg = e.get("cfg") or cfg if e.get("k") == "start" else cfg
-        e = {"map": cfg.get("map") or "", "pb_file": cfg.get("pb_file") or "",
-             "pb_seconds": cfg.get("pb_seconds") or (C._read(d / "pb_trace.json").get("ms") or 0) / 1000}
+        pb, tr = cfg.get("pb_file") or "", C._read(d / "pb_trace.json")
+        ms = tr.get("ms") if pb and tr.get("file") == str(Path(pb)) else None      # exact; Settings often hold 44.1 for 44.047
+        e = {"map": cfg.get("map") or "", "pb_file": pb, "pb_seconds": ms / 1000 if ms else cfg.get("pb_seconds") or 0}
         if (e["pb_seconds"] and Path(e["map"]).is_file() and Path(e["pb_file"]).is_file()
                 and e["pb_seconds"] < out.get(r["uid"], e | {"pb_seconds": 1e9})["pb_seconds"]):
             out[r["uid"]] = e

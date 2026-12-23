@@ -18,7 +18,7 @@ from pathlib import Path
 import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
-from tickgym import Action, Client, InputText, Lidar, TelemetryGroup, TransportError
+from tickgym import Action, Client, InputText, Lidar, Session, SessionInfo, TelemetryGroup, TickError, TransportError
 
 import config as cfgmod
 from common import *  # noqa: F401,F403
@@ -403,6 +403,17 @@ BRANCH_IGNORE = ("fails", "tloss", "tm", "g", "_branch", "branched", "trial", "W
                  "join")
 
 
+def open_session(cfg):
+    """The map in TICK. cfg["_sid"]: the id under which another car left it open (cars.OpenMaps), used when TICK still has it."""
+    c = Client(timeout=60)
+    if cfg.get("_sid"):
+        try:
+            return Session(c, SessionInfo(cfg["_sid"], c.status().endpoint, c.session(cfg["_sid"]).session.map))
+        except TickError:                        # closed meanwhile (idle too long, TICK restarted)
+            pass
+    return c.open_map(cfg["map"])
+
+
 class TMEnv(gym.Env):
     """One car on one map. Action = (steer level, throttle mode)."""
 
@@ -508,7 +519,7 @@ class TMEnv(gym.Env):
         self.cov_known, self.cov_wks = np.zeros(0), np.zeros(0)
         self.cov_s0, self.cov_max, self.cov_spd = 0.0, 0.0, {}
 
-        self.session = Client(timeout=60).open_map(cfg["map"])
+        self.session = open_session(cfg)
         mi = getattr(getattr(self.session, "info", None), "map", None)
         self.map_uid = getattr(mi, "map_uid", None)
         if self.map_uid:
@@ -526,6 +537,8 @@ class TMEnv(gym.Env):
         self.lidar = Lidar(rays)
         self.ray_range = np.array([r.range_m for r in self.lidar.rays], dtype=np.float32)
         self._connect()
+        self.keep = "_sid" in cfg                # the map stays open in TICK when this car leaves it (cars.OpenMaps)
+        self._drop_snapshots()                   # left by a car that died here: a map holds at most 64
 
         # Fallback route (until a reference line exists): start -> centre of each checkpoint.
         start = np.asarray(self.g.map.start_position, dtype=np.float64)
@@ -1779,12 +1792,25 @@ class TMEnv(gym.Env):
                 pass
             self._branch = None
 
+    def _drop_snapshots(self):
+        """A kept map is handed over without snapshots (only training cars take them, one car at a time per open map)."""
+        if self.keep and self.role == "training":
+            try:
+                old = self.g.snapshots()
+                if old:
+                    self.g.discard(*old)
+            except Exception as e:
+                say(f"TICK did not drop old snapshots: {str(e)[:120]}")
+
     def close(self):
         self._branch_drop()
+        self._drop_snapshots()
         try:
-            self.session.close()
-        except Exception:
-            pass
+            self.g.close()
+            if not self.keep:
+                self.session.close()
+        except Exception as e:                   # an open map keeps using TICK's memory: say so
+            say(f"TICK did not close the map: {type(e).__name__}: {str(e)[:120]}")
 
 
 class StuckWatch:

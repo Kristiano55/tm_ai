@@ -92,6 +92,12 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
 - `setup_cars` (IQN branch): every car goes round ALL maps (stride 1, search cars too) and moves on at a lap end after
   `iqn_buffer / (2 x maps)` steps (5,000..20,000; `rot["steps"]`, tests `TMAI_STAY`), so the replay always holds every map and maps
   with early crashes get as much driving as long ones. pnorm 0 (a metre and the time cost weigh the same everywhere).
+- **Every map is opened once in TICK** (`cars.OpenMaps`, all cars that change maps, PPO too): TickOptimizer grew ~95 MB per opening and
+  never gave it back (Kris's PC 2026-12-23: +1.3 GB after 11), closing the session didn't help. A car that leaves a map keeps
+  its TICK session open; the next car (cfg `_sid`, `env.open_session`) only connects (0.1 s instead of 4-10 s). One car per open
+  session: the 64 snapshots belong to the session, not the gym (`TMEnv._drop_snapshots` on arrival and leaving). A car goes to the
+  next map with the fewest cars. Testers share a car's session (no snapshots). `CarPool.close` closes them all. All maps stay open:
+  fine for tens, not for hundreds. `TMEnv.close` now says when TICK refuses to close.
 - Per map (`maps/<slug>/`): line, ghost, champion.pt/.txt, start points, curriculum, sections, hit ramp, own line, target check,
   loss map (`watchers(slug)` in iqn.train; messages start with the map name: `common.about`). Tests: one map per test in turn,
   only maps finished once; no rollback. Off, because they judge or change the one network by one map's times: collapse guard,
@@ -100,7 +106,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   = the score for "adapts to a map it never saw"; `transfers.json`, dashboard "First drives without training".
 - Input `track_fraction` is always 0 here (and in transfer tests): it could be used to learn each route by heart.
 - new_map.py takes one or more TMX IDs (only Enter: just the maps that are there) and adds them to the pool without asking anything; the first time the pool also gets every map
-  a run was trained on that still has its map + record file (`trained_maps`, fastest record). It sets algo iqn, run type base, and
+  a run was trained on that still has its map + record file (`trained_maps`, fastest record, exact ms from pb_trace.json). It sets algo iqn, run type base, and
   a fresh run name for "One map". Play champion = the map in Settings when it is in the pool, else the first (`play_entry`).
 - A run on one map can start from it: `iqn_warm_run` = its name (not proven to help).
 - Not proven on real maps. Expect slower per map than an AI for that map alone; 8 maps is few (OpenAI Procgen: 500-1,000 levels
@@ -846,6 +852,7 @@ Fake map names `fake:<length>:<surface>` (asphalt 80 m/s / dirt 50 / grass 45, o
 `TMAI_BENCH_S` / `TMAI_BENCH_CARS` shorten the benchmark. `TICKGYM_FAKE_DETOUR=1` adds a 620 m side loop at z=200 (just doable inside the 8 s far-off limit at full gas; it drifts 60 m along z so "no progress" doesn't end it);
 `TICKGYM_FAKE_DETOUR=<file>` only while that file exists. Section fallback test: trace `pb.txt` ("0 accel 1") with
 `prepare_guide` WITHOUT the detour (straight "WR" line), then train with the detour, then delete the file.
+`TICKGYM_FAKE_SESS=<file>`: logs every map opened / closed and keeps sessions reusable across processes (count the openings).
 `TICKGYM_FAKE_CORNER=1`: z 400..460 caps speed at 35 m/s unless gas AND brake are held (60). The fake brake now
 slows the car when held without gas (random IQN driving rarely finishes in 1 min there; with the old fake it does).
 Diagnose test: `TMAI_DIAG_S=25 python tm_ai.py diagnose` (~2.5 min for 4 trials). `TICKGYM_FAKE_FAIL=<file>`: resets raise TransportError while the file exists (content = how many in a row; 2 kills

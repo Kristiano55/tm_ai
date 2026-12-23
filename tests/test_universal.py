@@ -30,7 +30,7 @@ for f in REPO.glob("*.py"):
 A, B, C, NEW, NEVER = "fake:1000:asphalt", "fake:600:dirt", "fake:800:grass", "fake:900:dirt", "fake:700:asphalt"
 entry = lambda m: {"map": m, "pb_file": str(tmp / "pb.txt") if m in (A, NEW) else "", "pb_seconds": 0}
 env = dict(os.environ, PYTHONPATH=str(REPO / "tests"), TMAI_IQN_WARMUP="3000", PYTHONIOENCODING="utf-8", TMAI_PROF_S="20",
-           TMAI_STAY="600")
+           TMAI_STAY="600", TICKGYM_FAKE_SESS=str(tmp / "sessions.txt"))
 bd = tmp / "runs" / "_base" / "universal"
 
 
@@ -47,6 +47,28 @@ def events():
     return [json.loads(x) for x in (bd / "events.jsonl").read_text().splitlines()]
 
 
+import tm_ai as T  # noqa: E402
+
+om = T.OpenMaps(3, 2)
+got = [om.take(0, 0), om.take(1, 1)]
+om.opened(got[0][1], 11), om.opened(got[1][1], 22)
+check("two cars, two maps", [g[0] for g in got] == [0, 1] and om.any(0) == 11 and om.any(2) == 0, str(got))
+k, r, sid = om.take(0, 1)
+check("a car skips a map that has a car", (k, sid) == (2, 0), str((k, sid)))
+om.opened(r, 33)
+check("the next car there gets the map that is still open", om.take(1, 0)[::2] == (0, 11))
+check("a replaced car frees the map its dead one had", om.take(0, 2)[::2] == (2, 33))
+om = T.OpenMaps(2, 5)
+got = [om.take(i, i) for i in range(5)] + [om.take(i % 5, i) for i in range(5, 200)]
+check("more cars than maps: spread evenly, never out of rows", sorted(int(x) for x in __import__("numpy").bincount(
+    [om.take(i, i)[0] for i in range(5)])) == [2, 3])
+
+
+def sessions():
+    rows = [x.split(" ", 2) for x in (tmp / "sessions.txt").read_text().splitlines()]
+    return [r[2] for r in rows if r[0] == "open"], {r[1] for r in rows if r[0] == "open"} ^ {r[1] for r in rows if r[0] == "close"}
+
+
 slug = {m: cfgmod.map_slug(m) for m in (A, B, C, NEW, NEVER)}
 gone = str(tmp / "gone.Map.Gbx")
 code, out = run("train", maps=(A, B, C, gone))
@@ -57,6 +79,11 @@ ev = events()
 laps = {m: sum(e["k"] == "lap" and e.get("map") == slug[m] for e in ev) for m in (A, B, C)}
 check("drives every map", min(laps.values()) >= 5, str(laps))
 check("the search car goes round too", len({e["map"] for e in ev if e["k"] == "lap" and e.get("search")}) >= 2)
+opens, left = sessions()
+seq = [e["map"] for e in ev if e["k"] == "lap" and e.get("search")]      # the search car's maps, lap by lap
+check("cars change maps without opening them again in TICK", sorted(opens) == sorted([A, A, B, C])     # A: + its PB trace
+      and sum(a != b for a, b in zip(seq, seq[1:])) >= 3, str((opens, seq)))
+check("every map is closed at the end", not left, str(left))
 check("one network, no champion or best lap of all maps mixed", (bd / "latest.pt").exists()
       and not (bd / "champion.pt").exists() and not (bd / "best.json").exists() and not (bd / "adapt.json").exists())
 check("rewards frozen once for all maps", (bd / "rewards.json").exists() and not list((bd / "maps").glob("*/rewards.json")))

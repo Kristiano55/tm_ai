@@ -800,7 +800,7 @@ def load_driver(cfg, run_dir):
 
 
 # --- champion tests in their own process -----------------------------------------------------------
-def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None, maps=None):
+def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None, maps=None, opened=None):
     """maps (one AI for many maps): [(cfg, map folder, slug), ...] tested in turn, one map per test, each with its own
     champion, line and ghost in its folder; no rollback (one network for all of them)."""
     NM[0] = int(cfg.get("_iqn_modes") or 3)
@@ -841,7 +841,8 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None, maps=None):
             best_file = run_dir / "best.json"
             line_file, line_meta = run_dir / "centerline.npy", run_dir / "centerline.json"
             if env is None:
-                env = T.TMEnv(cfg, run_dir, shorten=False, role="champion test")
+                sid = opened.any(turn - 1) if opened else 0       # the map a car has open: opening it again costs memory
+                env = T.TMEnv(dict(cfg, _sid=sid) if sid else cfg, run_dir, shorten=False, role="champion test")
             load_net(net, msg["sd"])
             best_try, tries = None, []
             for sd in [None] + [1000 + i for i in range(max(0, T.test_tries(cfg, run_dir) - 1))]:   # 8 when close to the PB
@@ -1719,7 +1720,8 @@ def train(cfg):
     def start_tester():
         nonlocal tester, inbox, busy
         inbox, busy = ctx.Queue(), ctx.Value("i", 0)
-        tester = ctx.Process(target=test_worker, args=(cfg, str(run_dir), n_in, n_act, inbox, busy, tstat, maps),
+        tester = ctx.Process(target=test_worker, args=(cfg, str(run_dir), n_in, n_act, inbox, busy, tstat, maps,
+                                                        specs[0][2]["open"] if maps else None),
                              daemon=True)
         tester.start()
 
