@@ -118,6 +118,80 @@ def champion_ghost(env, run_dir, ms, log=None):
         return False
 
 
+class Adapt:
+    """Rewards that follow the run (iqn_adapt; IQN with progress + time rewards only). Compares the sum of the AI's
+    best sections (laps from the start line) with the PB and with its champion:
+      speed missing (best sections slower than the PB): the pace at the end of the mini-race counts up to EXIT s
+        longer (exit_s), so speed carried out of a section pays;
+      joining missing (best sections fast enough, champion slower than their sum): a crash costs up to FAIL x (fail_x).
+        The cars' practice starts then also go where laps lose time to the champion instead of the PB (join, env.py).
+    Both move by STEP every EVERY s from neutral (0 s, x1). Main process; adapt.json is read by the learner, which applies
+    them to every sample when it learns, so experiences driven earlier never hold outdated rewards."""
+
+    EXIT, FAIL, STEP, EVERY = 2.0, 3.0, 0.25, float(os.environ.get("TMAI_ADAPT_S", 300))
+
+    def __init__(self, run_dir, cfg):
+        self.f = Path(run_dir) / "adapt.json"
+        w = run_rewards(run_dir) or _settings_weights()
+        plain = not any(float(w.get(k, 0) or 0) for k in cfgmod.ALL_TERMS if k not in ("w_progress", "w_time"))
+        want = bool(cfg.get("iqn_adapt", True)) and cfg.get("_iqn_horizon") == "minirace"
+        if want and not plain:
+            say("Adaptive rewards need a run with only progress and time rewards: off for this run.")
+        self.on = want and plain
+        d = read_json(self.f)
+        self.best, self.n = {int(k): v for k, v in (d.get("best") or {}).items()}, d.get("n")
+        self.exit_s, self.fail_x = float(d.get("exit_s", 0.0)), float(d.get("fail_x", 1.0))
+        self.t, self.said = time.time(), None
+        if not self.on and self.f.exists() and not plain:
+            self.f.unlink(missing_ok=True)
+
+    def add(self, info):
+        """One finished training lap. A section counts once the lap also got through the next one: speed that ends in a
+        crash right after it was not usable."""
+        if "cps" not in info:                        # a practice start: no section times
+            return
+        cps = list(info["cps"])
+        if info.get("finished"):
+            cps.append(int(info["race_ms"]))
+            self.n = len(cps)
+        secs = np.diff([0] + cps)[:None if info.get("finished") else -1]
+        for k, ms in enumerate(secs):
+            self.best[k] = min(int(ms), self.best.get(k, 10 ** 9))
+
+    def target(self, champ_ms, pb_ms):
+        """(exit_s, fail_x, sum of best sections or None)."""
+        if not self.on or not champ_ms or not self.n or any(k not in self.best for k in range(self.n)):
+            return 0.0, 1.0, None
+        tot = sum(self.best[k] for k in range(self.n))
+        speed = max(tot - pb_ms, 0.005 * tot) if pb_ms else None       # level with the PB: a little more speed still
+        join = max(champ_ms - tot, 0)
+        share = speed / (speed + join) if speed else 0.5
+        return self.EXIT * share, 1.0 + (self.FAIL - 1.0) * (1.0 - share), tot
+
+    def update(self, champ_ms, pb_ms, log=None, now=None):
+        now = time.time() if now is None else now
+        if now - self.t < self.EVERY:
+            return
+        self.t = now
+        ex, fx, tot = self.target(champ_ms, pb_ms)
+        if self.on and tot is None:
+            return                                   # not enough laps yet: keep what is there
+        old = (self.exit_s, self.fail_x)
+        self.exit_s = round(self.exit_s + float(np.clip(ex - self.exit_s, -self.STEP, self.STEP)), 2)
+        self.fail_x = round(self.fail_x + float(np.clip(fx - self.fail_x, -self.STEP, self.STEP)), 2)
+        if self.on or old != (0.0, 1.0):
+            join = round((fx - 1.0) / (self.FAIL - 1.0), 3)
+            write_json(self.f, {"exit_s": self.exit_s, "fail_x": self.fail_x, "join": join, "n": self.n,
+                                "best": {str(k): v for k, v in self.best.items()}, "t": now})
+        if self.on and (self.said is None or abs(ex - self.said) >= 0.3):
+            self.said = ex
+            say(f"Adaptive rewards: best sections add up to {tot / 1000:.3f} s, champion {champ_ms / 1000:.3f} s"
+                + (f", PB {pb_ms / 1000:.3f} s" if pb_ms else "") + f" -> moving to exit speed +{ex:.1f} s, crash cost "
+                f"x{fx:.1f} (now +{self.exit_s:g} s, x{self.fail_x:g})")
+        if log and old != (self.exit_s, self.fail_x):
+            log(k="adapt", exit_s=self.exit_s, fail_x=self.fail_x, best_sum=tot)
+
+
 class HitRamp:
     """Wall-hit penalty ramp-in (setting w_hit_ramp): while the run's full-lap finish rate over the last 100 laps is
     below 30 % the penalty counts FLOOR (25 %), growing linearly to 100 % at a 60 % finish rate. Once 60 % has been

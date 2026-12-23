@@ -107,6 +107,7 @@ DEFAULTS = {
     "progress_on_line_only": True,  # no progress paid while > 15 m off the line (all runs, read at start); off = old payment
     "fall_end_s": 1.0,         # end the lap after this many s on the ground > 15 m below the line (needs progress_on_line_only; 0 = off)
     "iqn_lr_hold_m": 12,       # IQN Linesight learner: LR stays 5e-5 until this many million steps, then drops to 1e-5 over 3M (all runs, read at start)
+    "iqn_adapt": True,         # IQN with progress + time rewards only: exit speed / crash cost follow what the run is missing (all runs, read at start)
     "iqn_nstep": 3,            # IQN: steps per learning sample (3 = Linesight; 5-7 like GT Sophy), all runs, read at start
     "iqn_amp": False,          # IQN: learner in half precision on the GPU (5x SLOWER on a GTX 1650; RTX cards only)
     "iqn_act_taus": "grid8",   # IQN: driving picks from 8 fixed outcome levels ("grid8") / 32 random ("random32")

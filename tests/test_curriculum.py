@@ -76,6 +76,29 @@ def logic():
     cu.update(log, now=3000.0 + cu.WAIT_S)
     check("off once spawn laps finish", cu.cp is None and T.read_json(rd / "curriculum.json").get("cp") is None)
     check("events logged", [e["what"] for e in ev] == ["wall", "back", "forward", "back", "wall"], ev)
+    # pace practice: enough laps finish + a PB file -> from the PB's states near the finish, back by pace
+    pc = T.Curriculum(rd, {"algo": "iqn", "pb_file": "pb.txt", "pb_seconds": 40.0})
+    spawn = lambda f: [pc.add({"cp": 2, "finished": f, "cp0": 0, "race_ms": 45000, "end": "finished"}) for _ in range(200)]
+    hold = lambda t: (pc.update(log, now=t), pc.update(log, now=t + pc.WAIT_S))
+    lap = lambda s, ms: pc.add({"cur": 1, "cur_cp": pc.BIG, "mid": True, "cp0": 2, "cur_s": s, "cp": 2, "finished": True,
+                                "race_ms": ms, "end": "finished"})
+    spawn(True)
+    hold(5000.0)
+    check("pace practice starts before the finish", pc.cp == pc.BIG and pc.s is None, (pc.cp, pc.s))
+    [lap(900.0, 42000) for _ in range(pc.N)]
+    pc.update(log, now=6000.0)
+    check("slow finishes don't move it back", pc.s is None, pc.s)
+    [lap(900.0, 40300) for _ in range(pc.N)]
+    pc.update(log, now=6001.0)
+    check("PB pace moves it back", pc.s == 899.0, pc.s)
+    spawn(False)
+    hold(7000.0)
+    check("a wall takes over", pc.cp == 3, pc.cp)
+    spawn(True)
+    pc = T.Curriculum(rd, {"algo": "iqn", "pb_file": "pb.txt", "pb_seconds": 40.0})     # resume in between
+    spawn(True)
+    hold(8000.0)
+    check("pace practice comes back at its spot", (pc.cp, pc.s, pc.back) == (pc.BIG, 899.0, [None]), (pc.cp, pc.s, pc.back))
     off = T.Curriculum(rd, {"algo": "iqn", "curriculum_p": 0.0})
     check("curriculum_p 0 deletes curriculum.json", not off.on and not (rd / "curriculum.json").exists())
     check("PPO never runs it", not T.Curriculum(rd, {"algo": "ppo"}).on)
@@ -119,6 +142,12 @@ def pick():
     check("works with practice starts off (iqn_mid_start_p 0)", len(pts) > 1 and set(a) == {pts[-1]}, (a, pts))
     env.cur["s"] = min(a) - 1.0
     check("one point back = the previous start point", lap() == pts[-2], pts)
+    env.starts.append(dict(env.starts[-1], pb=False, s=990.0))        # a champion start point nearer to the finish
+    env._starts_line, env.cur = env._line_m, {"cp": T.Curriculum.BIG, "s": None}
+    i = env._cur_pick()
+    check("pace practice: only the PB's own states", env.starts[i].get("pb") and env.starts[i]["s"] < 990.0)
+    env.starts.pop()
+    env.cur = {"cp": 1, "s": None}
     G, restore = type(env.g), type(env.g).restore
 
     def lost(s, snap):

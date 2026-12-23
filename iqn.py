@@ -138,18 +138,28 @@ def end_code(info):
     return 1 if info.get("finished") else 2
 
 
-def nstep_target(r, k, end, c, tau, gamma, H, horizon="bootstrap"):
+def nstep_target(r, k, end, c, tau, gamma, H, horizon="bootstrap", ex=0.0, fx=1.0, vpace=None):
     """n-step return part of the IQN target (numpy, per sample). r [B, N_STEP] rewards, k real steps, end codes,
     c time cost per step, tau steps left in the sample's mini-race. horizon "bootstrap": a mini-race ending inside
     the k steps (tau <= k, end 0) takes its full k steps and bootstraps with a FULL mini-race left. horizon
     "minirace" (Linesight): the end of the mini-race is terminal, the return stops there, no bootstrap. Returns R,
-    bootstrap mask, the bootstrap discount gamma^k, and the time left at the bootstrap state."""
+    bootstrap mask, the bootstrap discount gamma^k, and the time left at the bootstrap state.
+    Adaptive rewards (minirace only, rewards.Adapt): ex = steps the car's last pace keeps paying after the end of the
+    mini-race (exit speed), fx = crash cost factor, vpace = pay per step at the sample's own speed."""
     if horizon == "minirace":
         m = np.minimum(k, tau)
         disc = gamma ** np.arange(r.shape[1])
         R = (r * disc * (np.arange(r.shape[1])[None, :] < m[:, None])).sum(1)
-        R = R - np.where(end == 2, c * np.maximum(tau - m, 0), 0.0)
         boot = (end == 0) & (tau > k)
+        if ex or fx != 1.0:
+            fail = (end == 2) & (k <= tau)
+            # pace of the last step, never above what the speed allows (a paid-out skipped stretch), never below standing
+            # still = what a crash gets; a finish cuts its last step short: the speed before it counts
+            last = np.where((end == 1) & (k <= tau), vpace, np.minimum(r[np.arange(len(r)), m - 1], 1.1 * vpace + 0.1 * c))
+            R = R + ex * gamma ** m * np.where(boot | fail, 0.0, np.maximum(last, -c))
+            R = R - np.where(fail, fx * c * (tau - m + ex), 0.0)
+        else:
+            R = R - np.where(end == 2, c * np.maximum(tau - m, 0), 0.0)
         return R, boot, gamma ** k * boot, np.maximum(tau - k, 0)
     trunc = (end == 0) & (tau <= k)
     m = np.where(trunc, k, np.minimum(k, tau))
@@ -1068,7 +1078,9 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
     # horizon "minirace" (Linesight, new runs): a mini-race that ends inside these k steps stops there (no
     # bootstrap). "bootstrap" (runs from before): such a sample takes its full k steps and bootstraps.
     # a failed race keeps paying the time cost for the rest of its mini-race (giving up never pays)
-    R, boot, gk, left2 = nstep_target(r, k, end, c, tau, gamma, H, horizon)
+    ex, fx = st.get("exit", 0.0), st.get("fail", 1.0)          # adaptive rewards (rewards.Adapt; neutral = 0, 1)
+    vp = st["wp"] * 100.0 * o16[:, 0].astype(np.float32) * cfg["ticks_per_step"] / 100.0 - c if ex or fx != 1.0 else None
+    R, boot, gk, left2 = nstep_target(r, k, end, c, tau, gamma, H, horizon, ex, fx, vp)
     # one packed host array -> one copy: [R, gamma^k * boot, time left / H, time left after / H, action]
     small = pin["small"] if nb else np.empty((BATCH, 5), np.float32)
     small[:, 0], small[:, 1] = R, gk
@@ -1318,6 +1330,16 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
         publish()
         ready_evt.set()
         last_save = last_chk = time.time()
+        st_wp = float((T.run_rewards(run_dir) or cfg).get("w_progress", cfg["w_progress"]))
+
+        def read_adapt():
+            """Adaptive rewards decided by the main process (adapt.json; missing = neutral)."""
+            f = run_dir / "adapt.json"
+            d = T.read_json(f) if horizon == "minirace" else {}
+            if "exit" in st and not d and f.exists():        # file locked for a moment: keep the values
+                return
+            st["exit"], st["fail"] = float(d.get("exit_s", 0.0)) * 100.0 / cfg["ticks_per_step"], float(d.get("fail_x", 1.0))
+
         per, norm_on = bool(cfg.get("_iqn_per")), bool(cfg.get("obs_norm", True))
         T.say("IQN: prioritized replay " + ("on (alpha 0.6, beta 0.4 -> 1)" if per else "off (uniform sampling)")
               + ", input normalisation " + ("on" if norm_on else "off"))
@@ -1328,7 +1350,8 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
               "scaler": torch.amp.GradScaler("cuda") if amp else None}
         if amp:
             T.say("IQN learner: half precision on the GPU (iqn_amp)")
-        st["learner"] = learner
+        st["learner"], st["wp"] = learner, st_wp
+        read_adapt()
         if learner == "linesight":                       # self-loss EMAs [typical, typical clamped] (Linesight: 0.01)
             st["sl"] = torch.tensor([float(v) for v in (sl_sd or (0.01, 0.01))], device=dev)
             st["lr_hold"] = hold = float(cfg.get("iqn_lr_hold_m", 12))
@@ -1354,6 +1377,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                 T.say(f"Resume: replay memory refilled ({buf.n:,} experiences), learning again")
             if now - last_chk > 2.0:
                 last_chk = now
+                read_adapt()
                 if (run_dir / "ROLLBACK").exists():
                     try:
                         sd = torch.load(run_dir / "champion.pt", map_location=dev)
@@ -1613,6 +1637,7 @@ def train(cfg):
     tracker = T.SectionTracker(run_dir, cfg, T.n_sections(run_dir, pool.n_seg))
     curric = T.Curriculum(run_dir, cfg)
     ramp = T.HitRamp(run_dir, cfg)
+    adapt = T.Adapt(run_dir, cfg)
 
     # search while training (plan docs/plans/search_update.md): the last n_s cars try several ways every 0.5 s
     n_s = int(cfg.get("_iqn_search") or 0) if cfg["algo"] == "iqn" else 0
@@ -1678,6 +1703,7 @@ def train(cfg):
                 **({"ast": info["ast"]} if info.get("ast") else {}), **({"shake": info["shake"]} if info.get("shake") else {}),
                 **({"greedy": 1} if g else {}),
                 **({"risk": 1} if rk else {}), **({"search": 1} if sc else {}),
+                **({"cps": info["cps"]} if info.get("cps") and not sc else {}),
                 **({"cur": 1} if info.get("cur") else {}), rnd=int(lap_rnd[i]))
             if sc:                       # search laps survive more than the net alone: no guard / sections / ramp
                 SS["n"] += 1
@@ -1716,6 +1742,7 @@ def train(cfg):
             stuckw.add(info)
             tracker.add(info)
             curric.add(info)
+            adapt.add(info)
             ramp.add(info)
         elif len(pend[i]) > N_STEP:
             w = pend[i][:N_STEP]
@@ -2029,6 +2056,7 @@ def train(cfg):
                     curric.update(log)
                 except Exception as e:                         # file trouble must never stop training
                     T.say(f"Curriculum error: {str(e)[:100]}")
+                adapt.update(T.read_json(run_dir / "best.json").get("champion_ms"), T.pb_ms_of(cfg, run_dir), log)
                 if not learner.is_alive():
                     em = errq.get() if not errq.empty() else "unknown"
                     if T.is_low_memory(em):

@@ -267,6 +267,22 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   back; min jumped 202 -> 54 -> 1 m on Sapphire_A; previous spot pushed on `back`; stops at the spawn); < 10 % of 60 -> pop back one point. A resume keeps the saved wall + spot (until 50 spawn
   laps say otherwise). Needs start points (PB file, champion or frontier; built even with `iqn_mid_start_p` 0).
   Logs "Curriculum: ...", events k=curriculum what=wall/back/forward. tests/test_curriculum.py.
+- **Pace practice (2026-12-23, same setting `curriculum_p`, runs with a `pb_file`):** when no wall is left (>= 30 % of the
+  spawn laps finish), `Curriculum` walks back from the FINISH (cp = `BIG`): those laps start at the PB's own states only
+  (`st["pb"]`) and count when they finish within `PACE_MS` (400) of the PB; its spot is kept as `pace` in curriculum.json
+  while a wall is active. Why: Sapphire_A finishes 76 % from right before the last jump at the PB's speed, but its own
+  approach never brings that speed (14 of 250 jumps at >= 630 km/h finished).
+- **Adaptive rewards (2026-12-23, Kris asked; freeze exception; `iqn_adapt` true, IQN with horizon "minirace" and only
+  progress + time rewards, all runs incl. resumed, read at start; `rewards.Adapt`, tests/test_adapt.py):** compares the sum
+  of the best sections of spawn laps (a section counts once the lap also got through the next one) with the PB and the
+  champion. Speed missing -> `exit_s` up to 2 s: the car's last pace keeps paying that long after the end of the
+  mini-race. Joining missing -> `fail_x` up to 3: crash cost factor, and practice starts judge time loss by the champion
+  instead of the PB (`join`, `_loss_phi`). One step of 0.25 per 5 min from neutral (0 s, x1), kept in adapt.json; off =
+  steps back to neutral. The learner applies both in `nstep_target` when it learns, so the replay never holds
+  outdated rewards. Neutral = the old target exactly. The mean value (v) rises with exit_s: not a blow-up by itself.
+  Logged "Adaptive rewards: ...", events k=adapt. Not proven on a real map; the fake fork test was inconclusive (too few
+  updates to learn the fork with or without it).
+- Lap events of spawn laps carry `cps` (race ms at each checkpoint, 50 ms resolution), for section times.
 - **Review fixes (2026-12-21, tests/test_review_fixes.py):** a TICK connection error while start points are built reconnects
   and builds them on the next lap. IQN resume from champion.pt takes its step count from the last upd event. Resume off
   moves latest.zip / latest.pt (+ iqn.json) to `latest.<date_time>.*`. config.json: BOM accepted, read retried; unreadable
