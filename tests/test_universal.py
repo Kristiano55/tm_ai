@@ -71,6 +71,18 @@ check("nobody to swap with yet", not om.swap() and om.take(0, 1, 0) is None and 
 check("the next car takes the map that was given free", om.take(1, 2, 1)[::2] == (0, 10))
 check("... and the waiting car gets that one's map", om.take(0, 1, 0)[::2] == (1, 11) and not om.swap())
 check("alone at the end of its wait: back to its own map", om.take(2, 0, 2) is None and om.take(2, 0)[::2] == (2, 12))
+om, shut = T.OpenMaps(6, 1, 3), []                   # 6 maps, TICK keeps 3 of them open
+om._shut = shut.append
+rows = []
+for i in range(8):
+    k, r, sid = om.take(0, i, i - 1)
+    rows.append((k, sid))
+    om.opened(r, sid or 100 + i)
+    __import__("time").sleep(0.002)
+    if i == 5:
+        om.any(3)                                    # the tester uses map 3 now: map 4 is closed first
+check("over the limit: the map nobody used for longest is closed", shut == [100, 101, 102, 104, 103], str((shut, rows)))
+check("... and never more than that open", int((om._rows()[:, 1] > 0).sum()) == 3 and [k for k, _ in rows] == [0, 1, 2, 3, 4, 5, 0, 1])
 
 
 def sessions():

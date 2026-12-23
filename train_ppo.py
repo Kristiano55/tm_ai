@@ -806,7 +806,12 @@ def setup_cars(cfg, run_dir, pnorm):
         about()
         base_info(cfg["base_name"], [m[2] for m in maps])
         pairs = [(m[0], m[1]) for m in maps]
-        opened = OpenMaps(len(maps), n)
+        gb = 0
+        if cfg["algo"] == "iqn":
+            import iqn
+            dim = len(mirror_inputs(*(bool(cfg.get(k)) for k in ("_recall", "_surf2", "_grip")))[0])
+            gb = iqn.replay_bytes(cfg["iqn_buffer"], dim, iqn.bit_cols(cfg)) / 1e9
+        opened = OpenMaps(len(maps), n, open_limit(len(maps), n, gb))
         if cfg["algo"] == "iqn":
             # every car drives every map in turn (the search cars too); a stay is short enough that the replay memory
             # always holds all maps, long enough that opening the next map doesn't cost much

@@ -30,22 +30,24 @@ class OpenMaps:
     it opened (2026-12-23: +1.3 GB after 11 openings, given back only much later), so a car that leaves a map keeps it open
     and the next car there only connects. One car at a time per open map, because its practice starts use the map's 64
     snapshots. With a car on every map they swap: one gives its map free and waits for the next car to take it.
-    shortcut: every map stays open, fine for tens of maps; close the longest unused one when a pool has hundreds."""
+    limit: at most this many open at once (open_limit: RAM); then the one nobody used for the longest time is closed."""
 
-    def __init__(self, n_maps, n_cars):
+    def __init__(self, n_maps, n_cars, limit=None):
         import multiprocessing as mp
-        self.n, self.cars = n_maps, n_cars           # rows: TICK's session id, map + 1, car + 1 (0 = nobody there)
-        self.a = mp.get_context("spawn").Array("Q", 3 * (n_maps + n_cars))   # TICK's ids go up to 2^64
+        self.n, self.cars = n_maps, n_cars           # rows: TICK's session id, map + 1, car + 1 (0 = nobody there), last use
+        self.limit = max(limit or n_maps, n_cars + 1)
+        self.a = mp.get_context("spawn").Array("Q", 4 * (n_maps + n_cars))   # TICK's ids go up to 2^64
 
     def _rows(self):
-        return np.frombuffer(self.a.get_obj(), np.uint64).reshape(-1, 3)
+        return np.frombuffer(self.a.get_obj(), np.uint64).reshape(-1, 4)
 
     def take(self, car, start, home=None):
         """`car` leaves its map and goes to the first one from `start` on with the fewest cars, not `home`
         -> (map, row, id or 0), or None: no other map is free, its own one now is."""
+        old = 0
         with self.a.get_lock():
             t = self._rows()
-            t[t[:, 2] == car + 1, 2] = 0             # also the map of a car that died and was replaced
+            t[t[:, 2] == car + 1, 2:] = 0, self._now()     # also the map of a car that died and was replaced
             t[(t[:, 2] == 0) & (t[:, 0] == 0)] = 0   # it died before the map was open
             cars = np.bincount(t[t[:, 2] > 0, 1].astype(np.int64), minlength=self.n + 1)[1:]
             free = {int(m) - 1: r for r, m in enumerate(t[:, 1]) if m and not t[r, 2]}       # open, nobody there
@@ -54,9 +56,27 @@ class OpenMaps:
             if not ks:
                 return None
             k = min(ks, key=lambda m: cars[m])
-            r = int(free[k] if k in free else np.flatnonzero(t[:, 1] == 0)[0])
-            t[r, 1:] = k + 1, car + 1
-            return k, r, int(t[r, 0])
+            if k not in free and free and np.count_nonzero(t[:, 1]) >= self.limit:
+                r = min(free.values(), key=lambda x: t[x, 3])
+                old, t[r] = int(t[r, 0]), 0
+            else:
+                r = int(free[k] if k in free else np.flatnonzero(t[:, 1] == 0)[0])
+            t[r, 1:3] = k + 1, car + 1
+            sid = int(t[r, 0])
+        if old:
+            self._shut(old)
+        return k, r, sid
+
+    @staticmethod
+    def _now():
+        return int(time.time() * 1000)
+
+    @staticmethod
+    def _shut(sid):
+        try:
+            Client(timeout=20).close_session(int(sid))
+        except Exception as e:
+            say(f"TICK did not close a map: {str(e)[:120]}")
 
     def swap(self):
         """True: every map had a car and one of them waits for another map."""
@@ -64,22 +84,35 @@ class OpenMaps:
         return self.cars >= self.n and bool(((t[:, 1] > 0) & (t[:, 2] == 0)).any())
 
     def opened(self, row, sid):
-        self.a[3 * row] = int(sid)
+        self.a[4 * row] = int(sid)
 
     def any(self, k):
         """An open map k for the test driver (it takes no snapshots, so it can share one with a car); 0 = none."""
         t = self._rows()
-        ids = t[t[:, 1] == k + 1, 0]
-        return int(ids.max()) if len(ids) else 0
+        at = t[:, 1] == k + 1
+        t[at, 3] = self._now()                       # in use: not the next one to be closed
+        return int(t[at, 0].max()) if at.any() else 0
 
     def close(self):
         for sid in self._rows()[:, 0]:
             if sid:
-                try:
-                    Client(timeout=20).close_session(int(sid))
-                except Exception as e:
-                    say(f"TICK did not close a map: {str(e)[:120]}")
+                self._shut(sid)
         self._rows()[:] = 0
+
+
+def open_limit(n_maps, n_cars, replay_gb):
+    """How many maps TICK may keep open: ~0.2 GB each (measured 2026-12-23: 0.18) in the RAM that is free now, after the
+    replay memory and ~3.6 GB for the cars, learner, tester and Windows. psutil missing = no limit."""
+    try:
+        import psutil
+        free = psutil.virtual_memory().available / 1e9
+    except Exception:
+        return n_maps
+    k = min(max(int((free - replay_gb - 3.6) / 0.2), n_cars + 2), n_maps)
+    if k < n_maps:
+        say(f"TICK keeps {k} of the {n_maps} maps open at a time ({free:.1f} GB of RAM free). Closing Chrome, Discord or the "
+            "game before Start lets it keep more, which saves opening them again.")
+    return k
 
 
 def car_worker(cfg, run_dir, conn, rot=None):
