@@ -874,8 +874,7 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None, maps=None, o
 
     env = None
     net = make_net(cfg.get("_net"), n_in, n_act)
-    bad, tests = 0, 0
-    to_warned = False                                 # 'test hit the lap limit' is said once
+    st = {"bad": 0, "tests": 0, "warned": False}
     while True:
         T.watchdog_off()                                 # waiting for the next test is not a hang (hang.txt)
         msg = inbox.get()
@@ -894,89 +893,15 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None, maps=None, o
                     env = None
                 cfg, run_dir, slug = nxt[0], Path(nxt[1]), nxt[2]
                 T.about(slug)
-            best_file = run_dir / "best.json"
-            line_file, line_meta = run_dir / "centerline.npy", run_dir / "centerline.json"
             if env is None:
                 sid = opened.any(turn - 1) if opened else 0       # the map a car has open: opening it again costs memory
                 env = T.TMEnv(dict(cfg, _sid=sid) if sid else cfg, run_dir, shorten=False, role="champion test")
             load_net(net, msg["sd"])
-            best_try, tries = None, []
-            for sd in [None] + [1000 + i for i in range(max(0, T.test_tries(cfg, run_dir) - 1))]:   # 8 when close to the PB
-                info = run_lap(env, net, cfg, sd, msg.get("steps", 1e12))
-                tr = {"info": info, "seed": sd, "hist": list(env.hist), "acts": list(env.acts), "rec": env.g.export()}
-                tries.append(tr)
-                key = (0, info["race_ms"]) if info["finished"] else (1, -info.get("cp", 0))
-                if best_try is None or key < best_try[0]:
-                    best_try = (key, tr)
-            tr = best_try[1]
-            info, fin, rec = tr["info"], bool(tr["info"]["finished"]), tr["rec"]
-            tests += 1
-            T.InputText.write(str(run_dir / "last_test.txt"), rec.actions)
-            ms = int(rec.finish_ms) if fin else None
-            ltr = T.line_try(tries, tr)                   # line / ghost / champ_trace: the no-random try when close
-            n_fin = sum(1 for x in tries if x["info"]["finished"])
-            best = T.read_json(best_file)
-            champ = best.get("champion_ms")
-            promoted = rolled = reverted = drop_env = False
-            better = bool(fin and (champ is None or ms < champ))
-            refused = better and champ is not None and not T.promote_ok(n_fin, len(tries), cfg)   # the first champion always counts
-            short = T.promote_margin_note(ms, champ, cfg) if better and not refused else ""   # within the margin
-            if fin:
-                best.setdefault("first_test_ms", ms)
-            if better and not refused and not short:
-                promoted, bad = True, 0
-                T.target_promote_begin(run_dir, cfg, ms)     # proven target saved BEFORE anything is overwritten
-                best["champion_ms"], best["champion_seed"] = ms, tr["seed"]
-                champ = ms
-                T.atomic_save(run_dir / "champion.pt", lambda p: torch.save(msg["sd"], p))
-                T.InputText.write(str(run_dir / "champion.txt"), rec.actions)
-                T.write_json(best_file, best)                # best.json first: the ghost / own line read it
-                T.save_npy(run_dir / "champ_trace.npy", np.asarray(ltr["hist"], dtype=np.float64))
-            elif not fin and info.get("end") == "timeout":    # the lap limit is too short, not a bad driver
-                if not to_warned:
-                    to_warned = True
-                    T.say(f"Champion test hit the lap time limit (max_lap_seconds {cfg['max_lap_seconds']} s): not counted "
-                          "for rollback. Raise 'Max lap (s)' to at least 1.3 x the champion / PB time.")
-            elif champ is not None and (not fin or ms > champ + cfg["rollback_margin_s"] * 1000):
-                bad += 1
-                if not maps and cfg["iqn_rollback"] and bad >= cfg["rollback_after"] and (run_dir / "champion.pt").exists():
-                    (run_dir / "ROLLBACK").write_text("1")
-                    rolled, bad = True, 0
-            else:
-                bad = 0
-            ca = run_dir / "champion_actions.json"
-            if fin and (promoted or not ca.exists()):
-                T.write_json(ca, {"ms": ms, "acts": tr["acts"], "ticks": env.ticks})
-            if not promoted and T.target_check_on(cfg) and (run_dir / "target_check.json").exists():
-                reverted = T.target_check_update(run_dir, fin, log) == "reverted"   # a pending new target is checked
-                drop_env = reverted                      # the driving env reloads the restored target next test
-            if fin and not (run_dir / "champ_trace.npy").exists():
-                T.save_npy(run_dir / "champ_trace.npy", np.asarray(ltr["hist"], dtype=np.float64))
-            line_ms = T.read_json(line_meta).get("ms") or best.get("first_test_ms")
-            refresh = (not env.guide and not T.own_on(run_dir) and cfg["line_refresh_s"] and promoted and line_ms
-                       and ms <= line_ms - cfg["line_refresh_s"] * 1000)
-            if fin and not reverted and (not line_file.exists() or refresh or T.read_json(line_meta).get("frontier")):
-                T.save_npy(line_file, T.make_line(np.asarray(ltr["hist"])[:, :3]))
-                for f in ("profile.json", "profile.npy"):
-                    (run_dir / f).unlink(missing_ok=True)
-                env._load_line()
-                T.write_json(line_meta, {"ms": ms, "t": time.time()})
-                T.say(f"Reference line + ghost from the {ms / 1000:.3f} s champion lap")
-            env.hist = ltr["hist"]
-            if fin and not reverted and (promoted or not (run_dir / "profile.npy").exists()):   # ghost: champion only
-                T.champion_ghost(env, run_dir, ms, log)
-            T.own_line_update(cfg, run_dir, log, rolled=rolled, test_ms=ms)
-            best["recent"] = (best.get("recent") or [])[-4:] + [int(fin)]
-            if promoted and T.target_check_on(cfg):
-                T.target_check_start(run_dir, cfg, ms, best["recent"])  # new target: unproven until the next tests pass
-            T.write_json(best_file, best)
-            log(k="test", lap_n=msg["lap_n"], ms=ms, champ_ms=champ, promoted=promoted, rolled_back=rolled,
-                tries=len(tries), finished_tries=n_fin, reverted=reverted)
-            T.say(f"Champion test {tests}: " + (f"{ms / 1000:.3f} s" if fin else f"no finish ({info.get('end')})")
-                  + (f" (only {n_fin}/{len(tries)} tries finished: not promoted)" if refused else "")
-                  + short
-                  + (" -> NEW CHAMPION" if promoted else "") + (" -> rolling back to champion" if rolled else ""))
-            if drop_env:
+            pt = run_dir / "champion.pt"
+            if T.champion_test(env, cfg, run_dir, lambda sd: run_lap(env, net, cfg, sd, msg.get("steps", 1e12)),
+                               T.test_tries(cfg, run_dir),              # 8 when close to the PB
+                               lambda: T.atomic_save(pt, lambda p: torch.save(msg["sd"], p)), log, st, msg["lap_n"],
+                               pt if cfg["iqn_rollback"] and not maps else None):
                 env.close()
                 env = None
         except Exception as e:

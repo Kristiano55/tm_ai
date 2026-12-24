@@ -35,6 +35,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
 - `rewards.py` — every reward term: `step_terms` (all per-step terms of TMEnv.step, same order + state updates),
   `give_up_cost`, `finish_bonus`, `hit_penalty`, `pointless_release`; reward state: `freeze_preset`, `champion_ghost`,
   `HitRamp`, `Coverage`.
+  `champion_test` (2026-12-24): ONE champion test for PPO and IQN (best of N, promotion, line + ghost, target check, rollback);
+  the two test processes only bring their own `drive(seed)` and `save()`.
 - `env.py` — `TMEnv` (observations, progress, lap rules: stuck / off-zone / far off line / behind ghost / timeout,
   mid-track starts), `SectionTracker`, `n_sections`, `StuckWatch`.
 - `cars.py` — `car_worker`, `CarPool` (asynchronous cars: each car process steps as soon as its own action arrives,
