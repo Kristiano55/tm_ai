@@ -184,7 +184,8 @@ class Curriculum:
     of the map first and then from further and further back (Sapphire_A: 76 % finish from right before the last jump, but
     its own approach never brings that speed). `pace` = its spot, kept while a wall is active."""
 
-    WINDOW, MIN_SPAWN, WALL, N, PASS, HARD = 200, 50, 0.3, 20, 0.5, 0.1
+    # PASS: 0.5 until 2026-12-24 kept Loops hovering around one spot for hours (42-52 % there, 5-24 % just behind it); the paper: 0.2
+    WINDOW, MIN_SPAWN, WALL, N, PASS, HARD = 200, 50, 0.3, 20, 0.3, 0.1
     WAIT_S = float(os.environ.get("TMAI_CUR_WAIT_S", 600))   # tests: shorter
     BIG = 10 ** 6                                   # "reached" value of a finished lap; as cp: pace practice
     PACE_MS = 400

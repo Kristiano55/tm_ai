@@ -967,7 +967,7 @@ def iqn_line_bursts():
 
 @test
 def iqn_slide_tries():
-    """Held tries: only right at a practice start on the ground, never on greedy laps; one steer per try, brake then gas."""
+    """Held tries: only right at a practice start (in the air: at its landing), never on greedy laps; one steer, brake then gas."""
     import torch
     import iqn
     lv, B, old, nm0 = 41, 5, iqn._act_q, iqn.NM[0]
@@ -997,6 +997,10 @@ def iqn_slide_tries():
                 assert (a == 30 * nm).all()
                 obs[4, 0] = 0
                 [sl.end(i) for i in range(B)]
+            for step in range(12):                                        # car 1 lands after 10 steps: its try starts there
+                obs[1, 10:14] = step >= 10
+                iqn.choose(None, obs, 0.0, 0.0, np.random.default_rng(0), rows=[0, 1, 2, 3, 4], slides=sl)
+                assert sl.tried[1] == (step >= 10), step
             right = []
             for _ in range(500):
                 p = [divmod(k, nm) for k in sl.plan(30 * nm, lv * nm)]

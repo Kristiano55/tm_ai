@@ -297,6 +297,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   1 % of steps and never for the needed ~0.8 s. Measured in TICK (tests/bench_slides.py, no training): tries from its own
   driving beat it in 0.3 % on Drifting (so not there), from the ghost's states around its slides in 4 %. Lap events `slide: 1`;
   `ast.sl` = share of the lap sliding > 5 degrees on the ground: judge by that and the times on Drifting. Not proven in training.
+  A start in the air waits up to 2 s for the landing (2026-12-24: on Loops only 2 of 437 practice starts got a try, 30 % on Drifting).
 - **IQN risk laps** (`iqn_risk_laps` 0.25, iqn + iqn2, picked up on resume, 0 = off): that share of the NON-greedy
   training laps (round-robin, `next_risk`) picks every action by the mean of the upper half of the predicted outcomes
   (`net.q(lo=RISK_LO)` = taus 0.5..1; still epsilon / Boltzmann). Why: caelid_6 at 3 h explored almost nothing:
@@ -336,7 +337,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   (not mid-starts, not spawn-forced greedy laps; same single random draw, so off = old behaviour), curriculum_p start at
   the last start point with taken < cp and s <= spot (s None = right before the wall); none fits = the spawn. Lap info /
   events `cur: 1` (+ `cur_cp`, `cur_s` = the start point's m before the shake, 0 = spawn; a lost snapshot is not a
-  curriculum lap). 50 % of 20 laps get past the wall -> spot = median `cur_s` of those that got through - 1 (min jumped
+  curriculum lap). 30 % of 20 laps get past the wall (`PASS`; 50 % until 2026-12-24: Loops hovered around one spot for 3 h with
+  42-52 % there and 5-24 % just behind it; the paper uses 20 %) -> spot = median `cur_s` of those that got through - 1 (min jumped
   202 -> 54 -> 1 m on Sapphire_A; max only crept 1-6 m a time with many maps, where every map change makes new start points: Loops 1438 ->
   1388 m in 85 min, braking point 1344 m, never reached; 2026-12-23; previous spot pushed on `back`; stops at the spawn); < 10 % of 60 -> pop back one point. A resume keeps the saved wall + spot (until 50 spawn
   laps say otherwise). Needs start points (PB file, champion or frontier; built even with `iqn_mid_start_p` 0).

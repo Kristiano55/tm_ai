@@ -732,12 +732,15 @@ class Slides:
     """Slide tries (iqn_slide_starts): this share of the practice starts begins with what drives a drift or a speedslide:
     strong steering held with gas+brake or the brake for 0.2-1 s, then gas with the same steering. Single random 50 ms
     inputs never get there. Only right at a practice start, where the ghost's state can be inside a slide: measured on
-    Drifting 2026-12-23, 4 % of such tries beat the network there, 0.3 % from its own driving. The rewards decide."""
+    Drifting 2026-12-23, 4 % of such tries beat the network there, 0.3 % from its own driving. The rewards decide.
+    A start in the air (Loops, a jump right before its hard turn: 2 tries in 437 starts) waits up to 2 s for the landing."""
     MIN_V = 0.28                                              # obs speed / 100 m/s (~100 km/h; a lap from the spawn: 0)
+    AIR = 40                                                  # decisions to wait for a wheel on the ground
 
     def __init__(self, n_env, rng, share):
         self.rng, self.share = rng, float(share)
         self.new, self.todo, self.tried = [True] * n_env, [[] for _ in range(n_env)], [False] * n_env
+        self.wait = [0] * n_env                               # decisions left in which this lap's try can start
 
     def end(self, i):
         """Car i's lap is over: the next observation is a start."""
@@ -756,8 +759,11 @@ class Slides:
         """Car i's action of a running (or just started) try, None = drive normally."""
         if self.new[i]:
             self.new[i] = False
-            if o[0] > self.MIN_V and sum(o[10:14]) >= 3 and self.rng.random() < self.share:
-                self.todo[i], self.tried[i] = self.plan(best, n_act), True
+            self.wait[i] = self.AIR if o[0] > self.MIN_V and self.rng.random() < self.share else 0
+        if self.wait[i]:
+            self.wait[i] -= 1
+            if any(o[10:14]):                                 # (bouncing after a landing: rarely 3 wheels)
+                self.wait[i], self.todo[i], self.tried[i] = 0, self.plan(best, n_act), True
         return self.todo[i].pop(0) if self.todo[i] else None
 
 
