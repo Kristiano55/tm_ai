@@ -201,6 +201,8 @@ def car_worker(cfg, run_dir, conn, rot=None):
                     obs, _ = env.reset()
                     rep = (obs, 0.0, True, {"end": "car restarted", "finished": False, "race_ms": 0, "cp": 0,
                                             "cp0": 0, "TimeLimit.truncated": True})
+                if net is not None:
+                    rep[3]["q"] = net(obs)
                 conn.send(("step",) + rep + ((time.perf_counter() - r0, 0.0, 0.0, waited),))
                 continue
             if isinstance(msg, dict):                  # {"commit": a}: leave trial mode, then step a as usual

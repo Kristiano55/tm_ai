@@ -717,8 +717,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   forward per poll for search rows (`search_step`); try rows -> `tpend[i]`, flushed per try (lap end -> end code, else
   0 bootstrapping); real windows flushed at each branch; dedupe of first (obs, action) over the last 2 branches
   (5 at 3 s: lookahead / 0.5 s - 1);
-  branch/restore replies not counted in steps. The main process's "collect" time is ~90 % the network pass for
-  these cars (`Search.needs_q` skips the ~14 % of replies whose action is fixed already), the rest ~0.04 ms per step. Search cars: no greedy / risk laps / spawn control, laps logged with
+  branch/restore replies not counted in steps. These cars send their action values too (npq.py), else the main process
+  works them out (`Search.needs_q` skips the ~14 % of replies whose action is fixed already). Search cars: no greedy / risk laps / spawn control, laps logged with
   `search: 1` but skipped by guard / tracker / stuckw / ramp; PPO warm start = normal driving. 5-min line "search: B
   branches, winners greedy / kept / offset %, +gap over greedy; search laps N". Search cars drive ~25x fewer real
   laps (expected; 1 + tries x lookahead / 0.5 s). Champion tests / Play unchanged. Test: `python tests/test_search_train.py [--corner]`.
@@ -909,7 +909,7 @@ SharedReplay, learner/tester processes, mini-races, PER and the schedules of iqn
 - **Each car works out its own steering values** (npq.py, IQN v1 with grid8; no setting): the main process (one thread) was the limit, half
   of it picking. It copies the published weights into a shared block (`npq.Weights`: version odd = being written), each car reloads at
   most once per second and sends `info["q"]` (values of its new observation) with every step. `choose(q=)` keeps every decision
-  in the main process. Risk laps, search cars, a car's first step, warm start from PPO, iqn2, random32, growing mini-race: values from the
+  in the main process. The end value of a search try, risk laps, a car's first step, warm start from PPO, iqn2, random32, growing mini-race: values from the
   main process as before. A change to `IQNNet.prefer` / `ObsNorm` / canon must be made in npq.py too; tests/test_npq.py compares them.
 - Tests: tests/test_review_fixes2.py; **all tests: `python tests/run_all.py [name part ...]`** (each file in its own process, ~20 min).
 

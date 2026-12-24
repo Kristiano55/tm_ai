@@ -2072,14 +2072,14 @@ def train(cfg):
 
     def search_step(ents, rows):
         """Search cars' replies (i, nobs, r, done, info) -> their next message (one batched q forward)."""
-        need = [e for e in ents if srch.needs_q(e[0], e[3], e[4])]        # the network is ~90 % of this loop's "collect" time
+        need = [e for e in ents if cur_q[e[0]] is None and srch.needs_q(e[0], e[3], e[4])]     # else the car sent its values
         q = dict(zip([e[0] for e in need], search_qfn(np.stack([e[1] for e in need]), value=False))) if need else {}
         h_mr = mr_len(cfg, int(ctr[0]))[0]
         for i, nobs, r, done, info in ents:
             if info.get("end") == "car restarted":
                 srch.reset(i)
                 tpend[i], pend[i], done = [], [], False
-            msg = srch.next(i, nobs, q.get(i), r, done, info, search_qfn, end_code(info) if done else None, h_mr)
+            msg = srch.next(i, nobs, q.get(i, cur_q[i]), r, done, info, search_qfn, end_code(info) if done else None, h_mr)
             rs = []
             if srch.try_ended(i):                       # a try ended (H steps or lap end): its windows to the replay
                 flush(tpend[i], info.get("terminal_observation", nobs) if done else nobs,
@@ -2114,11 +2114,11 @@ def train(cfg):
 
     cur_obs, cur_act = list(pool.first_obs), [0] * n_env
     cur_q, OWN = [None] * n_env, [0, 0]                 # the cars' own action values; picks made with them, all picks
-    if tau_mode == "grid8" and type(act) is IQNNet and ppo is None and not cfg.get("_iqn_mr_end") and n_s < n_env:
+    if tau_mode == "grid8" and type(act) is IQNNet and ppo is None and not cfg.get("_iqn_mr_end"):
         cars_w, wver = npq.Weights(flat_size(act)), -1
         refresh_act()
-        pool.share_net([i for i in range(n_env) if i not in SC], cars_net(act, cars_w.shm.name, ACT_GRID, act_frac(cfg, 0)))
-        T.say("IQN: the cars work out their own steering values (risk laps and search cars: still the main process).")
+        pool.share_net(range(n_env), cars_net(act, cars_w.shm.name, ACT_GRID, act_frac(cfg, 0)))
+        T.say("IQN: the cars work out their own steering values (risk laps: still the main process).")
     reason = "stopped"
     log(k="start", cfg=T.redact(cfg))                   # no webhook / token in events.jsonl
     status("running")

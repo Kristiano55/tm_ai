@@ -135,10 +135,20 @@ hang = TMP / "hang"
 if __name__ == "__main__":
     import atexit, json, runpy, sys
     import numpy as np, torch
-    import iqn
-    got, first, real = [0, 0], [None], iqn.choose
+    import iqn, search
+    got, first, real, nxt, nets = [0, 0, 0, 0], [None], iqn.choose, search.Search.next, [None]
+
+    def step(self, i, obs, q_row, *a):                          # search cars: the values their next action is picked from
+        net = nets[0]
+        if net is not None and q_row is not None and net.body[0].weight[0, 0].item() == first[0]:
+            with torch.no_grad():
+                c = iqn._act_q(net, torch.from_numpy(iqn.with_tau(obs[None], 1.0)), 0.0, "grid8").numpy()[0]
+            got[2] += 1
+            got[3] += int(np.abs(c - q_row).max() > 1e-4)
+        return nxt(self, i, obs, q_row, *a)
 
     def choose(net, obs, *a, q=None, **k):
+        nets[0] = net
         v = net.body[0].weight[0, 0].item()
         first[0] = v if first[0] is None else first[0]
         js = [i for i, x in enumerate(q or []) if x is not None]
@@ -149,7 +159,7 @@ if __name__ == "__main__":
             got[1] += int((np.abs(c - np.stack([q[i] for i in js])).max(1) > 1e-4).sum())
         return real(net, obs, *a, q=q, **k)
 
-    iqn.choose = choose
+    iqn.choose, search.Search.next = choose, step
     atexit.register(lambda: open("compared.json", "w").write(json.dumps(got)))
     sys.argv = ["tm_ai.py", "train"]
     runpy.run_path("tm_ai.py", run_name="__main__")
@@ -175,8 +185,9 @@ check("training: no errors", code == 0 and not any(x in out for x in ("Traceback
 check("training: a normal car was replaced", any("Car 1 " in x or "Car 2 " in x for x in gone), f"{len(gone)} replaced")
 check("training: the picks use the cars' own values, also after the replacement", len(own) >= 3 and own[-1] >= 95,
       f"% per 10 s: {own}")
-n, bad = json.loads((TMP / "compared.json").read_text())
+n, bad, ns, bads = json.loads((TMP / "compared.json").read_text())
 check("training: a car's values are those of the observation it sent", n > 500 and not bad, f"{n} compared, {bad} different")
+check("training: a search car's values too", ns > 500 and not bads, f"{ns} compared, {bads} different")
 check("training: the values stay out of the log", not any("q" in e for e in ev) and sum(e["k"] == "lap" for e in ev) > 5)
 line = [x for x in out.splitlines() if "steering values themselves" in x]
 print(line[-1] if line else "no profile line")
