@@ -4,7 +4,6 @@ thread for all cars and most of its time went into this, so each car sends the v
 (info["q"]). Which action is driven (random actions, bursts, slides, risk laps) is still decided in the main process.
 NpQ must stay the same maths as IQNNet.prefer + ObsNorm: tests/test_npq.py compares them.
 """
-import time
 from multiprocessing import shared_memory
 
 import numpy as np
@@ -21,30 +20,29 @@ def attach(name):
 
 
 class Weights:
-    """The driving network's weights for the cars: [int64 version][float32 weights]. Only the main process writes; the version
-    is odd while it does, so a car sees when its copy is torn and nobody waits for a lock. The main process keeps it open for
-    the whole run: Windows deletes it with the last handle."""
+    """The driving network's weights for the cars: [int64 version][weights][weights]. Only the main process writes, always
+    into the block the cars are not reading; then the version says which one is new. All cars read the same memory, no
+    copies of their own: seven times 5.5 MB is more than the processor's cache. The main process keeps it open for the whole
+    run: Windows deletes it with the last handle."""
 
     def __init__(self, n, name=None):
         self.owner = name is None
-        self.shm = shared_memory.SharedMemory(create=True, size=8 + 4 * n) if self.owner else attach(name)
+        self.shm = shared_memory.SharedMemory(create=True, size=64 + 8 * n) if self.owner else attach(name)
         self.ver = np.ndarray((1,), np.int64, self.shm.buf)
-        self.w = np.ndarray((n,), np.float32, self.shm.buf, 8)
+        self.w = [np.ndarray((n,), np.float32, self.shm.buf, 64 + 4 * n * k) for k in (0, 1)]
         if self.owner:
             self.ver[0] = 0                          # nothing written yet
 
     def write(self, flat):
-        self.ver[0] += 1
-        self.w[:] = flat
-        self.ver[0] += 1
+        v = int(self.ver[0]) + 1
+        self.w[v % 2][:] = flat
+        self.ver[0] = v
 
     def read(self, seen):
-        """(version, weights) when there is a complete version other than `seen`, else None."""
+        """(version, weights) when there is a newer version than `seen`, else None. The weights stay whole until the
+        version after the next one is being written (~0.5 s): use the newest at every step."""
         v = int(self.ver[0])
-        if v == seen or v & 1:
-            return None
-        flat = self.w.copy()
-        return (v, flat) if int(self.ver[0]) == v else None
+        return None if v == seen else (v, self.w[v % 2])
 
     def __del__(self):                               # the views first: shared memory with views on it can't be closed
         self.ver = self.w = None
@@ -70,12 +68,7 @@ class NpQ:
     def load(self, flat):
         w = {n: flat[i:i + int(np.prod(s))].reshape(s) for n, s, i in self.layout}
         self.b1, self.b2, self.a1 = ((w[n + ".weight"], w[n + ".bias"]) for n in ("body.0", "body.2", "adv.0"))
-        A, b = w["adv.2.weight"], w["adv.2.bias"]
-        if "adv_s.weight" in w:                      # shared steering + throttle head: one matrix, same sum
-            s, m = w["adv_s.weight"], w["adv_m.weight"]
-            A = A + np.repeat(s, len(m), 0) + np.tile(m, (len(s), 1))
-            b = b + np.repeat(w["adv_s.bias"], len(m)) + np.tile(w["adv_m.bias"], len(s))
-        self.a2 = A, b
+        self.heads = [(w[n + ".weight"], w[n + ".bias"]) for n in ("adv.2", "adv_s", "adv_m") if n + ".weight" in w]
         self.norm = None                             # like ObsNorm: raw inputs until its first update
         if float(w["norm.active"]) > 0:
             self.norm = w["norm.mean"], 1 / np.maximum(np.sqrt(w["norm.var"]), np.float32(0.1))
@@ -94,21 +87,23 @@ class NpQ:
             x = np.clip((x - self.norm[0]) * self.norm[1], -5, 5)
         for W, b in (self.b1, self.b2):
             x = lrelu(W @ x + b)
-        q = self.a2[0] @ lrelu((x * self.e) @ self.a1[0].T + self.a1[1]).mean(0) + self.a2[1]
+        h = lrelu((x * self.e) @ self.a1[0].T + self.a1[1]).mean(0)
+        q, *sm = (W @ h + b for W, b in self.heads)
+        if sm:                                       # shared steering + throttle head
+            q = q + (sm[0][:, None] + sm[1]).ravel()
         return q[act] if flip else q
 
 
 class CarNet:
-    """The car's side: takes new weights at most once per second (~3 ms)."""
+    """The car's side: always the newest weights."""
 
     def __init__(self, name, n, **net):
-        self.seg, self.net, self.seen, self.t = Weights(n, name), NpQ(**net), 0, -1e9
+        self.seg, self.net, self.seen = Weights(n, name), NpQ(**net), 0
 
     def __call__(self, obs):
         """The values of every action, None before the first weights."""
-        if time.perf_counter() - self.t > 1.0:
-            new = self.seg.read(self.seen)           # torn or being written: again at the next step
-            if new:
-                self.seen, self.t = new[0], time.perf_counter()
-                self.net.load(new[1])
+        new = self.seg.read(self.seen)
+        if new:
+            self.seen = new[0]
+            self.net.load(new[1])
         return self.net(obs) if self.seen else None

@@ -90,37 +90,27 @@ c, o = res
 check("choose() with the cars' values: same picks, flags and random numbers", (c[0] == o[0]).all() and c[1] == o[1] and c[2] == o[2]
       and np.allclose(c[3], o[3], atol=1e-4) and c[4:] == o[4:] and 0 < sum(c[2]) < len(c[2]), f"{sum(c[1])} random of {len(c[1])}")
 
-# 3. the weights segment
+# 3. the weights all cars read
 seg = npq.Weights(1000)
 car = npq.Weights(1000, seg.shm.name)
 check("nothing before the first write", car.read(0) is None)
 seg.write(np.full(1000, 3.0, np.float32))
 v, w = car.read(0)
-check("complete weights are read once", v == 2 and (w == 3).all() and car.read(v) is None)
-seg.ver[0] += 1
-check("refused while the main process writes", car.read(v) is None)
-seg.ver[0] += 1
-
-
-class Torn:                                                    # the main process writes during the copy
-    def copy(self):
-        seg.write(np.zeros(1000, np.float32))
-        return np.zeros(1000, np.float32)
-
-
-real, car.w = car.w, Torn()
-check("a torn copy is refused", car.read(v) is None)
-car.w = real
-check("... and read at the next try", car.read(v)[0] == int(seg.ver[0]))
+check("new weights are seen once", v == 1 and (w == 3).all() and car.read(v) is None)
+seg.write(np.full(1000, 4.0, np.float32))
+v2, w2 = car.read(v)
+check("the block the cars still read stays whole during the next write", v2 == 2 and (w == 3).all() and (w2 == 4).all())
+del w, w2
 big = npq.Weights(1_300_000)
-kid = subprocess.Popen([sys.executable, "-c", f"import npq, numpy as np\ns = npq.Weights(1_300_000, {big.shm.name!r})\n"
-                        "for k in range(1500): s.write(np.full(1_300_000, k, np.float32))"], cwd=TMP, env=ENV)
+kid = subprocess.Popen([sys.executable, "-c", f"import npq, time, numpy as np\ns = npq.Weights(1_300_000, {big.shm.name!r})\n"
+                        "for k in range(150): s.write(np.full(1_300_000, k, np.float32)); time.sleep(0.03)"], cwd=TMP, env=ENV)
 seen, n, torn = 0, 0, 0
 while kid.poll() is None:
     got = big.read(seen)
     if got:
         seen, n, torn = got[0], n + 1, torn + (got[1].min() != got[1].max())
-check("another process writing all the time: every copy is whole", n > 20 and not torn and kid.returncode == 0, f"{n} copies")
+    del got
+check("another process writing every 30 ms: the weights are always whole", n > 20 and not torn and kid.returncode == 0, f"{n} versions")
 for s in (car, seg, big):
     s.close()
 
