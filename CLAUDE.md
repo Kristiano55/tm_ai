@@ -114,6 +114,12 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   loss map (`watchers(slug)` in iqn.train; messages start with the map name: `common.about`). Tests: one map per test in turn,
   only maps finished once; no rollback. Off, because they judge or change the one network by one map's times: collapse guard,
   adaptive rewards, plateau kick, stop at PB. rewards.json / iqn.json once in the base folder.
+- **Early phase per map** (2026-12-24, `iqn.per_map`, `_sched_x`, iqn.json `sched_x` = maps in the list at the first start; NEW base runs,
+  missing = 1 = old behaviour): LR, random actions, Boltzmann, PER beta, gamma, mini-race growth and the blow-up guard's start count
+  steps / maps. Before, all maps together used up the early phase (LR 1e-3 -> 5e-5 and epsilon -> 3 % at 3M steps) = 0.43M steps on
+  each of 7 maps. Evidence: Drifting alone from zero slid after ~2.6M steps (ast.sl 0.10, median 15.88; champion 15.491 at 3.8M); the
+  all-maps AI with the same driving on that map did not (0.006, 17.01). Other differences exist (mirrored maps, replay shared by 7
+  maps), so not proven. 7 maps: LR reaches 5e-5 at 21M steps (~5 h): compare per map, not per hour. Maps added later don't stretch it.
 - **First drive** (`iqn.first_drives` -> `transfer()`): a map that is new in the pool is driven best of 3 BEFORE any training on it
   = the score for "adapts to a map it never saw"; `transfers.json`, dashboard "First drives without training".
 - Input `track_fraction` is always 0 here (and in transfer tests): it could be used to learn each route by heart.

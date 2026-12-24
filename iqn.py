@@ -83,6 +83,13 @@ GAMMA = [(0, 0.999), (2.5e6, 1.0)]
 MR_GROW = (3e6, 6e6)    # iqn_minirace_end_s: the mini-race grows from minirace_s to the run's mr_end over these steps
 
 
+def per_map(cfg, steps):
+    """Steps as the schedules count them (LR, random actions, PER beta, gamma): per map in a new AI for every map. All
+    maps together used up the early phase (3M steps) after 0.43M steps on each of 7 maps, one map alone gets all of it.
+    shortcut: the number of maps at the run's first start (iqn.json sched_x), maps added later don't stretch it."""
+    return steps / cfg.get("_sched_x", 1)
+
+
 def mr_len(cfg, steps):
     """(H, H_max): mini-race length now and at its longest, in steps. Runs with mr_end (iqn.json, horizon "minirace")
     grow linearly from minirace_s to mr_end seconds over MR_GROW; others: fixed H = H_max."""
@@ -90,7 +97,7 @@ def mr_len(cfg, steps):
     s0, e = float(cfg["minirace_s"]), float(cfg.get("_iqn_mr_end") or 0.0)
     if e <= 0 or cfg.get("_iqn_horizon") != "minirace":
         return st(s0), st(s0)
-    f = min(max((steps - MR_GROW[0]) / (MR_GROW[1] - MR_GROW[0]), 0.0), 1.0)
+    f = min(max((per_map(cfg, steps) - MR_GROW[0]) / (MR_GROW[1] - MR_GROW[0]), 0.0), 1.0)
     return st(s0 + (e - s0) * f), st(e)
 
 
@@ -104,8 +111,8 @@ def gamma_at(cfg, steps):
     """Discount per step: the GAMMA ramp, capped at iqn_gamma_max (0.999: never 1, see CLAUDE.md IQN notes). With the
     Linesight horizon ("minirace": nothing after the mini-race counts) the ramp reaches 1 like Linesight's."""
     if cfg.get("_iqn_horizon") == "minirace":
-        return sched(GAMMA, steps)
-    return min(sched(GAMMA, steps), float(cfg.get("iqn_gamma_max", 0.999)))
+        return sched(GAMMA, per_map(cfg, steps))
+    return min(sched(GAMMA, per_map(cfg, steps)), float(cfg.get("iqn_gamma_max", 0.999)))
 
 
 OS_LONG, OS_MAX = 40, 5      # Linesight oversample_long_term_steps / oversample_maximum_term_steps
@@ -409,10 +416,14 @@ def layout_cfg(cfg, run_dir, quiet=False):
     # search while training (IQN v1): new runs get iqn.json "search"; runs from before (missing) never search
     srch = bool(meta.get("search", False)) if have else cfg.get("algo") == "iqn"
     srch = srch and cfg.get("algo") == "iqn"
+    # early phase per map (per_map): new runs for every map; runs from before (missing) keep counting all maps together
+    sx = int(meta.get("sched_x", 1)) if have else (
+        max(1, len(cfg.get("map_pool") or [])) if cfg.get("run_type") == "base" and cfg.get("algo") == "iqn" else 1)
     n_s = min(int(cfg.get("iqn_search_cars", 2)), int(cfg.get("envs", 1)) - 1) if srch else 0
     return dict(cfg, _iqn_search_on=srch, _iqn_search=max(n_s, 0), _iqn_levels=lv, _iqn_modes=nm, _iqn_per=per, _iqn_greedy=greedy, _iqn_horizon=lin["horizon"],
                 _iqn_cut=lin["cut"], _iqn_tleft=lin["tleft"], _iqn_spawn_greedy=lin["spawn_greedy"],
-                _ghost_in=ghost_in, _recall=recall, _surf2=surf2, _grip=grip, _iqn_mr_end=mr_end, _iqn_learner=learner)
+                _ghost_in=ghost_in, _recall=recall, _surf2=surf2, _grip=grip, _iqn_mr_end=mr_end, _iqn_learner=learner,
+                _sched_x=sx)
 
 
 def algo_conflict(cfg, run_dir):
@@ -460,7 +471,7 @@ def warm_from_iqn(cfg, run_dir):
         sd["body.0.weight"][:, sd["norm.var"] < 1e-6] = 0.0
         sd["norm.count"].clamp_(max=1.6e6)                # input statistics: half the new map's after ~15 min (~1,800 samples/s)
     freeze_iqn_rewards(cfg, run_dir)                      # while the run is still new: after this it has a model
-    T.write_json(run_dir / "iqn.json", dict(meta, warm=src.name, search=True))     # search: like every new run
+    T.write_json(run_dir / "iqn.json", dict(meta, warm=src.name, search=True, sched_x=1))   # search: like every new run
     T.atomic_save(run_dir / "latest.pt", lambda p: torch.save(
         {"net": sd, "tgt": sd, "steps": WARM_STEPS, "learner": meta.get("learner", "classic")}, p))
     T.say(f"New run '{run_dir.name}' starts from the network of '{src.name}' ({pt.name}), with its steering levels and "
@@ -1223,7 +1234,7 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
     ctr = st["ctr"]
     b0 = time.perf_counter()
     gamma = gamma_at(cfg, steps)
-    idx, w, o16, ac, r, k, o216, end, c, pin = sample_batch(buf, rlock, st, per, steps, dev)   # data path (above)
+    idx, w, o16, ac, r, k, o216, end, c, pin = sample_batch(buf, rlock, st, per, per_map(cfg, steps), dev)   # data path (above)
     nb = pin is not None                                       # page-locked host buffers: copies don't block
     isw = torch.from_numpy(w).to(dev, non_blocking=nb) if per else None
     Hn = H
@@ -1255,7 +1266,7 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
         x, x2 = (torch.where(m[:, None], v[:, perm] * sign, v) for v in (x, x2))
         ac_t = torch.where(m, n_act - nm - ac_t + 2 * (ac_t % nm), ac_t)     # opposite level, same throttle
     ls = st.get("learner") == "linesight"                       # Linesight learner (new runs; see LR_LS)
-    lr = lr_at(st.get("learner"), steps, st.get("lr_hold", 12)) * st.get("lr_scale", 1.0)    # lr_scale: halved by the blow-up guard
+    lr = lr_at(st.get("learner"), per_map(cfg, steps), st.get("lr_hold", 12)) * st.get("lr_scale", 1.0)    # lr_scale: halved by the blow-up guard
     for g in opt.param_groups:
         g["lr"] = lr
     scaler = st.get("scaler")                                  # mixed precision (CUDA, iqn_amp): forwards in fp16
@@ -1465,6 +1476,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                                             **({"warm": meta["warm"]} if resumed and meta.get("warm") else {}),
                                             **({"search": True} if cfg.get("_iqn_search_on") else {}),
                                             **({"mr_end": float(cfg["_iqn_mr_end"])} if cfg.get("_iqn_mr_end") else {}),
+                                            **({"sched_x": cfg["_sched_x"]} if cfg.get("_sched_x", 1) > 1 else {}),
                                             **({"net": cfg["_net"]} if cfg.get("_net") else {})})
         ctr[0], ctr[1], ctr[2] = steps0, max(0, steps0 - WARMUP) * cfg["iqn_reuse"], 0
         buf = SharedReplay(cfg["iqn_buffer"], dim, names=rnames, bits=bit_cols(cfg))
@@ -1511,7 +1523,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
               "scaler": torch.amp.GradScaler("cuda") if amp else None}
         if amp:
             T.say("IQN learner: half precision on the GPU (iqn_amp)")
-        st["learner"], st["wp"] = learner, st_wp
+        st["learner"], st["wp"], sx = learner, st_wp, cfg.get("_sched_x", 1)
         read_adapt()
         if cfg["run_type"] == "base" and cfg["algo"] == "iqn" and cfg.get("iqn_mirror", True):
             perm, sign = T.mirror_inputs(bool(cfg.get("_recall")), bool(cfg.get("_surf2")), bool(cfg.get("_grip")))
@@ -1521,14 +1533,15 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
         if learner == "linesight":                       # self-loss EMAs [typical, typical clamped] (Linesight: 0.01)
             st["sl"] = torch.tensor([float(v) for v in (sl_sd or (0.01, 0.01))], device=dev)
             st["lr_hold"] = hold = float(cfg.get("iqn_lr_hold_m", 12))
-            T.say(f"IQN learner: Linesight (RAdam, weight decay lr/50, self-loss clamp 4, LR 1e-3 -> 5e-5 at 3M, "
-                  f"held to {hold:g}M, 1e-5 at {hold + 3:g}M)")
+            T.say(f"IQN learner: Linesight (RAdam, weight decay lr/50, self-loss clamp 4, LR 1e-3 -> 5e-5 at {3 * sx}M, "
+                  f"held to {hold * sx:g}M, 1e-5 at {(hold + 3) * sx:g}M)"
+                  + (f": {sx}x longer, every map gets its full early phase" if sx > 1 else ""))
         else:
             T.say("IQN learner: classic (Adam, LR 5e-5 at 3M -> 1e-5 at 15M)")
         # blow-up guard: window mean losses (WIN updates each), CPU snapshots every 10 healthy windows.
         # shortcut: st["lr_scale"] is not saved in latest.pt, a resume learns at full speed again
         guard, WIN = bool(cfg.get("iqn_blowup_guard", True)), 700
-        guard_from = 2e6 + (WARM_STEPS if resumed and meta.get("warm") else 0)      # a new map: early swings again
+        guard_from = 2e6 * sx + (WARM_STEPS if resumed and meta.get("warm") else 0)      # a new map: early swings again
         hist, snaps, lsum, ln, last_blow = [], [], torch.zeros((), device=dev), 0, 0.0
         st["lr_scale"] = 1.0
         nets = {"net": net, "tgt": tgt, **({"ema": ema} if ema is not None else {})}
@@ -2037,7 +2050,7 @@ def train(cfg):
                 return pa[:, 0] * nvec[1] + pa[:, 1]
         ids = list(range(len(obs_b))) if ids is None else ids
         rnd, ng = [], []
-        out = choose(act, obs_b, sched(EPS_PTS, steps), sched(BOLTZ, steps), rng,
+        out = choose(act, obs_b, sched(EPS_PTS, per_map(cfg, steps)), sched(BOLTZ, per_map(cfg, steps)), rng,
                      greedy=[greedy_lap[i] for i in ids], rnd=rnd, risk=[risk_lap[i] for i in ids], ng=ng,
                      tau_mode=tau_mode, gaps=GAPS if len(GAPS) < 200000 else None,
                      tau_frac=act_frac(cfg, steps), bursts=bursts, rows=ids, slides=slides)
@@ -2100,7 +2113,7 @@ def train(cfg):
     if cfg.get("_iqn_horizon") == "minirace":
         T.say(f"IQN horizon: mini-race {cfg['minirace_s']:g} s (time-left input); its end is terminal, nothing after "
               f"it counts (Linesight); discount {g0:.4f} per step"
-              + (f" -> 1 by {GAMMA[-1][0] / 1e6:g}M steps" if g0 < 1.0 else "")
+              + (f" -> 1 by {GAMMA[-1][0] * cfg["_sched_x"] / 1e6:g}M steps" if g0 < 1.0 else "")
               + f" (iqn_gamma_max {float(cfg.get('iqn_gamma_max', 0.999)):g} is not used with this horizon).")
         if cfg.get("_iqn_mr_end"):
             T.say(f"IQN horizon: mini-race grows from {cfg['minirace_s']:g} s to {cfg['_iqn_mr_end']:g} s between "
@@ -2192,7 +2205,7 @@ def train(cfg):
                 with wlock:
                     lm, qm = stats[0] / stats[2], stats[1] / stats[2]
                     stats[0] = stats[1] = stats[2] = 0.0
-                log(k="upd", u=int(ctr[2]), steps=int(ctr[0]), v=qm, vl=lm, ent=sched(EPS_PTS, int(ctr[0])), ev=0.0,
+                log(k="upd", u=int(ctr[2]), steps=int(ctr[0]), v=qm, vl=lm, ent=sched(EPS_PTS, per_map(cfg, int(ctr[0]))), ev=0.0,
                     speed=(int(ctr[0]) - steps0) * cfg["ticks_per_step"] / 100.0 / max(now - t0, 1e-6))
                 if rb_steps:
                     log(k="rb", r={kk: round(vv / rb_steps, 5) for kk, vv in rb.items()})

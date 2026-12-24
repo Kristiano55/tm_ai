@@ -51,6 +51,21 @@ code = "import sys, cars; assert not {'torch', 'stable_baselines3'} & set(sys.mo
 check("a car doesn't load torch (~0.25 GB of RAM each)", subprocess.run([sys.executable, "-c", code], cwd=tmp, env=env).returncode == 0)
 import tm_ai as T  # noqa: E402
 
+import iqn  # noqa: E402
+
+rd = tmp / "sched"
+rd.mkdir()
+cf = cfgmod.coerce({"algo": "iqn", "run_type": "base", "map_pool": [entry(m) for m in (A, B, C)]})
+pts, new, one = iqn.eps_points(cf), iqn.layout_cfg(cf, rd, quiet=True), iqn.layout_cfg(dict(cf, run_type="map"), rd, quiet=True)
+check("new AI for every map: the early phase counts steps per map", new["_sched_x"] == 3 and one["_sched_x"] == 1
+      and iqn.per_map(new, 9e6) == 3e6 and iqn.gamma_at(new, 6e6) < 1.0 == iqn.gamma_at(one, 6e6)
+      and iqn.sched(pts, iqn.per_map(new, 9e5)) == cf["iqn_eps_mid"])
+(rd / "latest.pt").write_bytes(b"")
+(rd / "iqn.json").write_text(json.dumps({"n_act": 164, "levels": 41, "modes": 4}))
+check("... a run from before keeps counting all maps together", iqn.layout_cfg(cf, rd, quiet=True)["_sched_x"] == 1)
+(rd / "iqn.json").write_text(json.dumps({"n_act": 164, "levels": 41, "modes": 4, "sched_x": 7}))
+check("... and maps added later don't change it", iqn.layout_cfg(cf, rd, quiet=True)["_sched_x"] == 7)
+
 om = T.OpenMaps(3, 2)
 got = [om.take(0, 0), om.take(1, 1)]
 BIG = 2**64 - 5                                      # TICK's ids are unsigned 64-bit
@@ -98,6 +113,8 @@ check("a map file that is gone is left out", "Map left out" in out and "One AI f
 check("no first drive without a network", "Transfer" not in out)
 ev = events()
 laps = {m: sum(e["k"] == "lap" and e.get("map") == slug[m] for e in ev) for m in (A, B, C)}
+check("early phase stretched by the 4 maps in the list, kept with the run", "5e-5 at 12M" in out
+      and json.loads((bd / "iqn.json").read_text()).get("sched_x") == 4, out[:3000])
 check("drives every map", min(laps.values()) >= 5, str(laps))
 check("the search car goes round too", len({e["map"] for e in ev if e["k"] == "lap" and e.get("search")}) >= 2)
 opens, left = sessions()
