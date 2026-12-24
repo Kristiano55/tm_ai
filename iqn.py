@@ -28,9 +28,11 @@ import torch.nn.functional as F
 
 import config as cfgmod
 import gpuinfo
+import npq
 import search
 import tm_ai as T
 from guard import CollapseGuard
+from npq import attach as _attach
 
 N_STEP = 3            # steps per learning sample; set_nstep() reads iqn_nstep in every process that builds samples
 
@@ -774,7 +776,7 @@ def _gap(qi):
 
 
 def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None, risk=None, ng=None, tau_mode="random32",
-           gaps=None, tau_frac=1.0, bursts=None, rows=None, slides=None):
+           gaps=None, tau_frac=1.0, bursts=None, rows=None, slides=None, q=None):
     """obs [B, dim] -> action indices; full mini-race ahead when acting. greedy[i] = pure argmax for row i (an
     exploitation lap: no epsilon, no Boltzmann). risk[i] = row i is on a risk lap: it picks by the upper half of the
     predicted outcomes (still with epsilon / Boltzmann). rnd (list) gets True per row whose action was not the
@@ -782,13 +784,22 @@ def choose(net, obs, eps, beps, rng, seed_noise=None, greedy=None, rnd=None, ris
     act_tau_mode (pass the run's mode from cfg). gaps (list) gets, per row that took the argmax (greedy or no random
     / Boltzmann pick), the value gap between the best and 2nd-best action (fragility gauge; view only). bursts (Bursts) +
     rows (car id per row): line bursts on non-greedy, non-risk rows; None = off. slides (Slides): its held tries at
-    practice starts; None = off."""
+    practice starts; None = off. q (list): the action values a car worked out itself (npq.py), None = this network's (risk
+    rows always)."""
     with torch.no_grad():
-        x = torch.from_numpy(with_tau(obs, tau_frac))
-        q = _act_q(net, x, 0.0, tau_mode).numpy()
         ri = [i for i in range(len(obs)) if risk is not None and risk[i]]
-        if ri:
-            q[ri] = _act_q(net, x[ri], RISK_LO, tau_mode).numpy()
+        if q is None:
+            x = torch.from_numpy(with_tau(obs, tau_frac))
+            q = _act_q(net, x, 0.0, tau_mode).numpy()
+            if ri:
+                q[ri] = _act_q(net, x[ri], RISK_LO, tau_mode).numpy()
+        else:
+            q = list(q)
+            for lo, js in ((0.0, [i for i in range(len(obs)) if q[i] is None and i not in ri]), (RISK_LO, ri)):
+                if js:
+                    for i, v in zip(js, _act_q(net, torch.from_numpy(with_tau(obs[js], tau_frac)), lo, tau_mode).numpy()):
+                        q[i] = v
+            q = np.stack(q)
     out = q.argmax(1)
     best = out.copy()
     for i in range(len(out)):
@@ -963,17 +974,6 @@ def pick_device(cfg):
 
 
 # --- replay memory in shared memory (the cars' process writes, the learner process samples) -------------
-def _attach(name):
-    from multiprocessing import shared_memory
-    try:
-        return shared_memory.SharedMemory(name=name, track=False)            # Python 3.13+
-    except TypeError:
-        # Python <= 3.12: attaching registers the name with the resource tracker that spawn children SHARE with the
-        # main process (a set, so it's a no-op). Unregistering here removed the main process's entry and its
-        # unlink() later made the tracker print "KeyError: '/psm_...'" tracebacks. The owner unlinks once.
-        return shared_memory.SharedMemory(name=name)
-
-
 class SharedReplay(Replay):
     def __init__(self, cap, dim, names=None, bits=()):
         from multiprocessing import shared_memory
@@ -1021,6 +1021,16 @@ def flat_size(net):
 
 def sd_to_flat(sd, out):
     np.copyto(out, torch.cat([v.detach().reshape(-1).float().cpu() for v in sd.values()]).numpy())
+
+
+def cars_net(net, name, k, tau):
+    """What a car needs to work out net.prefer itself (npq.CarNet): where the weights are and how they are laid out."""
+    layout, i = [], 0
+    for key, v in net.state_dict().items():
+        layout.append((key, tuple(v.shape), i))
+        i += v.numel()
+    canon = tuple(getattr(net, c).numpy() for c in ("c_perm", "c_sign", "c_cols", "c_act")) if net.canon else None
+    return {"name": name, "n": i, "layout": layout, "k": k, "canon": canon, "tau": tau}
 
 
 def flat_to_sd(net, flat):
@@ -1703,7 +1713,7 @@ def train(cfg):
         if T.is_low_memory(msg):
             raise T.LowMemory(T.LOW_MEM_MSG)
         raise RuntimeError("IQN learner could not start:\n" + msg)
-    wver = 0
+    wver, cars_w = 0, None                  # cars_w: the same weights for the cars (npq.Weights)
 
     def refresh_act():
         nonlocal wver
@@ -1712,6 +1722,8 @@ def train(cfg):
                 wver = int(ctr[3])
                 flat = wnp.copy()
             act.load_state_dict(flat_to_sd(act, flat))
+            if cars_w is not None:
+                cars_w.write(flat)
 
     refresh_act()
     steps0 = int(ctr[0])                    # dashboard speed: steps driven in this session only
@@ -1940,11 +1952,15 @@ def train(cfg):
                 pa[rnd] = np.stack([rng.integers(nvec[0], size=rnd.sum()), rng.integers(nvec[1], size=rnd.sum())], 1)
                 return pa[:, 0] * nvec[1] + pa[:, 1]
         ids = list(range(len(obs_b))) if ids is None else ids
+        q = [cur_q[i] for i in ids] if cars_w is not None else None
+        if q:
+            OWN[0] += sum(v is not None and not risk_lap[i] for i, v in zip(ids, q))
+            OWN[1] += len(ids)
         rnd, ng = [], []
         out = choose(act, obs_b, sched(EPS_PTS, per_map(cfg, steps)), sched(BOLTZ, per_map(cfg, steps)), rng,
                      greedy=[greedy_lap[i] for i in ids], rnd=rnd, risk=[risk_lap[i] for i in ids], ng=ng,
                      tau_mode=tau_mode, gaps=GAPS if len(GAPS) < 200000 else None,
-                     tau_frac=act_frac(cfg, steps), bursts=bursts, rows=ids, slides=slides)
+                     tau_frac=act_frac(cfg, steps), bursts=bursts, rows=ids, slides=slides, q=q)
         for i, r_, n_ in zip(ids, rnd, ng):
             lap_rnd[i] += int(r_)
             cur_ng[i] = n_
@@ -1998,6 +2014,12 @@ def train(cfg):
         return out
 
     cur_obs, cur_act = list(pool.first_obs), [0] * n_env
+    cur_q, OWN = [None] * n_env, [0, 0]                 # the cars' own action values; picks made with them, all picks
+    if tau_mode == "grid8" and type(act) is IQNNet and ppo is None and not cfg.get("_iqn_mr_end") and n_s < n_env:
+        cars_w, wver = npq.Weights(flat_size(act)), -1
+        refresh_act()
+        pool.share_net([i for i in range(n_env) if i not in SC], cars_net(act, cars_w.shm.name, ACT_GRID, act_frac(cfg, 0)))
+        T.say("IQN: the cars work out their own steering values (risk laps and search cars: still the main process).")
     reason = "stopped"
     log(k="start", cfg=T.redact(cfg))                   # no webhook / token in events.jsonl
     status("running")
@@ -2049,6 +2071,7 @@ def train(cfg):
             rows, ents, n_real = [], [], len(items)
             s_on = srch is not None and ppo is None
             for i, nobs, r, done, info in items:
+                cur_q[i] = info.pop("q", None)
                 if s_on and i in SC:
                     kind, rs = srch.kind(i), []
                     if kind == "skip" or info.get("restored"):   # branch / restore reply: not a step
@@ -2115,6 +2138,8 @@ def train(cfg):
                 rec = T.prof_summary(car, wall, main={k: v for k, v in mt.items()}, learner=lrn, tester=tst,
                                      ticks=cfg["ticks_per_step"])
                 rec["cars"] = n_env
+                if cars_w is not None:
+                    rec["own"], OWN[:] = round(100 * OWN[0] / max(OWN[1], 1)), (0, 0)
                 rec["laps_h"] = round((C["laps"] - laps_p) * 3600.0 / wall)
                 laps_p = C["laps"]
                 log(**rec)
@@ -2214,6 +2239,8 @@ def train(cfg):
             pass
         pool.close()
         buf.close()
+        if cars_w is not None:
+            cars_w.close()
         try:
             import lossmap
             for _, md in by_slug.values():

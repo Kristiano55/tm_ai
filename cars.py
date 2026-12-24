@@ -18,6 +18,7 @@ from gymnasium import spaces
 from tickgym import Action, Client, InputText, Lidar, TelemetryGroup, TickError, TransportError
 
 import config as cfgmod
+import npq
 from common import *  # noqa: F401,F403
 from common import _f, _cp_cuts, _wp_kind, _vocab_load, _VOCAB, _hang_file, _HANG, _P  # noqa: F401
 from rewards import *  # noqa: F401,F403
@@ -128,6 +129,7 @@ def open_limit(n_maps, n_cars, replay_gb):
 def car_worker(cfg, run_dir, conn, rot=None):
     """One car in its own process. Steps as soon as it gets an action; resets by itself when a lap ends.
     Replies (obs, reward, done, info, timing) where timing = (TICK, observation, rest of env, waited for action).
+    After a {"net"} message the info also has "q": the driving network's action values for that observation (npq.py).
     rot (map pool): {"maps": [(cfg, run_dir), ...], "start": i, "stride": k, "every": N, "open": OpenMaps}: car i drives
     maps[start] and moves on by `stride` maps (or the next one with fewer cars) every N laps (only when there are more
     maps than such cars). With a car on every map, one that has driven half its time there already swaps.
@@ -167,7 +169,7 @@ def car_worker(cfg, run_dir, conn, rot=None):
         obs, _ = env.reset()
         conn.send(("ready", obs, int(env.observation_space.shape[0]), [int(x) for x in env.nvec],
                    int(env.n_seg), bool(env.analog)))
-        waited, spawn = 0.0, False
+        waited, spawn, net = 0.0, False, None
         while True:
             w0 = time.perf_counter()
             msg = conn.recv()
@@ -176,6 +178,12 @@ def car_worker(cfg, run_dir, conn, rot=None):
                 break
             if isinstance(msg, dict) and set(msg) == {"spawn"}:   # control (no reply): next lap from the spawn
                 spawn = bool(msg["spawn"])
+                continue
+            if isinstance(msg, dict) and "net" in msg:            # control (no reply): work out the action values here
+                try:
+                    net = npq.CarNet(**msg["net"])
+                except Exception as e:                            # the main process works them out, as without this
+                    say(f"A car can't read the driving network ({type(e).__name__}: {str(e)[:100]})")
                 continue
             if isinstance(msg, dict) and ("branch" in msg or "restore" in msg):   # search: one reply, not a step
                 r0 = time.perf_counter()
@@ -221,6 +229,10 @@ def car_worker(cfg, run_dir, conn, rot=None):
                 env.spawn_next = spawn
                 obs, _ = env.reset()
                 tm = (tm[0] + time.perf_counter() - r0,) + tm[1:]     # reset = TICK work
+            if net is not None:
+                q0 = time.perf_counter()
+                info["q"] = net(obs)
+                tm = tm[:2] + (tm[2] + time.perf_counter() - q0, tm[3])     # counted with the rewards
             conn.send(("step", obs, r, done, info, tm))
         env.close()
     except (EOFError, KeyboardInterrupt, BrokenPipeError):
@@ -249,6 +261,7 @@ class CarPool:
             self.DEADLINE = max(120.0, 3.0 * time_budget(cfg))
         self.ctx = mp.get_context("spawn")
         self.n, self.conns, self.procs = n, [None] * n, [None] * n
+        self.nets = {}                               # car -> its {"net"} message (share_net), again for a replaced car
         for i in range(n):
             self._spawn(i)
         self.first_obs = [None] * n
@@ -267,7 +280,15 @@ class CarPool:
         c_cfg, c_dir, rot = self.specs[i]
         import boot
         p = self.ctx.Process(target=boot.car, args=(c_cfg, str(c_dir), b, rot), daemon=True)
-        p.start()
+        # one BLAS thread per car: the cars are the parallel part. Set here because numpy reads it when it loads, before any
+        # code of ours runs in the car. PPO's cars too: they do no large matrix products
+        old = {k: os.environ.get(k) for k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")}
+        os.environ.update(dict.fromkeys(old, "1"))
+        try:
+            p.start()
+        finally:
+            for k, v in old.items():
+                os.environ.pop(k) if v is None else os.environ.update({k: v})
         b.close()
         self.conns[i], self.procs[i] = a, p
 
@@ -324,6 +345,8 @@ class CarPool:
         self.sent[i] = None
         self.cov_sent[i] = -1
         self.replaced += 1
+        if i in self.nets:
+            self.control(i, self.nets[i])
         return obs
 
     FAIL_MAX, FAIL_WINDOW = 3, 300.0                  # the same car failing 3 times in 5 min stops the run
@@ -370,6 +393,12 @@ class CarPool:
             self.conns[i].send(msg)
         except (OSError, BrokenPipeError, EOFError):
             pass
+
+    def share_net(self, cars, net):
+        """These cars work out the action values themselves from now on. net: the arguments of npq.CarNet."""
+        self.nets = {i: {"net": net} for i in cars}
+        for i in cars:
+            self.control(i, self.nets[i])
 
     def poll(self, timeout=1.0):
         """Results that are back: list of (car, obs, reward, done, info)."""
@@ -492,9 +521,12 @@ def prof_summary(car, wall, main=None, learner=None, tester=None, ticks=5):
 def prof_line(rec):
     c = rec["car_ms"]
     s = (f"Speed {rec['x']:.1f}x real time ({rec['steps_s']:.0f} steps/s). Per car step: TICK {c['tick']:.1f} ms, "
-         f"inputs {c['obs']:.1f} ms, rewards {c['env']:.1f} ms, waiting for an action {c['wait']:.1f} ms.")
+         f"inputs {c['obs']:.1f} ms, rewards {'+ steering values ' if rec.get('own') else ''}{c['env']:.1f} ms, "
+         f"waiting for an action {c['wait']:.1f} ms.")
     if rec.get("laps_h") is not None:
         s += f" {rec['laps_h']:.0f} laps/hour (a real-time AI on one PC: 1x real time, one car)."
+    if rec.get("own") is not None:
+        s += f" The cars worked out {rec['own']}% of their steering values themselves."
     if rec.get("learner"):
         L = rec["learner"]
         s += f" Learner: {L['ups']:.1f} updates/s ({L['device']}, busy {L['busy']:.0f}%, reuse x{L['reuse']:.1f})."
