@@ -72,7 +72,7 @@ def web(url, ua=N.UA):
     if "/api/replays" in url:
         return json.dumps({"Results": [{"ReplayId": 1, "ReplayTime": 5000, "HasFile": True, "User": {"Name": "a/b"}}]}).encode()
     if "/getonlinerecord/r1" in url:
-        return ghost(4500, [(0, 1, 0)])
+        return ghost(4490, [(0, 1, 0)])             # improved since the list was copied
     return b"GBX map UID" + url.split("/mapgbx/")[1].encode() if "/mapgbx/" in url else G
 
 
@@ -102,7 +102,8 @@ assert [e["map"] for e in c["map_pool"]] == [e["map"] for e in old["map_pool"]],
 N.world_record, C.map_uid_for = real, known
 assert names(go(5000, "")) == names(c)               # only Enter: the maps that are there already
 keep = C.CONFIG_PATH.read_bytes()                    # no contact given: the leaderboard copy on Trackmania Exchange
-assert go(4500, "9")["map_pool"][-1]["pb_file"].endswith("Map 9_wr_4.500_inputs.txt")
+c9 = go(4490, "9")["map_pool"][-1]
+assert c9["pb_file"].endswith("Map 9_wr_4.490_inputs.txt") and c9["pb_seconds"] == 4.49, c9
 C.CONFIG_PATH.write_bytes(keep)
 before = C.CONFIG_PATH.read_bytes()
 for bad in ("99", "abc"):

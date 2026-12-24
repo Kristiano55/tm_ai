@@ -307,7 +307,8 @@ def fetch(cfg, m, wr):
         print(f"Could not list the replays on Trackmania Exchange ({str(e)[:120]}).")
     for who, ms, load, what in tries:
         try:
-            txt = next((t for g, t in ghosts(load()) if g == ms), None)
+            # the list can be older than the ghost: a record holder who improved since then is even better
+            ms, txt = min((g for g in ghosts(load()) if g[0] == ms or what == "world record" and g[0] < ms), default=(ms, None))
             if txt is None:
                 raise ValueError(f"no ghost of {ms / 1000:.3f} s in the file")
             pf = put(folder, f"{name}_{safe(who)}_{ms / 1000:.3f}", "_inputs.txt", txt.encode())
