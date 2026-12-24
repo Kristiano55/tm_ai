@@ -120,6 +120,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   Why: 0 of 8 maps it never trained on were finished. A new input must be added to `mirror_inputs`; tests/test_mirror.py compares it
   with a really mirrored world and checks all outputs. TICK drives left and right alike (checked in the real game 2026-12-23).
   Runs from before (`net` without canon) keep learning half of every batch mirrored instead (`st["mirror"]`).
+  A run from before can switch: training stopped, iqn.json `net.canon` = [recall, surf_more, grip], start (universal_2 did on 2026-12-24;
+  on the 2D test tracks 94 / 70 % of known / new tracks finished after a switch halfway, 80 / 47 % without).
 - Per map (`maps/<slug>/`): line, ghost, champion.pt/.txt, start points, curriculum, sections, hit ramp, own line, target check,
   loss map (`watchers(slug)` in iqn.train; messages start with the map name: `common.about`). Tests: one map per test in turn,
   only maps finished once; no rollback. Off, because they judge or change the one network by one map's times: collapse guard,
@@ -317,6 +319,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   net's float params updated after every learn_step (`iqn.ema_update`); buffers (norm stats) copied at publish. publish()
   writes the EMA into the shared weights, so cars, tests and champion.pt use it. latest.pt has "ema" (missing = from net);
   rollback resets it to the champion.
+  Off on universal_2 on purpose (2026-12-24, 2D test tracks, last quarter, known / new tracks finished): on from the start 93 / 69 %
+  against 70 / 46 % without (2 seeds), but switched on halfway in a running AI 85 / 65 % against 94 / 70 % without (2 seeds).
 - **IQN blow-up guard** (`iqn_blowup_guard`, default on, all IQN runs): learner_proc averages the loss over 700-update
   windows, only after 2M steps (the early loss swing is normal: caelid_9 too); `iqn.blowup` (window > max(2.2 x median
   of the last 60 healthy windows, 0.5), after 10; checked on caelid_9/10/11 upd events: no false alarm, catches caelid_12
@@ -910,7 +914,8 @@ SharedReplay, learner/tester processes, mini-races, PER and the schedules of iqn
   of it picking. It copies the published weights into a shared block (`npq.Weights`: version odd = being written), each car reloads at
   most once per second and sends `info["q"]` (values of its new observation) with every step. `choose(q=)` keeps every decision
   in the main process. The end value of a search try, risk laps, a car's first step, warm start from PPO, iqn2, random32, growing mini-race: values from the
-  main process as before. A change to `IQNNet.prefer` / `ObsNorm` / canon must be made in npq.py too; tests/test_npq.py compares them.
+  main process as before. More driving per second at the same updates/s showed no clear gain on the 2D test tracks (the GPU is the limit).
+  A change to `IQNNet.prefer` / `ObsNorm` / canon must be made in npq.py too; tests/test_npq.py compares them.
 - Tests: tests/test_review_fixes2.py; **all tests: `python tests/run_all.py [name part ...]`** (each file in its own process, ~20 min).
 
 ## Testing (no game needed)
