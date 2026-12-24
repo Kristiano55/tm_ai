@@ -212,7 +212,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
 `sec_best_<k>.npy` (fastest drive through section k, any lap), `hit_ramp.json` (wall-hit ramp factor), `hang.txt` (stack dumps of hangs), `champ_trace.npy`, `champion_actions.json` (for mid-starts),
 `pb_trace.npy/.json` (traced PB), `best_trace.npy`, `latest.zip|.pt`, `vecnorm.pkl` (PPO reward scaling),
 `bench.json` (car-count benchmark), `levels.json` (steering levels + obs layout, for checkpoint conversion), `tester_base.zip` (PPO network layout
-  for the test process, rewritten each start), `STOP` / `ROLLBACK` flag files.
+  for the test process, rewritten each start), `STOP` / `ROLLBACK` flag files, `replay.bin` (IQN, only between a
+  Stop and the next Start: the driving memory, up to 2 GB).
 
 ## Key design decisions (and why)
 - **Analog steering** (`analog_steer`, default true, PPO only; IQN prints "Analog steering is PPO-only" and keeps
@@ -284,6 +285,10 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   waits until the replay holds min(fill, iqn_buffer) experiences (`learn_ready`; cars drive the loaded net, latest.pt
   still saved), then sets ctr[1] = (steps - WARMUP) * reuse (no catch-up burst). Why: caelid_7/10 got worse after
   resumes (learning at reuse x16 on a tiny one-policy replay). The 5-min "learner is the limit" warning skips refill.
+- **Driving memory over a restart** (2026-12-24, all IQN runs, no setting): Stop writes the replay to `replay.bin` (`SharedReplay.save`,
+  oldest first; needs its size + 5 GB free disk), the next start loads it before the cars drive (`load_memory`; newest rows that fit)
+  and deletes it, so the refill above ends at once. Not used, with one line why: `replay_meta` differs (inputs, actions, steps per sample,
+  ms per step, reward weights) or > 300k steps from the loaded network. Raise its `format` when an input's meaning changes. tests/test_replay_file.py.
 - **Replay vs RAM** (`replay_fit`, all IQN runs): before the shared replay is made, its size (`replay_bytes`: ~2.5 KB per experience at 622 inputs) is checked against free RAM minus `REPLAY_HEADROOM_GB` 1 (cars already run); too big -> shrunk, never below min(asked, `REPLAY_FLOOR` 300k) (a 3 GB headroom shrank caelid_11's resume to 100k with 2.2 GB free and it collapsed in 20 min) with a message; the size + GB is logged. caelid runs plateaued after ~2 h on a 300k replay (~4 min of driving); Kris has 16 GB and allows ~8 GB, so caelid uses 1.2M (~3 GB).
 - **Replay bits** (`BitObs`, `bit_cols`; 2026-12-23): the 0/1 surface one-hots (544 of 863 inputs) take 1 bit each in the shared
   replay, same values out: 600k experiences 2.1 -> 0.9 GB, +0.5 ms per update. A new on/off input can join `bit_cols`.

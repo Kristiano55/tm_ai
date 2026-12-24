@@ -984,12 +984,15 @@ class SharedReplay(Replay):
                   ("pm", (1,), np.float32)]
         fields += [("b", (cap, (nb + 7) // 8), np.uint8), ("b2", (cap, (nb + 7) // 8), np.uint8)] if nb else []
         self.cap, self.shms, self.names, self.owner = cap, [], {}, names is None
+        self.raw = {}                              # the arrays with one row per experience (save / load)
         for f, shape, dt in fields:
             size = max(1, int(np.prod(shape)) * np.dtype(dt).itemsize)
             shm = shared_memory.SharedMemory(create=True, size=size) if self.owner else _attach(names[f])
             self.shms.append(shm)
             self.names[f] = shm.name
             setattr(self, f, np.ndarray(shape, dt, buffer=shm.buf))
+            if f not in ("ctr", "pm"):
+                self.raw[f] = getattr(self, f)
         if self.owner:
             self.ctr[:] = 0
             self.pm[:] = 1.0
@@ -999,8 +1002,63 @@ class SharedReplay(Replay):
     i = property(lambda self: int(self.ctr[0]), lambda self, v: self.ctr.__setitem__(0, v))
     n = property(lambda self: int(self.ctr[1]), lambda self, v: self.ctr.__setitem__(1, v))
 
+    PIECE = 64 << 20                               # bytes per read / write
+
+    def pieces(self, x, a, b):
+        """Rows a..b of x in pieces, feeding the freeze guard."""
+        step = max(1, self.PIECE // x.strides[0])
+        for j in range(a, b, step):
+            T.watchdog()
+            yield x[j:min(j + step, b)]
+
+    def save(self, path, meta):
+        """All experiences into one file, the oldest first, straight from the shared memory (no extra RAM). First line = json
+        header: meta (what must be the same to load it, + "steps"), number of rows, row layout, highest priority."""
+        n, i, tmp = self.n, self.i if self.n == self.cap else 0, Path(f"{path}.tmp")       # i: the oldest row
+        rows = [[f, x.dtype.str, list(x.shape[1:])] for f, x in self.raw.items()]
+        try:
+            with open(tmp, "wb") as f:
+                f.write(json.dumps({"meta": dict(meta, rows=rows), "n": n, "pm": float(self.pm[0])}).encode() + b"\n")
+                for x in self.raw.values():
+                    for a, b in ((i, n), (0, i)):
+                        for part in self.pieces(x, a, b):
+                            f.write(part)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except BaseException:                      # disk full, Ctrl+C: no half file of 1-2 GB stays behind
+            tmp.unlink(missing_ok=True)
+            raise
+        return n
+
+    def load(self, path, meta):
+        """Fill this still empty memory from save()'s file: the newest experiences that fit. Returns how many; an error says
+        why it can't be used, and the memory stays empty (n is written last: the learner waits for it)."""
+        with open(path, "rb") as f:
+            h = json.loads(f.readline(1 << 20))
+            rows = [[k, x.dtype.str, list(x.shape[1:])] for k, x in self.raw.items()]
+            mine, old = json.loads(json.dumps(dict(meta, rows=rows))), h["meta"]
+            bad = [k for k in {**mine, **old} if k != "steps" and mine.get(k) != old.get(k)]
+            if bad:
+                raise ValueError("made with other settings: " + ", ".join(bad))
+            if abs(old["steps"] - mine["steps"]) > 300_000:
+                raise ValueError(f"saved at {old['steps']:,} steps, the network has {mine['steps']:,}")
+            n, at = int(h["n"]), f.tell()
+            if os.path.getsize(path) != at + n * sum(x.strides[0] for x in self.raw.values()):
+                raise ValueError("the file is not complete")
+            m = min(n, self.cap)
+            for x in self.raw.values():
+                f.seek(at + (n - m) * x.strides[0])
+                at += n * x.strides[0]
+                for part in self.pieces(x, 0, m):
+                    if f.readinto(part) != part.nbytes:
+                        raise ValueError("the file is not complete")
+        self.pm[0] = h["pm"]
+        self.i, self.n = m % self.cap, m
+        return m
+
     def close(self):
-        for f in ("o", "o2", "a", "r", "k", "end", "c", "ctr", "p", "pm", "b", "b2"):
+        for f in ("o", "o2", "a", "r", "k", "end", "c", "ctr", "p", "pm", "b", "b2", "raw"):
             setattr(self, f, None)
         shms, self.shms = self.shms, []            # idempotent: unlink exactly once
         for shm in shms:
@@ -1013,6 +1071,45 @@ class SharedReplay(Replay):
                     shm.unlink()
                 except Exception:
                     pass
+
+
+def replay_meta(cfg, run_dir, dim, n_act, steps):
+    """What makes old experiences useless when it changes (+ the step count). format: raise it when an input's meaning changes."""
+    return {"format": 1, "dim": dim, "bits": bit_cols(cfg), "nstep": N_STEP, "n_act": n_act, "ticks": cfg["ticks_per_step"],
+            "cut": bool(cfg.get("_iqn_cut")), "weights": T.run_rewards(run_dir) or {k: cfg.get(k) for k in cfgmod.WEIGHTS},
+            **{k: bool(cfg.get(k)) for k in ("_recall", "_surf2", "_grip", "_ghost_in")}, "steps": int(steps)}
+
+
+def save_memory(buf, run_dir, meta):
+    """Stop: the driving memory goes to replay.bin, so the next start learns on at once. File trouble costs only the file."""
+    t0, gb = time.time(), buf.n * sum(x.strides[0] for x in buf.raw.values()) / 1e9
+    try:
+        free = shutil.disk_usage(run_dir).free / 1e9
+        if free < gb + 5:
+            T.say(f"Driving memory not saved: it needs {gb:.1f} GB + 5 GB to spare, the disk has {free:.1f} GB free")
+            return
+        n = buf.save(run_dir / "replay.bin", meta)
+        T.say(f"Driving memory saved: {n:,} experiences ({gb:.2f} GB) in {time.time() - t0:.0f} s")
+    except Exception as e:
+        T.say(f"Driving memory not saved ({type(e).__name__}: {str(e)[:100]})")
+
+
+def load_memory(buf, run_dir, meta):
+    """Start: replay.bin of the last stop back into the memory. The file is deleted either way: it can never be out of date."""
+    f, t0 = run_dir / "replay.bin", time.time()
+    if not f.exists():
+        return
+    try:
+        if not meta["steps"]:
+            raise ValueError("this training starts from zero")
+        gb, n = f.stat().st_size / 1e9, buf.load(f, meta)
+        T.say(f"Driving memory of the last session loaded: {n:,} experiences ({gb:.2f} GB) in {time.time() - t0:.0f} s")
+    except Exception as e:
+        T.say(f"Driving memory of the last session not used ({str(e)[:150] or repr(e)}); collecting a new one")
+    try:
+        f.unlink()
+    except OSError as e:
+        T.say(f"Could not delete replay.bin ({str(e)[:80]})")
 
 
 def flat_size(net):
@@ -1715,6 +1812,7 @@ def train(cfg):
 
     refresh_act()
     steps0 = int(ctr[0])                    # dashboard speed: steps driven in this session only
+    load_memory(buf, run_dir, replay_meta(cfg, run_dir, dim, n_act, steps0))     # full = the learner ends its refill at once
 
     tester = inbox = busy = None
     tstat = ctx.RawArray("d", 2)            # tests done, seconds spent
@@ -2213,6 +2311,8 @@ def train(cfg):
         except Exception:
             pass
         pool.close()
+        if learner.exitcode == 0 and buf.n >= WARMUP and not (reason.startswith("out of memory") or T.is_low_memory(reason)):
+            save_memory(buf, run_dir, replay_meta(cfg, run_dir, dim, n_act, ctr[0]))     # exitcode 0: not killed above
         buf.close()
         try:
             import lossmap

@@ -604,6 +604,8 @@ def frozen_guard():
             stale = st.get("state") == "running" and 150 < now - hb < 1800 and (alive() or pid_alive(pid))
             why = str(st.get("reason", ""))
             crashed = st.get("state") == "stopped" and why.startswith("crashed") and now - hb < 600 and not alive()
+            if crashed and now - hb < 300 and pid_alive(pid):    # still writing its driving memory (IQN, up to 2 GB)
+                continue
             if not (froze or stale or crashed):
                 continue
             restarts[:] = [t for t in restarts if now - t < 3600] + [now]
@@ -709,8 +711,9 @@ def stop():
         return
     (rd / "STOP").write_text("stop")                       # graceful: saves the model first
     # hard stop if it hangs - only THIS process: a training started later must never be killed by this timer
+    # 300 s: after the last save IQN writes its driving memory (replay.bin, up to 2 GB; slow on a hard disk)
     if PROC["p"] is not None:                              # None = this dashboard didn't start it
-        threading.Timer(90, kill_proc, args=(PROC["p"],)).start()
+        threading.Timer(300, kill_proc, args=(PROC["p"],)).start()
 
 
 def open_folder(path):
