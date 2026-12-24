@@ -919,7 +919,8 @@ SharedReplay, learner/tester processes, mini-races, PER and the schedules of iqn
   in the main process. The end value of a search try, risk laps, a car's first step, warm start from PPO, iqn2, random32, growing mini-race: values from the
   main process as before. More driving per second at the same updates/s showed no clear gain on the 2D test tracks (the GPU is the limit).
   All cars read ONE shared copy of the weights (two blocks, the version says which is new): with a copy each, 4 car processes at once
-  needed 0.88 ms per pick, shared 0.67 (sandbox). On Kris's PC the picks take processor time from the learner: watch updates/s.
+  needed 0.88 ms per pick, shared 0.67 (sandbox). Kris's PC, 7 cars: before 1,139 steps/s + 37.4
+  updates/s; own copies 1,300-1,500 + 28-35 (the learner lost out; priorities / own cores for it didn't help); shared copy 1,767 + 37.2.
   A change to `IQNNet.prefer` / `ObsNorm` / canon must be made in npq.py too; tests/test_npq.py compares them.
 - Tests: tests/test_review_fixes2.py; **all tests: `python tests/run_all.py [name part ...]`** (each file in its own process, ~20 min).
 
