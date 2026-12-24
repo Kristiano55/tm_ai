@@ -185,9 +185,9 @@ def boot_z(net, tgt, x2, ret_tau=False):
     so the max over noisy estimates kept pushing values up; with 84 actions (iqn2_actions "analog") caelid_5's mean
     value went 19 -> 346 in 30 min (value loss 16 -> 141) while it drove at ~0.1 progress/step."""
     b = x2.shape[0]
-    a2 = net(x2, torch.rand(b, N_Q, device=x2.device)).mean(1).argmax(1)
+    a2 = net.prefer(x2, torch.rand(b, N_Q, device=x2.device)).argmax(1)
     tau2 = torch.rand(b, N_Q, device=x2.device)
-    zt = tgt(x2, tau2).gather(2, a2[:, None, None].expand(-1, N_Q, 1)).squeeze(2)
+    zt = tgt.taken(x2, tau2, a2)
     return (zt, tau2) if ret_tau else zt
 
 
@@ -214,6 +214,11 @@ def self_loss_clamp(tgt_z, tau2, sl):
 TAU_B = 0.01
 
 
+def grid_taus(k, lo=0.0, dev=None):
+    """[1, k]: the k fixed midpoints of [lo, 1]."""
+    return (lo + (1.0 - lo) * (torch.arange(k, device=dev, dtype=torch.float32) + 0.5) / k).unsqueeze(0)
+
+
 class IQNNet(nn.Module):
     """Classic IQN (dueling, flat advantage head) with the defaults. head "factored": the advantage of action
     k = steer * modes + mode is A_steer(steer) + A_mode(mode) + A_joint(k) on the shared hidden layer (A_joint's last
@@ -236,29 +241,48 @@ class IQNNet(nn.Module):
             nn.init.zeros_(self.adv[2].weight)        # the per-action part starts at 0: it only learns what the
             nn.init.zeros_(self.adv[2].bias)          # steering + throttle sum can't express
 
-    def advantage(self, z):
-        """A(k) for the flat head: adv(z). Factored: A_steer + A_mode + A_joint (see the class doc)."""
+    def advantage(self, ha):
+        """A(k) from the hidden layer. Factored: A_steer + A_mode + A_joint (see the class doc)."""
+        a = self.adv[2](ha)
         if self.head == "factored":
-            ha = self.adv[1](self.adv[0](z))
-            return (self.adv[2](ha) + self.adv_s(ha).repeat_interleave(self.nm, dim=1)
-                    + self.adv_m(ha).repeat(1, self.ns))
-        return self.adv(z)
+            a = a + self.adv_s(ha).repeat_interleave(self.nm, dim=1) + self.adv_m(ha).repeat(1, self.ns)
+        return a
+
+    def feat(self, x):
+        return self.body(self.norm(x))
+
+    def mix(self, x, taus):
+        """[B * N, hid]: the features at every outcome level. taus [B, N], or [1, N] = the same levels for every row."""
+        e = F.leaky_relu(self.phi(torch.cos(taus.unsqueeze(-1) * self.ipi)))
+        return (self.feat(x).unsqueeze(1) * e).reshape(len(x) * taus.shape[1], -1)
 
     def forward(self, x, taus):                       # x [B, n_in], taus [B, N] -> quantiles [B, N, A]
-        b, n = taus.shape
-        h = self.body(self.norm(x))
-        e = F.leaky_relu(self.phi(torch.cos(taus.unsqueeze(-1) * self.ipi)))
-        z = (h.unsqueeze(1) * e).reshape(b * n, -1)
-        a, v = self.advantage(z), self.val(z)
-        return (v + a - a.mean(1, keepdim=True)).view(b, n, -1)
+        z = self.mix(x, taus)
+        a, v = self.advantage(self.adv[1](self.adv[0](z))), self.val(z)
+        return (v + a - a.mean(1, keepdim=True)).view(len(x), taus.shape[1], -1)
+
+    def taken(self, x, taus, ac):
+        """forward(x, taus) at the action ac[i] of row i only -> [B, N]: same numbers, without the outputs of the others."""
+        z = self.mix(x, taus)
+        ha = self.adv[1](self.adv[0](z)).view(len(x), taus.shape[1], -1)
+        w = b = 0.0
+        for lin, k in ([(self.adv[2], ac)] if self.head != "factored" else
+                       [(self.adv[2], ac), (self.adv_s, ac // self.nm), (self.adv_m, ac % self.nm)]):
+            w = w + lin.weight[k] - lin.weight.mean(0)
+            b = b + lin.bias[k] - lin.bias.mean()
+        return self.val(z).view(len(x), -1) + torch.bmm(ha, w.unsqueeze(2)).squeeze(2) + b.unsqueeze(1)
+
+    def prefer(self, x, taus):
+        """forward(x, taus).mean(1) minus a number per row (the state's value): the same best action and gaps, half the work."""
+        ha = self.adv[1](self.adv[0](self.mix(x, taus)))
+        return self.advantage(ha.view(len(x), taus.shape[1], -1).mean(1))      # the last layers are linear: mean first
 
     def q(self, x, k=K_Q, lo=0.0, grid=False):
         """Mean over k random quantiles; lo > 0 = only the upper part of the outcome range (taus in [lo, 1]):
         the action whose good outcomes are best (risk-seeking, used on risk laps). grid=True: the k fixed
         midpoints of [lo, 1] instead (same for every row, no randomness: cheaper and repeatable for driving)."""
         if grid:
-            t = lo + (1.0 - lo) * (torch.arange(k, device=x.device, dtype=torch.float32) + 0.5) / k
-            return self(x, t.unsqueeze(0).expand(x.shape[0], k)).mean(1)
+            return self(x, grid_taus(k, lo, x.device)).mean(1)
         return self(x, lo + (1.0 - lo) * torch.rand(x.shape[0], k, device=x.device)).mean(1)
 
     def norm_part(self, x):
@@ -286,15 +310,9 @@ class IQN2Net(IQNNet):
     def norm_part(self, x):
         return torch.cat([x[:, :self.nf], x[:, -1:]], 1)
 
-    def forward(self, x, taus):
-        b, n = taus.shape
-        img = x[:, self.nf:self.nf + 2 * self.nc].reshape(b, 2, self.ch, self.cw)
-        h = self.body(torch.cat([self.norm(self.norm_part(x)), self.conv(img)], 1))
-        e = F.leaky_relu(self.phi(torch.cos(taus.unsqueeze(-1) * self.ipi)))
-        z = (h.unsqueeze(1) * e).reshape(b * n, -1)
-        a = self.advantage(z)                         # factored: every lap step teaches its steering + throttle
-        v = self.val(z)
-        return (v + a - a.mean(1, keepdim=True)).view(b, n, -1)
+    def feat(self, x):
+        img = x[:, self.nf:self.nf + 2 * self.nc].reshape(len(x), 2, self.ch, self.cw)
+        return self.body(torch.cat([self.norm(self.norm_part(x)), self.conv(img)], 1))
 
 
 def make_net(spec, n_in, n_act):
@@ -727,9 +745,10 @@ def act_tau_mode(cfg):
 
 
 def _act_q(net, x, lo, tau_mode):
+    """[B, actions]: which action is better and by how much, not what the state is worth (that costs as much again)."""
     if tau_mode == "random32":
         return net.q(x, lo=lo)
-    return net.q(x, k=ACT_GRID, lo=lo, grid=True)
+    return net.prefer(x, grid_taus(ACT_GRID, lo, x.device))
 
 
 BURST_MAX_EPS = 0.2  # line bursts start once exploration is down to this (early runs: plain random gas-heavy actions)
@@ -1283,8 +1302,7 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
             slw = self_loss_clamp(tgt_z, tau2.float(), st["sl"])
     taus = torch.rand(BATCH, N_Q, device=dev)
     with torch.autocast("cuda", dtype=torch.float16, enabled=amp):
-        zq = net(x, taus)
-    z = zq.float().gather(2, ac_t[:, None, None].expand(-1, N_Q, 1)).squeeze(2)
+        z = net.taken(x, taus, ac_t).float()
     sample_loss, td = quantile_loss(tgt_z, z, taus)
     if ls:
         sample_loss = sample_loss * slw
@@ -2077,13 +2095,15 @@ def train(cfg):
             cur_ng[i] = n_
         return out
 
-    def search_qfn(obs_b):
+    def search_qfn(obs_b, value=True):
+        """value: what the end of a try is worth; else only which action is better (picks)."""
         with torch.no_grad():
-            return _act_q(act, torch.from_numpy(with_tau(obs_b, act_frac(cfg, int(ctr[0])))), 0.0, tau_mode).numpy()
+            x = torch.from_numpy(with_tau(obs_b, act_frac(cfg, int(ctr[0]))))
+            return (act.q(x, k=ACT_GRID, grid=True) if value and tau_mode != "random32" else _act_q(act, x, 0.0, tau_mode)).numpy()
 
     def search_step(ents, rows):
         """Search cars' replies (i, nobs, r, done, info) -> their next message (one batched q forward)."""
-        q = search_qfn(np.stack([e[1] for e in ents]))
+        q = search_qfn(np.stack([e[1] for e in ents]), value=False)
         h_mr = mr_len(cfg, int(ctr[0]))[0]
         for (i, nobs, r, done, info), qi in zip(ents, q):
             if info.get("end") == "car restarted":

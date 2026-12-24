@@ -85,7 +85,7 @@ def train():
     env = dict(os.environ, PYTHONPATH=str(REPO / "tests"), TMAI_IQN_WARMUP="3000", PYTHONIOENCODING="utf-8")
 
     def run(**kw):
-        (tmp / "config.json").write_text(json.dumps(dict({"algo": "iqn", "envs": 3, "test_every_laps": 3, "time_limit_min": 1,
+        (tmp / "config.json").write_text(json.dumps(dict({"algo": "iqn", "envs": 3, "test_every_laps": 3, "time_limit_min": 2,
                                                           "iqn_resume_fill": 3000}, **kw)))
         p = subprocess.run([sys.executable, "-u", "tm_ai.py", "train"], cwd=tmp, env=env, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=400)

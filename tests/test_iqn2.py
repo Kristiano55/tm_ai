@@ -116,7 +116,7 @@ def train_iqn2_smoke():
     for f in REPO.glob("*.py"):
         shutil.copy(f, d)
     (d / "config.json").write_text(json.dumps({"map": "x", "run": "s", "envs": 2, "test_every_laps": 3,
-                                               "time_limit_min": 1, "algo": "iqn2", "iqn_buffer": 20000,
+                                               "time_limit_min": 2, "algo": "iqn2", "iqn_buffer": 20000,
                                                "discord_webhook": "https://example.invalid/hook-SECRET1",
                                                "github_token": "ghp_SECRET2"}))
     env = dict(os.environ, PYTHONPATH=str(REPO / "tests"), TMAI_IQN_WARMUP="2000", TMAI_PROF_S="20")
@@ -614,6 +614,12 @@ def double_q_target():
         def forward(self, x, taus):
             b, n = taus.shape
             return self.vals.expand(b, n, -1) + self.noise * torch.randn(b, n, len(self.vals))
+
+        def prefer(self, x, taus):
+            return self(x, taus).mean(1)
+
+        def taken(self, x, taus, ac):
+            return self(x, taus)[torch.arange(len(ac)), :, ac]
     x2 = torch.zeros(4, 3)
     z = iqn.boot_z(Fixed([5.0, 1.0, 0.0]), Fixed([2.0, 9.0, 0.0]), x2)
     assert z.shape == (4, iqn.N_Q) and torch.allclose(z, torch.full_like(z, 2.0)), z   # net picks 0, tgt values it

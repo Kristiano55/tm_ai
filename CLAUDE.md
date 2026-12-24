@@ -896,6 +896,9 @@ SharedReplay, learner/tester processes, mini-races, PER and the schedules of iqn
   restarted like a frozen one (same 5 per hour); "next champion test in" counts laps since the last test over restarts; keeps only the
   last 2000 finished laps in memory.
 - Speed: watchdog re-arms once per second, `_cross` instead of np.cross, `_branch_copy`: Python per car step 3.2 -> 1.4 ms (sandbox).
+- **Only the needed outputs of the network** (`IQNNet.prefer` for picks, `IQNNet.taken` for the learner; same numbers up to float
+  rounding): the value of a state doesn't change which action is best, and the learner needs one action of 164. Picks 2.1 -> 1.0 ms
+  (the main process was 86 % busy, mostly with this), learner ~20 % fewer FLOPs (updates/s on the GTX 1650 not measured yet).
 - Tests: tests/test_review_fixes2.py; **all tests: `python tests/run_all.py [name part ...]`** (each file in its own process, ~20 min).
 
 ## Testing (no game needed)

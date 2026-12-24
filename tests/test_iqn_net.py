@@ -71,10 +71,10 @@ def test_fresh_factored_advantage_is_steer_plus_mode():
     z = torch.randn(6, 512)
     ha = net.adv[1](net.adv[0](z))
     want = net.adv_s(ha).repeat_interleave(4, dim=1) + net.adv_m(ha).repeat(1, 41)
-    assert torch.allclose(net.advantage(z), want, atol=1e-6)
+    assert torch.allclose(net.advantage(ha), want, atol=1e-6)
     # action k = steer * 4 + mode
     k = 4 * 7 + 2
-    assert torch.allclose(net.advantage(z)[:, k], net.adv_s(ha)[:, 7] + net.adv_m(ha)[:, 2], atol=1e-6)
+    assert torch.allclose(net.advantage(ha)[:, k], net.adv_s(ha)[:, 7] + net.adv_m(ha)[:, 2], atol=1e-6)
 
 
 def test_layout_new_run_wide_and_classic():

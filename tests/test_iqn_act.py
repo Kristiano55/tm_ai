@@ -96,6 +96,21 @@ def test_choose_greedy_is_grid_argmax():
     assert np.array_equal(out_r, exp), (out_r, exp)
 
 
+def test_short_ways_give_the_same_numbers():
+    """prefer = forward without the state's value, taken = forward at one action (also its gradient)."""
+    for spec in (None, WIDE):
+        net, x = net_and_x(spec, batch=64)
+        torch.nn.init.normal_(net.adv[2].weight, std=0.02)
+        taus, ac = torch.rand(64, 8), torch.randint(0, N_ACT, (64,))
+        q, p = net(x, taus).mean(1), net.prefer(x, taus)
+        d = q - p
+        assert (d - d.mean(1, keepdim=True)).abs().max() < 1e-5 and torch.equal(q.argmax(1), p.argmax(1))
+        want, got = net(x, taus).gather(2, ac[:, None, None].expand(-1, 8, 1)).squeeze(2), net.taken(x, taus, ac)
+        assert torch.allclose(want, got, atol=1e-5), (want - got).abs().max()
+        g = [torch.autograd.grad((y ** 2).sum(), list(net.parameters())) for y in (want, got)]
+        assert all(torch.allclose(a, b, atol=1e-3, rtol=1e-3) for a, b in zip(*g)), max((a - b).abs().max() for a, b in zip(*g))
+
+
 def timing(label, fn, n=200):
     fn()
     t0 = time.perf_counter()
@@ -113,6 +128,8 @@ def test_timing_printed():
         with torch.no_grad():
             timing(f"{name} random32 q(batch 8)", lambda: net.q(x))
             timing(f"{name} grid8 q(batch 8)", lambda: net.q(x, k=iqn.ACT_GRID, grid=True))
+            timing(f"{name} grid8 picks (batch 8)", lambda: iqn._act_q(net, x, 0.0, 'grid8'))
+            timing(f"{name} grid8 picks (batch 2)", lambda: iqn._act_q(net, x[:2], 0.0, 'grid8'))
 
 
 if __name__ == "__main__":
