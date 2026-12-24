@@ -117,7 +117,8 @@ def inputs_text(d, seed):
             raise EOFError
         pos += n
         return bits >> (pos - n) & (1 << n) - 1
-    out, kind, was = [f"0 seed {seed}"], 0, {"steer": 0, "accel": 0, "brake": 0}
+    out, kind, was = [f"0 seed {seed}"], 0, {"steer": "0", "accel": 0, "brake": 0}
+    st, key, s, a, b = 0, 5, 0, 0, 0                # key: action key 1-5 = at most 20-100 % steering (5 = none)
     try:
         for i in range(ticks):
             ms = i * 10 + offset
@@ -125,8 +126,11 @@ def inputs_text(d, seed):
                 if read(1):
                     read(2)                         # only the horn
                 else:
-                    st = read(34)
+                    st, old = read(34), st
                     kind = st & 15
+                    for k in range(1, 6):           # a new press; the same key again switches it off
+                        if (st & ~old) >> (13 + 2 * k) & 1:
+                            key = 5 if k == key else k
                     if kind in (12, 13):
                         raise ValueError("steering finer than TICK's steps")
                     out += [f"{ms} {k}" for bit, k in ((31, "respawn"), (33, "srespawn")) if st >> bit & 1]
@@ -137,10 +141,12 @@ def inputs_text(d, seed):
                     read(8)
                     continue
                 s, a, b = read(8), read(1), read(1)
-                for k, v in (("accel", a), ("brake", b), ("steer", s - 256 if s > 127 else s)):
-                    if v != was[k]:
-                        was[k] = v
-                        out.append(f"{ms} {k} {v}")
+                s -= 256 * (s > 127)
+            # a changed limit counts at once, also while a steering key is held; TICK reads "steer 0.4" as 40 %
+            for k, v in (("accel", a), ("brake", b), ("steer", f"{s / 127 * key / 5:.6f}" if s and key < 5 else str(s))):
+                if v != was[k]:
+                    was[k] = v
+                    out.append(f"{ms} {k} {v}")
     except EOFError:                                # the game leaves the last unchanged ticks out
         pass
     return "\n".join(out) + "\n"
@@ -172,27 +178,34 @@ def map_info(mid):
     return r[0]
 
 
-def world_record(uid, ask):
-    """(name, ms, download) of the online world record from trackmania.io, None when not available."""
+def world_record(m, ask):
+    """(name, ms, download) of the online world record, None when not available: from trackmania.io, or without a contact
+    from the leaderboard copy on Trackmania Exchange (a few days old at times)."""
     who = CONTACT.read_text(encoding="utf-8").strip() if CONTACT.exists() else ""
     if not who:
-        print("\nThe real world record is on trackmania.io. That site requires a contact with every request, so it can\n"
+        print("\nThe newest world record is on trackmania.io. That site requires a contact with every request, so it can\n"
               "reach you if something goes wrong. What you type is sent to trackmania.io only, and kept in\n"
               f"{CONTACT}")
-        who = ask("Your Discord name (Enter = skip, use the best replay on Trackmania Exchange): ").strip()
+        who = ask("Your Discord name (Enter = skip, use Trackmania Exchange's copy of the leaderboard): ").strip()
         who = "".join(c for c in who if 32 <= ord(c) < 127)[:80]
-        if not who:
-            return None
-        CONTACT.parent.mkdir(exist_ok=True)
-        CONTACT.write_text(who, encoding="utf-8")
+        if who:
+            CONTACT.parent.mkdir(exist_ok=True)
+            CONTACT.write_text(who, encoding="utf-8")
     ua = f"tm_ai new_map (downloads the record ghost of one map to train an AI on it; contact: {who})"
     try:
-        top = (json.loads(get(f"{TMIO}/api/leaderboard/map/{uid}?offset=0&length=1", ua)).get("tops") or [None])[0]
-        if top and str(top.get("url", "")).startswith("/api/"):
-            return top["player"]["name"], int(top["time"]), lambda: get(TMIO + top["url"], ua)
-        print("trackmania.io has no record for this map.")
+        if who:
+            top = (json.loads(get(f"{TMIO}/api/leaderboard/map/{m['MapUid']}?offset=0&length=1", ua)).get("tops") or [None])[0]
+            if top and str(top.get("url", "")).startswith("/api/"):
+                return top["player"]["name"], int(top["time"]), lambda: get(TMIO + top["url"], ua)
     except (ConnectionError, ValueError, KeyError, TypeError) as e:
         print(f"Could not get the world record from trackmania.io ({str(e)[:120]}).")
+    try:
+        r = json.loads(get(f"{TMX}/api/maps/getonlinerecords?mapId={m['MapId']}&count=1&fields="))["Results"]
+        if r:
+            return r[0]["DisplayName"], int(r[0]["RecordTime"]), lambda: get(f"{TMX}/getonlinerecord/{r[0]['RecordId']}")
+        print("No online record found for this map.")
+    except (ConnectionError, ValueError, KeyError, TypeError) as e:
+        print(f"Could not get the online records from Trackmania Exchange ({str(e)[:120]}).")
     return None
 
 
@@ -337,7 +350,7 @@ def setup(text, ask=input):
                 or old.get(m["MapUid"])
             if e:
                 print(f"You already have this map with a record of {e['pb_seconds']:.3f} s.")
-            wr = world_record(m["MapUid"], ask)
+            wr = world_record(m, ask)
             if not e or wr and wr[1] < round(e["pb_seconds"] * 1000):
                 new = fetch(cfg, m, wr)
                 if not e:

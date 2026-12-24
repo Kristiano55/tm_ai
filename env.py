@@ -788,8 +788,8 @@ class TMEnv(gym.Env):
                 i += 1
             for a in win:
                 kind = str(getattr(a.kind, "name", a.kind)).lower()            # tickgym: InputActionKind.STEER
-                if kind == "steer":
-                    rsteer = float(a.value) / 127.0
+                if kind.endswith("steer"):                                      # float_steer: a fraction (action keys)
+                    rsteer = float(a.value) / 127.0 if kind == "steer" else float(a.steering)
                 else:
                     on[kind[:5]] = bool(a.value)                               # "accel...", "brake"
             t = self.g.step(self.ticks, win)
