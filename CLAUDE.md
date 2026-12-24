@@ -710,7 +710,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   forward per poll for search rows (`search_step`); try rows -> `tpend[i]`, flushed per try (lap end -> end code, else
   0 bootstrapping); real windows flushed at each branch; dedupe of first (obs, action) over the last 2 branches
   (5 at 3 s: lookahead / 0.5 s - 1);
-  branch/restore replies not counted in steps. Search cars: no greedy / risk laps / spawn control, laps logged with
+  branch/restore replies not counted in steps. The main process's "collect" time is ~90 % the network pass for
+  these cars (`Search.needs_q` skips the ~14 % of replies whose action is fixed already), the rest ~0.04 ms per step. Search cars: no greedy / risk laps / spawn control, laps logged with
   `search: 1` but skipped by guard / tracker / stuckw / ramp; PPO warm start = normal driving. 5-min line "search: B
   branches, winners greedy / kept / offset %, +gap over greedy; search laps N". Search cars drive ~25x fewer real
   laps (expected; 1 + tries x lookahead / 0.5 s). Champion tests / Play unchanged. Test: `python tests/test_search_train.py [--corner]`.

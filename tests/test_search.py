@@ -144,6 +144,25 @@ s.st[0].update(ph="tries", sent="try")
 s.reset(0)
 assert s.kind(0) == "real" and s.next(0, o, QROW, 0, False, {}, None, None, 10) == GREEDY
 
+# needs_q: a reply it calls needless may get no values at all -> the same messages, over kept tries, lap ends and a restart
+a, b, car, rng = make(), make(), Car(T=37), np.random.default_rng(3)
+obs, r, done, info, skipped = car.obs(), 0.0, False, {}, 0
+for n in range(4000):
+    if n % 701 == 700:
+        car.trial, done, info = False, True, {"end": "car restarted", "TimeLimit.truncated": True}
+        car.reset()
+        obs = car.obs()
+    q, need = rng.normal(size=L * M), b.needs_q(0, done, info)
+    if info.get("end") == "car restarted":             # as in iqn.search_step
+        a.reset(0), b.reset(0)
+        done = False
+    end = (n // 37) % 3 if done else None
+    m1, m2 = [x.next(0, obs, y, r, done, info, lambda o: np.zeros((len(o), L * M)), end, 10) for x, y in ((a, q), (b, q if need else None))]
+    assert m1 == m2 and a.ng(0) == b.ng(0) and a.try_ended(0) == b.try_ended(0), (n, m1, m2)
+    skipped += not need
+    obs, r, done, info = car.handle(m1)
+assert skipped > 400 and a.stats()["kept"] == b.stats()["kept"] > 0, skipped
+
 # lookahead setting: default = the old constant 1.5 s, clamped to 1..5 as float
 v = lambda x: cfgmod.coerce({"iqn_search_s": x})["iqn_search_s"]
 assert cfgmod.coerce({})["iqn_search_s"] == 1.5 and [v(x) for x in (0, "3", 99)] == [1.0, 3.0, 5.0]

@@ -8,6 +8,7 @@ Caller, per reply of search car i:
   1. kind = s.kind(i): "real" (normal step: collect as usual), "try" (trial step: collect into the try buffer),
      "skip" (branch / restore reply: no collect, no step count).
   2. msg = s.next(i, obs, q_row, r, done, info, qfn, end, h_mr); end = iqn.end_code(info) if done else None.
+     q_row may be None when s.needs_q(i, done, info) is False.
      msg is an int flat action k (send act_index(k)) or a dict; for {"commit": k} send {"commit": act_index(k)}.
   3. s.try_ended(i): True if this reply ended a try (H steps or lap end): flush the try buffer (lap end -> end code,
      else end 0 bootstrapping from obs). s.ng(i) = n-step cut flag of the action just sent.
@@ -41,6 +42,17 @@ class Search:
 
     def try_ended(self, i):
         return self.st[i]["ended"]
+
+    def needs_q(self, i, done, info):
+        """False: next() won't look at the action values of this reply (a replayed action, the end of a try): ~14 % of them."""
+        st = self.st[i]
+        first = st["sent"] == "skip"                   # the reply before a try's first action
+        if st["ph"] == "drive" or info.get("end") == "car restarted" or (done and st["sent"] == "real"):
+            return True
+        if st["ph"] == "commit" or st["t"] >= len(st["specs"]) or (not first and (done or len(st["rs"]) + 1 >= self.h)):
+            return False
+        kept = st["specs"][st["t"]][1]
+        return kept is None or (0 if first else len(st["acts"])) >= len(kept)
 
     def stats(self):
         out, self._s = getattr(self, "_s", None), dict.fromkeys(("branches",) + KINDS, 0) | {"gap": 0.0}
