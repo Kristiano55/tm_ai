@@ -689,10 +689,17 @@ def target_check_on(cfg):
 
 
 def promote_ok(n_fin, n_tries, cfg):
-    """Repeatable champions: a test may only be promoted if at least promote_min_finish of its tries finished."""
+    """Reliable target: a test may only move the target line + network if at least promote_min_finish of its tries finished."""
     if n_tries <= 0:
         return False
     return n_fin >= float((cfg or {}).get("promote_min_finish", 0.5)) * n_tries
+
+
+def target_ms(run_dir):
+    """Time of the test lap behind the target (champ_trace, own line, champion network). The champion itself can be faster:
+    a lap from a test with too few finished tries is the champion, but no target."""
+    b = read_json(Path(run_dir) / "best.json")
+    return b.get("target_ms", b.get("champion_ms"))
 
 
 def promote_margin_note(ms, champ, cfg):
@@ -734,8 +741,7 @@ def save_good_target(run_dir):
         for n in TARGET_FILES:
             if (run_dir / n).exists():
                 shutil.copy2(run_dir / n, tmp / n)
-        write_json(tmp / "meta.json", {"champ_ms": read_json(run_dir / "best.json").get("champion_ms"),
-                                       "t": time.time()})
+        write_json(tmp / "meta.json", {"champ_ms": target_ms(run_dir), "t": time.time()})
         shutil.rmtree(old, ignore_errors=True)
         if dst.exists():
             os.replace(dst, old)
@@ -757,7 +763,7 @@ def restore_target(run_dir, why, log=None):
             return False
         good = read_json(src / "meta.json").get("champ_ms")
         chk = read_json(run_dir / "target_check.json")
-        bad = chk.get("champ_ms") or read_json(run_dir / "best.json").get("champion_ms")
+        bad = chk.get("champ_ms") or target_ms(run_dir)
         for n in TARGET_FILES:
             if (src / n).exists():
                 tmp = run_dir / (n + ".restore.tmp")
@@ -832,7 +838,7 @@ def build_own_line(run_dir):
         tr = np.load(run_dir / "champ_trace.npy")
     except (OSError, ValueError):
         return None
-    ms = read_json(run_dir / "best.json").get("champion_ms")
+    ms = target_ms(run_dir)
     if tr.ndim != 2 or len(tr) < 10 or not ms or _target_blocked(run_dir, ms):
         return None
     line = make_line(tr[:, :3])
@@ -856,7 +862,7 @@ def own_line_update(cfg, run_dir, log=None, rolled=False, test_ms=None):
     st = read_json(f)
     if not cfg.get("pb_file") or not (run_dir / "pb_trace.npy").exists():
         return False
-    champ, pb = read_json(run_dir / "best.json").get("champion_ms"), pb_ms_of(cfg, run_dir)
+    champ, pb = target_ms(run_dir), pb_ms_of(cfg, run_dir)
     want = bool(lim > 0 and champ and pb and champ <= pb + lim and (run_dir / "champ_trace.npy").exists())
     if st.get("on") and (not want or (rolled and (test_ms is None or test_ms > pb + lim))):
         write_json(f, {"on": False, "blocked_champ": champ, "t": time.time()})

@@ -4,6 +4,7 @@ import contextlib
 import io
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +13,8 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
 
 import common  # noqa: E402
+import config  # noqa: E402
+import rewards  # noqa: E402
 
 FAILS = []
 
@@ -54,6 +57,67 @@ def fin(ms):
 
 def fail(ms):
     return {"info": {"finished": False, "race_ms": None}}
+
+
+class Env:
+    """Just what rewards.champion_test needs: each drive() leaves a lap of `ms` behind."""
+    guide, ticks, hist, acts = False, 5, [], []
+    g = types.SimpleNamespace(export=None)
+
+    def _load_line(self):
+        pass
+
+    def _offer_profile(self, ms):
+        pass
+
+
+def one_test(d, laps, cfg=None):
+    """One champion test; laps = race ms per try (None = crashed). Returns (event, network saved?, what it printed)."""
+    env, it, ev, saved = Env(), iter(laps), {}, []
+
+    def drive(seed):
+        ms = next(it)
+        env.hist, env.acts = [[0.0, 0.0, 10.0 * i, 5.0 * i, float(ms or 0)] for i in range(12)], [[ms or 0]]
+        env.g.export = lambda: types.SimpleNamespace(finish_ms=ms, actions=[])
+        return {"finished": ms is not None, "race_ms": ms, "cp": 0, "end": None if ms else "stuck"}
+
+    _, out = quiet(rewards.champion_test, env, {**config.DEFAULTS, **(cfg or {})}, d, drive, len(laps), lambda: saved.append(1),
+                   lambda **k: ev.update(k) if k["k"] == "test" else None, {"bad": 0, "tests": 0, "warned": False})
+    return ev, bool(saved), out
+
+
+def champion_and_target(tmp):
+    """A faster test is always the champion; line + network only follow a test with enough finished tries."""
+    d = tmp / "champ"
+    d.mkdir()
+    lap = lambda: float(np.load(d / "champ_trace.npy")[0, 4])
+    ev, net, _ = one_test(d, [35066, None, None])
+    check("first finish: champion and target", ev["promoted"] and net and lap() == 35066)
+    ev, net, out = one_test(d, [34375, None, None])
+    best = common.read_json(d / "best.json")
+    check("faster with 1 of 3 finished: champion, target stays", ev["promoted"] and ev["champ_ms"] == 34375 and not net
+          and lap() == 35066 and best["champion_ms"] == 34375 and best["target_ms"] == 35066
+          and common.read_json(d / "champion_actions.json")["ms"] == 34375 and "the target line stays" in out, f"{ev} {best} {out}")
+    ev, net, out = one_test(d, [34700, 34800, None])
+    check("reliable, slower than that lap but faster than the target: target only", not ev["promoted"] and net and lap() == 34700
+          and ev["champ_ms"] == 34375 and common.target_ms(d) == 34700 and "new target line" in out, f"{ev} {out}")
+    ev, net, _ = one_test(d, [34000, 34100, 34050])
+    check("faster and reliable: both", ev["promoted"] and net and lap() == 34000 and common.target_ms(d) == 34000)
+    ev, net, _ = one_test(d, [34200, 34300, 34250])
+    check("slower: neither", not ev["promoted"] and not net and lap() == 34000)
+    common.write_json(d / "best.json", {"champion_ms": 34000})            # a run from before target_ms
+    ev, net, _ = one_test(d, [33900, 33950, None])
+    check("run from before: both", ev["promoted"] and net and common.target_ms(d) == 33900)
+    r = {"rollback_after": 1, "rollback_margin_s": 1.0}
+    one_test(d, [31000, None, None])                                        # a lucky lap, 2.9 s faster
+    (d / "net").write_text("x")
+    env_st = {"bad": 0, "tests": 0, "warned": False}
+    env, laps = Env(), iter([34000])
+    env.g.export = lambda: types.SimpleNamespace(finish_ms=34000, actions=[])
+    env.hist = [[0.0, 0.0, 10.0 * i, 5.0 * i, 0.0] for i in range(12)]
+    quiet(rewards.champion_test, env, {**config.DEFAULTS, **r}, d, lambda s: {"finished": True, "race_ms": next(laps)}, 1, lambda: None,
+          lambda **k: None, env_st, 0, d / "net")
+    check("a normal test after a lucky champion is not a bad test", env_st["bad"] == 0 and not (d / "ROLLBACK").exists())
 
 
 def main():
@@ -146,7 +210,9 @@ def main():
         check("target_check False -> no target_good", not (q / "target_good").exists())
         check("target_check default is on", common.target_check_on({}) is True)
 
-        # 6. repeatable champions: promotion needs promote_min_finish of the tries
+        champion_and_target(tmp)
+
+        # 6. a reliable target needs promote_min_finish of the tries
         check("2 of 8 finished is not promotable", common.promote_ok(2, 8, {}) is False)
         check("4 of 8 finished is promotable (default 0.5)", common.promote_ok(4, 8, {}) is True)
         check("1 of 1 finished is promotable", common.promote_ok(1, 1, {}) is True)

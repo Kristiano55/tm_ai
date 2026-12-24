@@ -101,7 +101,7 @@ class CollapseGuard:
                 restored = bool(restore(self.run_dir, why, self.log))
             except Exception as e:                       # the guard never stops training
                 common.say(f"Collapse guard: restoring the target line failed ({str(e)[:80]})")
-        champ = common.read_json(self.run_dir / "best.json").get("champion_ms")
+        champ = common.target_ms(self.run_dir)
         has_champ = (self.run_dir / "champion.pt").exists() or (self.run_dir / "champion.zip").exists()
         rolled = False
         if has_champ:

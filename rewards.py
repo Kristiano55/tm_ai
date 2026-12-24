@@ -120,7 +120,8 @@ def champion_ghost(env, run_dir, ms, log=None):
 
 def champion_test(env, cfg, run_dir, drive, n_tries, save, log, st, lap_n=0, back=None):
     """One champion test, the same rules for PPO and IQN: the best of n_tries laps (drive(None) = no random actions, then
-    drive(seed)) becomes the champion when it is faster (save() writes the network), then line, ghost and target checks follow.
+    drive(seed)) becomes the champion when it is faster. The target (save() = the network file, line, ghost, target check) only
+    moves to the fastest lap of a test with enough finished tries (promote_ok); best.json target_ms = its time.
     st = {"bad", "tests", "warned"} of the test process; back = the champion's network file when bad tests may roll back to it.
     True = an old target line was put back: open the test gym again."""
     run_dir, tries = Path(run_dir), []
@@ -137,27 +138,34 @@ def champion_test(env, cfg, run_dir, drive, n_tries, save, log, st, lap_n=0, bac
     best_file, line_file, line_meta = run_dir / "best.json", run_dir / "centerline.npy", run_dir / "centerline.json"
     best = read_json(best_file)
     champ = best.get("champion_ms")
-    promoted = rolled = reverted = False
+    target = best.get("target_ms", champ)
+    rolled = reverted = False
     better = bool(fin and (champ is None or ms < champ))
-    refused = better and champ is not None and not promote_ok(n_fin, len(tries), cfg)      # the first champion always counts
-    short = promote_margin_note(ms, champ, cfg) if better and not refused else ""          # within the margin
+    short = promote_margin_note(ms, champ, cfg) if better else ""                          # within the margin
+    promoted = better and not short
+    solid = bool(fin and (target is None or ms < target and promote_ok(n_fin, len(tries), cfg)     # the first lap always counts
+                          and not promote_margin_note(ms, target, cfg)))
     if fin:
         best.setdefault("first_test_ms", ms)
-    if better and not refused and not short:
-        promoted, st["bad"] = True, 0
-        target_promote_begin(run_dir, cfg, ms)            # proven target saved BEFORE anything is overwritten
-        best["champion_ms"], best["champion_seed"] = ms, tr["seed"]
-        champ = ms
-        save()
-        InputText.write(str(run_dir / "champion.txt"), rec.actions)
+    if promoted or solid:
+        st["bad"] = 0
+        if solid:
+            target_promote_begin(run_dir, cfg, ms)        # proven target saved BEFORE anything is overwritten
+            save()
+        best["target_ms"] = ms if solid else target
+        if promoted:
+            best["champion_ms"], best["champion_seed"] = ms, tr["seed"]
+            champ = ms
+            InputText.write(str(run_dir / "champion.txt"), rec.actions)
         write_json(best_file, best)                       # best.json first: the ghost / own line read it
-        save_npy(run_dir / "champ_trace.npy", np.asarray(ltr["hist"], dtype=np.float64))
+        if solid:
+            save_npy(run_dir / "champ_trace.npy", np.asarray(ltr["hist"], dtype=np.float64))
     elif not fin and info.get("end") == "timeout":        # the lap limit is too short, not a bad driver
         if not st["warned"]:
             st["warned"] = True
             say(f"Champion test hit the lap time limit (max_lap_seconds {cfg['max_lap_seconds']} s): not counted "
                 "for rollback. Raise 'Max lap (s)' to at least 1.3 x the champion / PB time.")
-    elif champ is not None and (not fin or ms > champ + cfg["rollback_margin_s"] * 1000):
+    elif champ is not None and (not fin or ms > target + cfg["rollback_margin_s"] * 1000):
         st["bad"] += 1
         if back and st["bad"] >= cfg["rollback_after"] and Path(back).exists():
             (run_dir / "ROLLBACK").write_text("1")
@@ -167,12 +175,12 @@ def champion_test(env, cfg, run_dir, drive, n_tries, save, log, st, lap_n=0, bac
     ca = run_dir / "champion_actions.json"
     if fin and (promoted or not ca.exists()):             # route for the mid-track starts
         write_json(ca, {"ms": ms, "acts": tr["acts"], "ticks": env.ticks})
-    if not promoted and target_check_on(cfg) and (run_dir / "target_check.json").exists():
+    if not solid and target_check_on(cfg) and (run_dir / "target_check.json").exists():
         reverted = target_check_update(run_dir, fin, log) == "reverted"        # a pending new target is checked
     if fin and not (run_dir / "champ_trace.npy").exists():
         save_npy(run_dir / "champ_trace.npy", np.asarray(ltr["hist"], dtype=np.float64))
     line_ms = read_json(line_meta).get("ms") or best.get("first_test_ms")      # old runs: line from the first test
-    refresh = (not env.guide and not own_on(run_dir) and cfg["line_refresh_s"] and promoted and line_ms
+    refresh = (not env.guide and not own_on(run_dir) and cfg["line_refresh_s"] and solid and line_ms
                and ms <= line_ms - cfg["line_refresh_s"] * 1000)               # PB guide / own line: champion_ghost builds it
     if fin and not reverted and (not line_file.exists() or refresh or read_json(line_meta).get("frontier")):
         save_npy(line_file, make_line(np.asarray(ltr["hist"])[:, :3]))
@@ -181,18 +189,19 @@ def champion_test(env, cfg, run_dir, drive, n_tries, save, log, st, lap_n=0, bac
         env._load_line()
         write_json(line_meta, {"ms": ms, "t": time.time()})
         say(f"Reference line + ghost from the {ms / 1000:.3f} s champion lap")
-    if fin and not reverted and (promoted or not (run_dir / "profile.npy").exists()):      # ghost: champion only
+    if fin and not reverted and (solid or not (run_dir / "profile.npy").exists()):      # ghost: reliable tests only
         champion_ghost(env, run_dir, ms, log)
     own_line_update(cfg, run_dir, log, rolled=rolled, test_ms=ms)
     best["recent"] = (best.get("recent") or [])[-4:] + [int(fin)]
-    if promoted and target_check_on(cfg):
+    if solid and target_check_on(cfg):
         target_check_start(run_dir, cfg, ms, best["recent"])       # new target: unproven until the next tests pass
     write_json(best_file, best)
     log(k="test", lap_n=lap_n, ms=ms, champ_ms=champ, promoted=promoted, rolled_back=rolled, tries=len(tries), seed=tr["seed"],
         finished_tries=n_fin, reverted=reverted)
     say(f"Champion test {st['tests']}: " + (f"{ms / 1000:.3f} s" if fin else f"no finish ({info.get('end')})")
-        + (f" (only {n_fin}/{len(tries)} tries finished: not promoted)" if refused else "") + short
-        + (" -> NEW CHAMPION" if promoted else "") + (" -> rolling back to champion" if rolled else ""))
+        + short + (" -> NEW CHAMPION" if promoted else " -> new target line" if solid else "")
+        + (f" (only {n_fin}/{len(tries)} tries finished: the target line stays)" if promoted and not solid else "")
+        + (" -> rolling back to champion" if rolled else ""))
     return reverted
 
 

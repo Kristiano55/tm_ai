@@ -617,8 +617,12 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     `target_check.json` {champ_ms, tests, fails}. Next tests: 2 non-finishes in the first 3 -> `restore_target`
     (files back, `target_block.json` = that champion's line is never rebuilt again until a new champion; champion
     weights/time/txt and champion_actions.json stay), else "New target line proven". Event k=target what=reverted. Test tests/test_target_check.py.
-  - **Repeatable champions** (`promote_min_finish` 0.5): a faster test is promoted only if that share of its tries
-    finished (the FIRST champion always counts); log "(only 2/8 tries finished: not promoted)". `line_try`: line /
+  - **Champion = fastest test, target = fastest reliable test** (2026-12-24, Kris: tests below the orange line didn't move it; until
+    then a faster test with too few finishes was dropped: 20 times on universal_2, always 1/3 or 2/8 with the no-random try the fast
+    one). A faster test always sets champion_ms, seed, champion.txt, champion_actions.json. The target (network file, champ_trace,
+    line, ghost, own line, target check, rollback margin) only moves to a lap faster than best.json `target_ms` (`common.target_ms`;
+    missing = champion_ms) when `promote_min_finish` (0.5) of its tries finished (the FIRST always counts); logs "(only 1/3 tries
+    finished: the target line stays)" / "-> new target line". `line_try`: line /
     ghost / champ_trace from the no-random try when it finished within 0.3 s of the best try; champion_ms,
     champion_actions, champion.txt, seed from the best try. best.json is written before the line rebuild (labels).
   - **Champion margin** (`promote_margin_ms` 0 = any gain, 0..1000; both testers, `common.promote_margin_note`): a faster test must beat the champion by MORE than this (first champion always counts); else log "(N ms faster than the champion: not promoted (margin M ms))", never a bad test for rollback. tests/test_promote_margin.py.
