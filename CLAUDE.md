@@ -144,8 +144,11 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   a run was trained on that still has its map + record file (`trained_maps`, fastest record, exact ms from pb_trace.json). It sets algo iqn, run type base, and
   a fresh run name for "One map". Play champion = the map in Settings when it is in the pool, else the first (`play_entry`).
 - `python tests/bench_unseen.py <maps.json> <run folder> ... [--every 2]` (real game, training stopped): every saved state drives maps the
-  AI never trained on, 3 tries each. Why: 24 tries of one state say little. universal_2 finished 5 of 24 tries at 33.1M steps, 1 of 24 at
-  44.0M (one-bend switch, more driving and 10.9M steps in between; cause not known yet).
+  AI never trained on, 3 tries each (13 states x 8 maps: 100 s on Kris's PC). Why: 24 tries of one state say little (5 of 24 at one state,
+  0 at the next). universal_2, 2026-12-24: 18-24M steps 15 of 96 tries finished, 26-32M 7 of 96, 34-42M (after the one-bend switch at
+  33.1M) 9 of 120: slowly worse with more driving on the same 7 maps, no jump at the switch.
+- A new map in the pool vs a run from zero (Caelid, 2026-12-24, one run each): 54.2 champion after 178 laps vs 2,234 (caelid_from_zero),
+  but by the clock the run from zero wins, all 7 cars drive that map: 46.755 vs 50.170 after 20 min.
 - A run on one map can start from it: `iqn_warm_run` = its name (not proven to help).
 - Not proven on real maps. Expect slower per map than an AI for that map alone; 8 maps is few (OpenAI Procgen: 500-1,000 levels
   before agents cope with new ones). Judge by first drives of new maps, not by the champions. Test: tests/test_universal.py.
