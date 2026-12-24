@@ -141,10 +141,10 @@ class G:
         accelerate=s.acc
         if _HANG and os.path.exists(_HANG):
             try: os.remove(_HANG); time.sleep(10**6)
-            except FileNotFoundError: pass
+            except OSError: pass            # another car was faster (Windows: "access denied")
         if _HICC and os.path.exists(_HICC):                # one step fails like a lost connection
             try: os.remove(_HICC); raise TransportError("the connection failed: timed out")
-            except FileNotFoundError: pass
+            except OSError: pass            # another car was faster (Windows: "access denied")
         _wait(FAKE_MS); s.tick+=ticks; s.v=min(s.v+(1.6 if accelerate else -1),s.vmax); s.v=max(s.v,0)
         if getattr(s,'brk',False) and not accelerate: s.v=max(s.v-2,0)
         if CORNER and 400<=s.z<460: s.v=min(s.v,60.0 if (accelerate and s.brk) else 35.0)

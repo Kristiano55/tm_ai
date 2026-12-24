@@ -143,6 +143,9 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
 - new_map.py takes one or more TMX IDs (only Enter: just the maps that are there) and adds them to the pool without asking anything; the first time the pool also gets every map
   a run was trained on that still has its map + record file (`trained_maps`, fastest record, exact ms from pb_trace.json). It sets algo iqn, run type base, and
   a fresh run name for "One map". Play champion = the map in Settings when it is in the pool, else the first (`play_entry`).
+- `python tests/bench_unseen.py <maps.json> <run folder> ... [--every 2]` (real game, training stopped): every saved state drives maps the
+  AI never trained on, 3 tries each. Why: 24 tries of one state say little. universal_2 finished 5 of 24 tries at 33.1M steps, 1 of 24 at
+  44.0M (one-bend switch, more driving and 10.9M steps in between; cause not known yet).
 - A run on one map can start from it: `iqn_warm_run` = its name (not proven to help).
 - Not proven on real maps. Expect slower per map than an AI for that map alone; 8 maps is few (OpenAI Procgen: 500-1,000 levels
   before agents cope with new ones). Judge by first drives of new maps, not by the champions. Test: tests/test_universal.py.
