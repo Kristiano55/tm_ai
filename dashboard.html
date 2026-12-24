@@ -502,7 +502,7 @@ for(const c of document.querySelectorAll('#dash .card[data-c]')){ const h=c.quer
   b.onclick=()=>{ CLOSED.has(c.dataset.c)?CLOSED.delete(c.dataset.c):CLOSED.add(c.dataset.c); store.set('closed',[...CLOSED]); set(); CH={}; if(S_LAST) render(S_LAST) };
   h.prepend(b); set() }
 
-const TCOL={tick:['#3b8bea','TICK (game physics)'],obs:['#39c46a','building inputs'],env:['#e8a33a','rewards / rules'],wait:['#8b93a0','waiting for an action']};
+const TCOL={tick:['#3b8bea','TICK (game physics)'],obs:['#39c46a','building inputs'],env:['#e8a33a','rewards / rules / steering values'],wait:['#8b93a0','waiting for an action']};
 let HUB=null;
 async function loadHub(refresh){ try{ HUB=await (await fetch('/api/hub'+(refresh?'?refresh=1':''))).json(); drawHub() }catch(e){ $('hubT').innerHTML='<tr><td class="mut">hub not reachable</td></tr>' } }
 const ST={verified:'ok',failed:'bad',quarantined:'bad',unverified:''};

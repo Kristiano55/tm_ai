@@ -61,6 +61,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   limits 20-100 %, button bits 15/17/19/21/23, a press switches, the same key again = off) are written as fractions ("steer 0.4" =
   tickgym FLOAT_STEER): until 2026-12-24 they were ignored and such records never replayed (3 of the 7 world records use them). A map that is in the pool already gets the world record when it is faster (same map file: its folder and
   champion stay). Refuses while training runs. Never copy GBX.NET.LZO (GPL). tests/test_new_map.py.
+- `npq.py` — the driving network's action values in NumPy, worked out by the cars themselves (see "Each car works out its own
+  steering values"); no torch.
 - `boot.py` — light entry points of the spawned car / IQN learner processes (report import errors such as 1455).
   Cars must not import torch (common / rewards / env / cars; `N_PRIV` lives in config.py for that): it took ~0.25 GB of RAM per car
   until 2026-12-23 (Linux: 514 -> 39 MB per car). Checked by tests/test_universal.py.
@@ -904,6 +906,11 @@ SharedReplay, learner/tester processes, mini-races, PER and the schedules of iqn
 - **Only the needed outputs of the network** (`IQNNet.prefer` for picks, `IQNNet.taken` for the learner; same numbers up to float
   rounding): the value of a state doesn't change which action is best, and the learner needs one action of 164. Picks 2.1 -> 1.0 ms
   (the main process was 86 % busy, mostly with this), learner ~20 % fewer FLOPs (updates/s on the GTX 1650 not measured yet).
+- **Each car works out its own steering values** (npq.py, IQN v1 with grid8; no setting): the main process (one thread) was the limit, half
+  of it picking. It copies the published weights into a shared block (`npq.Weights`: version odd = being written), each car reloads at
+  most once per second and sends `info["q"]` (values of its new observation) with every step. `choose(q=)` keeps every decision
+  in the main process. Risk laps, search cars, a car's first step, warm start from PPO, iqn2, random32, growing mini-race: values from the
+  main process as before. A change to `IQNNet.prefer` / `ObsNorm` / canon must be made in npq.py too; tests/test_npq.py compares them.
 - Tests: tests/test_review_fixes2.py; **all tests: `python tests/run_all.py [name part ...]`** (each file in its own process, ~20 min).
 
 ## Testing (no game needed)
