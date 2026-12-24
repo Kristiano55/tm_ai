@@ -102,3 +102,29 @@ with torch.no_grad():
 order = np.argsort(-q)
 assert set(order[:2]) == {2, (lv - 1) * nm + 2} and q[order[1]] > 3 * abs(q[order[2]]), np.round(q, 2)
 print("PASS learns the mirrored action too", np.round(q[order[:3]], 2))
+
+# every bend from the same side (IQNNet canon): a moment and its mirror image get the same values, steering mirrored
+import torch  # noqa: E402
+spec = {"arch": "mlp", "hid": 32, "head": "factored", "modes": 4, "canon": [True, True, True]}
+torch.manual_seed(0)
+net = iqn.make_net(spec, len(perm) + 1, 41 * 4)
+torch.nn.init.normal_(net.adv[2].weight, std=0.1)                  # (starts at 0)
+x = torch.tensor(np.array([np.append(obs(world()), 0.5) for _ in range(40)]), dtype=torch.float32)
+net.norm.update(net.norm_part(x))
+mx = x[:, np.append(perm, len(perm))] * torch.tensor(np.append(sign, 1.0), dtype=torch.float32)
+opp = torch.tensor([(40 - k // 4) * 4 + k % 4 for k in range(164)])                             # opposite level, same throttle
+left = net.flipped(x)
+assert 5 < int(left.sum()) < 35 and (net.flipped(mx) == ~left).all(), left
+tau, ac = torch.rand(40, 8), torch.randint(0, 164, (40,))
+z = net(x, tau)
+assert z.std(2).min() > 1e-4 and torch.allclose(net(mx, tau), z[..., opp], atol=1e-5)
+assert torch.allclose(net.taken(x, tau, ac), z[torch.arange(40), :, ac], atol=1e-4)
+assert torch.allclose(net.taken(mx, tau, opp[ac]), net.taken(x, tau, ac), atol=1e-5)
+p = net.prefer(x, tau)
+assert torch.allclose(p - p.mean(1, keepdim=True), z.mean(1) - z.mean(1).mean(1, keepdim=True), atol=1e-4)
+assert not any(k.startswith("c_") for k in net.state_dict())      # a run's files hold the same weights as before
+base = cfgmod.coerce(dict(cfgmod.DEFAULTS, map="x", algo="iqn", run_type="base", base_name="b", map_pool=[{"map": "x"}]))
+assert iqn.layout_cfg(base, cfgmod.run_dir(base), quiet=True)["_iqn_net"]["canon"] == [False, True, True]
+assert "canon" not in iqn.layout_cfg(dict(base, iqn_mirror=False), cfgmod.run_dir(base), quiet=True)["_iqn_net"]
+assert "canon" not in cfg["_iqn_net"]                             # a run on one map
+print("PASS a bend and its mirror image: same values, mirrored steering; only new runs for every map")

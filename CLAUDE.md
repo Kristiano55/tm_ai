@@ -109,10 +109,13 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
 - **Limit of open maps** (2026-12-23, `cars.open_limit` -> `OpenMaps(limit)`): TICK takes ~0.18 GB per open map (measured), so with
   many maps only as many stay open as fit the free RAM at Start (after the replay and 4.5 GB for the rest, at least cars + 2); then the
   map nobody used for the longest time is closed. Logged "TICK keeps N of the M maps open". tests/test_universal.py.
-- **Mirrored maps** (`iqn_mirror` true, base runs + IQN v1, read at start; 2026-12-23): 0 of 8 maps it never trained on were finished
-  after 8.7M steps on 7 maps, so half of every learning batch is flipped left-right (`env.mirror_inputs`: perm + sign for all
-  inputs; opposite steer level, same throttle) = the mirror image of every map for free. A new input must be added to `mirror_inputs`;
-  tests/test_mirror.py compares it with a really mirrored world. TICK drives left and right alike (checked in the real game 2026-12-23).
+- **Every bend from the same side** (`iqn_mirror` true, NEW base runs + IQN v1 wide net; 2026-12-24; iqn.json `net.canon` = [recall,
+  surf_more, grip]): `IQNNet` flips a moment left-right (`env.mirror_inputs`: perm + sign for all inputs) when the line 10..150 m ahead
+  (`TMEnv.path_x`, sum of the sideways places) goes to the -x side, and flips the steering of its answer back. Left and right bends are one
+  thing to learn; exact symmetry, no training needed for it. The weights and files are the same as without (buffers not saved).
+  Why: 0 of 8 maps it never trained on were finished. A new input must be added to `mirror_inputs`; tests/test_mirror.py compares it
+  with a really mirrored world and checks all outputs. TICK drives left and right alike (checked in the real game 2026-12-23).
+  Runs from before (`net` without canon) keep learning half of every batch mirrored instead (`st["mirror"]`).
 - Per map (`maps/<slug>/`): line, ghost, champion.pt/.txt, start points, curriculum, sections, hit ramp, own line, target check,
   loss map (`watchers(slug)` in iqn.train; messages start with the map name: `common.about`). Tests: one map per test in turn,
   only maps finished once; no rollback. Off, because they judge or change the one network by one map's times: collapse guard,

@@ -222,9 +222,11 @@ def grid_taus(k, lo=0.0, dev=None):
 class IQNNet(nn.Module):
     """Classic IQN (dueling, flat advantage head) with the defaults. head "factored": the advantage of action
     k = steer * modes + mode is A_steer(steer) + A_mode(mode) + A_joint(k) on the shared hidden layer (A_joint's last
-    layer starts at 0), so every step teaches its steering level and its throttle mode."""
+    layer starts at 0), so every step teaches its steering level and its throttle mode.
+    canon (perm, sign, cols) = one bend instead of two: a moment whose road ahead (sum of the inputs `cols`) goes to the
+    -x side is seen flipped left-right (x[perm] * sign) and its steering flipped back: what it learns in one direction counts in both."""
 
-    def __init__(self, n_in, n_act, hid=256, head="flat", modes=4):
+    def __init__(self, n_in, n_act, hid=256, head="flat", modes=4, canon=None):
         super().__init__()
         self.body = nn.Sequential(nn.Linear(n_in, hid), nn.LeakyReLU(), nn.Linear(hid, hid), nn.LeakyReLU())
         self.phi = nn.Linear(EMB, hid)
@@ -233,7 +235,11 @@ class IQNNet(nn.Module):
         self.register_buffer("ipi", torch.arange(1, EMB + 1, dtype=torch.float32) * math.pi)
         from ppo_ext import ObsNorm
         self.norm = ObsNorm(n_in)                     # running input mean/std (pass-through until the first update)
-        self.head, self.nm = head, int(modes)
+        self.head, self.nm, self.canon = head, int(modes), canon is not None
+        if canon:                                     # not saved: they follow from the inputs
+            k = np.arange(n_act)
+            for name, v in zip(("c_perm", "c_sign", "c_cols", "c_act"), (*canon, n_act - modes - k + 2 * (k % modes))):
+                self.register_buffer(name, torch.as_tensor(v), persistent=False)
         if head == "factored":                        # steering + throttle advantages shared across the actions
             self.ns = n_act // self.nm
             assert self.ns * self.nm == n_act, (n_act, self.nm)
@@ -248,8 +254,20 @@ class IQNNet(nn.Module):
             a = a + self.adv_s(ha).repeat_interleave(self.nm, dim=1) + self.adv_m(ha).repeat(1, self.ns)
         return a
 
+    def flipped(self, x):
+        """canon: the rows whose road ahead goes to the -x side."""
+        return x[:, self.c_cols].sum(1) < 0
+
+    def flip_back(self, a, x):
+        """a [B, .., A] of the moments as the network saw them -> of the real ones."""
+        return torch.where(self.flipped(x).view(-1, *[1] * (a.dim() - 1)), a[..., self.c_act], a) if self.canon else a
+
+    def norm_part(self, x):
+        """The inputs as the network sees them, also for the running normaliser."""
+        return torch.where(self.flipped(x)[:, None], x[:, self.c_perm] * self.c_sign, x) if self.canon else x
+
     def feat(self, x):
-        return self.body(self.norm(x))
+        return self.body(self.norm(self.norm_part(x)))
 
     def mix(self, x, taus):
         """[B * N, hid]: the features at every outcome level. taus [B, N], or [1, N] = the same levels for every row."""
@@ -259,11 +277,13 @@ class IQNNet(nn.Module):
     def forward(self, x, taus):                       # x [B, n_in], taus [B, N] -> quantiles [B, N, A]
         z = self.mix(x, taus)
         a, v = self.advantage(self.adv[1](self.adv[0](z))), self.val(z)
-        return (v + a - a.mean(1, keepdim=True)).view(len(x), taus.shape[1], -1)
+        return self.flip_back((v + a - a.mean(1, keepdim=True)).view(len(x), taus.shape[1], -1), x)
 
     def taken(self, x, taus, ac):
         """forward(x, taus) at the action ac[i] of row i only -> [B, N]: same numbers, without the outputs of the others."""
         z = self.mix(x, taus)
+        if self.canon:
+            ac = torch.where(self.flipped(x), self.c_act[ac], ac)
         ha = self.adv[1](self.adv[0](z)).view(len(x), taus.shape[1], -1)
         w = b = 0.0
         for lin, k in ([(self.adv[2], ac)] if self.head != "factored" else
@@ -275,7 +295,7 @@ class IQNNet(nn.Module):
     def prefer(self, x, taus):
         """forward(x, taus).mean(1) minus a number per row (the state's value): the same best action and gaps, half the work."""
         ha = self.adv[1](self.adv[0](self.mix(x, taus)))
-        return self.advantage(ha.view(len(x), taus.shape[1], -1).mean(1))      # the last layers are linear: mean first
+        return self.flip_back(self.advantage(ha.view(len(x), taus.shape[1], -1).mean(1)), x)     # the last layers are linear: mean first
 
     def q(self, x, k=K_Q, lo=0.0, grid=False):
         """Mean over k random quantiles; lo > 0 = only the upper part of the outcome range (taus in [lo, 1]):
@@ -284,10 +304,6 @@ class IQNNet(nn.Module):
         if grid:
             return self(x, grid_taus(k, lo, x.device)).mean(1)
         return self(x, lo + (1.0 - lo) * torch.rand(x.shape[0], k, device=x.device)).mean(1)
-
-    def norm_part(self, x):
-        """The inputs the running normaliser sees (all of them here)."""
-        return x
 
 
 class IQN2Net(IQNNet):
@@ -317,13 +333,18 @@ class IQN2Net(IQNNet):
 
 def make_net(spec, n_in, n_act):
     """The run's network: IQN2Net for spec {"arch": "iqn2", "cam": [w, h], "n_float": n}, IQNNet(hid, head, modes) for
-    {"arch": "mlp", "hid": H, "head": "flat" | "factored", "modes": M}, else the classic IQNNet (256, flat)."""
+    {"arch": "mlp", "hid": H, "head": "flat" | "factored", "modes": M[, "canon": [recall, surf2, grip]]}, else the classic
+    IQNNet (256, flat)."""
     if spec and spec.get("arch") == "iqn2":
         return IQN2Net(n_in, n_act, spec["cam"], spec["n_float"], head=spec.get("head", "flat"),
                        modes=spec.get("modes", 4))
     if spec and spec.get("arch") == "mlp":           # IQN v1 (new runs: 512 wide, shared head; see layout_cfg)
+        canon = None
+        if spec.get("canon"):                        # [recall, surf_more, grip] of its inputs; + the time-left input
+            perm, sign = T.mirror_inputs(*spec["canon"])
+            canon = np.append(perm, n_in - 1), np.append(sign, 1.0).astype(np.float32), T.TMEnv.path_x(15)     # 150 m ahead
         return IQNNet(n_in, n_act, hid=int(spec.get("hid", 256)), head=spec.get("head", "flat"),
-                      modes=int(spec.get("modes", 4)))
+                      modes=int(spec.get("modes", 4)), canon=canon)
     return IQNNet(n_in, n_act)
 
 
@@ -425,6 +446,9 @@ def layout_cfg(cfg, run_dir, quiet=False):
     # grip inputs (IQN v1 only): same rule, setting grip_inputs (default on), iqn.json "grip" (missing = off)
     grip = bool(meta.get("grip", False)) if have else bool(cfg.get("grip_inputs", True))
     grip = grip and cfg.get("algo") == "iqn"
+    # one AI for every map: new runs see every bend from the same side (IQNNet canon); older ones learn half mirrored
+    if not have and v1_net and cfg.get("algo") == "iqn" and cfg.get("run_type") == "base" and cfg.get("iqn_mirror", True):
+        cfg["_iqn_net"] = dict(v1_net, canon=[recall, surf2, grip])
     # growing mini-race (horizon "minirace" only): new runs take iqn_minirace_end_s, existing runs iqn.json's (missing = 0)
     mr_end = float(meta.get("mr_end", 0.0)) if have else float(cfg.get("iqn_minirace_end_s", 8.0))
     mr_end = mr_end if lin["horizon"] == "minirace" else 0.0
@@ -1467,7 +1491,9 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
               "pars": (list(tgt.parameters()), list(net.parameters()))}
         st["learner"], st["wp"], sx = learner, st_wp, cfg.get("_sched_x", 1)
         read_adapt()
-        if cfg["run_type"] == "base" and cfg["algo"] == "iqn" and cfg.get("iqn_mirror", True):
+        if net.canon:
+            T.say("IQN: every bend is seen from the same side (flipped left-right if needed): what it learns in one direction counts in the other")
+        elif cfg["run_type"] == "base" and cfg["algo"] == "iqn" and cfg.get("iqn_mirror", True):
             perm, sign = T.mirror_inputs(bool(cfg.get("_recall")), bool(cfg.get("_surf2")), bool(cfg.get("_grip")))
             st["mirror"] = (torch.from_numpy(np.append(perm, dim)).to(dev), torch.from_numpy(np.append(sign, 1.0).astype(np.float32))
                             .to(dev), n_act, int(cfg["_iqn_modes"]))               # + the time-left input

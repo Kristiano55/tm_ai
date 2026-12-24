@@ -100,7 +100,7 @@ DEFAULTS = {
     "iqn_risk_laps": 0.25,     # IQN: share of the other training laps that pick by the best half of the outcomes
     "iqn_slide_starts": 0.3,   # IQN: share of the practice starts that begin with a drift / slide try (held brake + steering)
     "iqn_retry": 0.0,          # IQN: share of the practice starts after a crash that begin 1.5-4.5 s before that crash (0 = off)
-    "iqn_mirror": True,        # IQN, one AI for every map: learn half of the experiences mirrored left-right
+    "iqn_mirror": True,        # IQN, one AI for every map: every bend seen from the same side (new runs), half of the learning mirrored (older ones)
     "iqn_greedy_share": 0.2,   # IQN: share of training laps driven without random actions (new IQN runs; old: 0)
     "iqn_horizon": "minirace", # IQN: "minirace" = mini-race end is terminal (Linesight) / "bootstrap"; new runs only
     "iqn_rewards": "linesight",  # IQN v1: "linesight" = new runs freeze progress 0.03 / time 0.06, no bonuses; "settings"

@@ -486,6 +486,11 @@ class TMEnv(gym.Env):
     DIFF_COL = N_BASE0 + len(EXTRA_NAMES) + N_MEM + N_PATH                       # where the difficulty input sits
     LOOK_OFF = 28                         # where the lookahead features start
 
+    @classmethod
+    def path_x(cls, n):
+        """Input numbers of the sideways place of the line 10, 20 .. 10 n m ahead."""
+        return N_BASE0 + len(EXTRA_NAMES) + cls.N_MEM + 3 * np.arange(n)
+
     def __init__(self, cfg, run_dir=None, shorten=True, role="training"):
         # every term the reward code knows; Settings only has the minimal set (+ ghost, wall hit), the legacy terms
         # are 0 unless the run has frozen weights (rewards.json: old runs, minimal-preset runs)
