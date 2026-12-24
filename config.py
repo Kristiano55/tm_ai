@@ -101,6 +101,7 @@ DEFAULTS = {
     "iqn_search_s": 1.5,       # IQN: seconds each search try looks ahead (1..5; must stay longer than the 0.5 s driven per branch)
     "iqn_risk_laps": 0.25,     # IQN: share of the other training laps that pick by the best half of the outcomes
     "iqn_slide_starts": 0.3,   # IQN: share of the practice starts that begin with a drift / slide try (held brake + steering)
+    "iqn_retry": 0.0,          # IQN: share of the practice starts after a crash that begin 1.5-4.5 s before that crash (0 = off)
     "iqn_mirror": True,        # IQN, one AI for every map: learn half of the experiences mirrored left-right
     "iqn_greedy_share": 0.2,   # IQN: share of training laps driven without random actions (new IQN runs; old: 0)
     "iqn_horizon": "minirace", # IQN: "minirace" = mini-race end is terminal (Linesight) / "bootstrap"; new runs only
@@ -275,6 +276,7 @@ def coerce(cfg):
     out["iqn_greedy_share"] = min(max(out["iqn_greedy_share"], 0.0), 1.0)
     out["iqn_risk_laps"] = min(max(out["iqn_risk_laps"], 0.0), 1.0)
     out["iqn_slide_starts"] = min(max(out["iqn_slide_starts"], 0.0), 1.0)
+    out["iqn_retry"] = min(max(out["iqn_retry"], 0.0), 1.0)
     out["iqn_search_cars"] = min(max(int(out["iqn_search_cars"]), 0), 16)
     out["iqn_search_tries"] = min(max(int(out["iqn_search_tries"]), 2), 16)
     out["iqn_search_slide"] = min(max(int(out["iqn_search_slide"]), 0), 14)

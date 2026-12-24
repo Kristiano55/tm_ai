@@ -402,7 +402,7 @@ BRANCH_IGNORE = ("fails", "tloss", "tm", "g", "_branch", "branched", "trial", "W
                  "cp0", "cp_arc", "cprof", "dense", "gspd", "guide", "hit_factor", "limit", "np_n", "own", "pb_cut",
                  "pb_dense", "pbprof", "prof", "pscale", "sec_mode", "sec_rate", "shake_n", "start_i", "start_s",
                  "starts", "vcp_s", "vcp_t", "spawn_next", "cur", "_cur_m", "cur_lap",
-                 "join")
+                 "join", "roll", "back", "retried", "top")
 
 
 def open_session(cfg):
@@ -549,6 +549,9 @@ class TMEnv(gym.Env):
         self.starts, self.fails, self._ca_m, self.start_i, self.acts = [], np.zeros(0), "unset", None, []
         self.start_focus = float(cfg.get("start_focus", 0.5))
         self.tloss, self._seg_k, self._seg_phi = np.zeros(0), None, 0.0
+        # retry after a crash (iqn_retry): snapshots of this lap, the start point it left for the next lap, this lap is one
+        self.retry_p = float(cfg.get("iqn_retry", 0.0)) if self.iqn and not self.iqn2 and role == "training" else 0.0
+        self.roll, self.back, self.retried, self.top = [], None, False, (0.0, 0)
         self._starts_line = "unset"
         self.has_pb = bool(cfg.get("pb_file")) and self.run_dir is not None and (self.run_dir / "pb_trace.npy").exists()
         self.own = own_on(self.run_dir) if self.has_pb else False
@@ -670,7 +673,7 @@ class TMEnv(gym.Env):
         except Exception:
             pass
         try:
-            limit = max(4, getattr(self.g.info, "max_snapshots_per_session", 64) - 2)
+            limit = max(4, getattr(self.g.info, "max_snapshots_per_session", 64) - 2 - (self.ROLL + 1 if self.retry_p else 0))
             if len(acts) < 2 * self.mid_every:
                 acts = []
             self.g.reset(seed=0)
@@ -958,6 +961,30 @@ class TMEnv(gym.Env):
             self.tloss[self._seg_k] = 0.8 * self.tloss[self._seg_k] + 0.2 * min(lost, 5.0)
         self._seg_k, self._seg_phi = k, phi
 
+    ROLL, ROLL_TICKS = 6, 150      # retry: the newest 6 snapshots of a lap, one per 1.5 s
+
+    def _roll_push(self, t, pos, taken, tick):
+        if len(self.roll) >= self.ROLL:
+            self.g.discard(self.roll.pop(0)["snap"])
+        self.roll.append({"snap": self.g.snapshot(), "taken": taken, "speed": float(t.vehicle.speed), "pa": self.pa.copy(),
+                          "pos": pos, "s": float(self._s), "tick": tick, **({"recall": list(self._rdq)} if self.recall_on else {})})
+
+    def _roll_end(self, crashed):
+        """Lap over. After a crash one of the car's own states 1.5-4.5 s before the last metre it won becomes a start point for
+        the next lap: that is where it fails, at the speed it really brings (the PB's start points are often much faster)."""
+        ok = [st for st in self.roll if 150 <= self.top[1] - st["tick"] <= 450] if crashed else []
+        new = ok[int(self.np_random.integers(len(ok)))] if ok else None
+        old = [st["snap"] for st in [*self.roll, *([self.back] if self.back else [])] if st is not new]
+        self.roll, self.back = [], new
+        if old:
+            self.g.discard(*old)
+
+    def _start_before(self, s):
+        """The start point right before s, None = none. (Not sorted: the champion's points, then the PB's.)"""
+        ss = np.array([st.get("s", 0.0) for st in self.starts])
+        j = int(np.argmax(np.where(ss <= s, ss, -np.inf)))
+        return j if ss[j] <= s else None
+
     def _blame(self, s, failed):
         """Credit a failed lap to the start point just before where it ended."""
         if not len(self.starts):
@@ -966,9 +993,8 @@ class TMEnv(gym.Env):
             self.fails[self.start_i] *= 0.7
             return
         if failed:
-            ss = np.array([st.get("s", 0.0) for st in self.starts])     # not sorted: champion's points, then the PB's
-            j = int(np.argmax(np.where(ss <= s, ss, -np.inf)))
-            if ss[j] <= s:
+            j = self._start_before(s)
+            if j is not None:
                 self.fails[j] = min(self.fails[j] + 1.0, 30.0)
 
     # --- plumbing --------------------------------------------------------------------------
@@ -979,6 +1005,7 @@ class TMEnv(gym.Env):
                 old.close()
         except Exception:
             pass
+        self.roll, self.back = [], None                  # snapshots of the old gym
         self.g = self.session.connect(self.groups, self.lidar if self.lidar_every == 1 else None, timeout=20)
         self._scan = None
         if self.depth and not hasattr(self.g, "render"):
@@ -1508,23 +1535,24 @@ class TMEnv(gym.Env):
         self._seg_k, self._seg_phi = None, 0.0
         self.why, self.hits = "", 0
         self.ast = np.zeros(10)     # this lap: steps per throttle mode (4), sum |steer|/127, full-lock steps, speed, n, max m, slides
-        self.cur_lap, i = None, None
+        self.cur_lap, self.retried, self.top, i = None, False, (0.0, 0), None
         self._read_cur()
         if self.iqn and self.has_pb and self.role == "training" and self.run_dir:
             self.join = float(read_json(self.run_dir / "adapt.json").get("join", 0.0))
         if self.starts and not self.spawn_next:
             u = self.np_random.random()
             if u < self.mid_p:
-                i = "pick"
+                i = "back" if self.back and self.np_random.random() < self.retry_p else "pick"
             elif self.cur and u < self.mid_p + (1.0 - self.mid_p) * self.cur_p:   # would start at the spawn
                 self.cur_lap = 0.0
                 i = "cur"
         if i is not None:
             try:
-                i = self._pick_start() if i == "pick" else self._cur_pick()
+                self.retried = i == "back"
+                i = self._start_before(self.back["s"]) or 0 if self.retried else self._pick_start() if i == "pick" else self._cur_pick()
                 if i is None:
                     raise _NoStart()                    # curriculum spot behind every start point
-                st = self.starts[i]
+                st = self.back if self.retried else self.starts[i]
                 if self.cur_lap is not None:
                     self.cur_lap = st["s"]         # before the shake, so "one point back" is really one point
                 t = self.g.restore(st["snap"])
@@ -1543,7 +1571,7 @@ class TMEnv(gym.Env):
             except _NoStart:                    # = the curriculum's last step: the spawn itself
                 pass
             except Exception:                   # snapshot lost: fall back to a normal start
-                self.starts, self.fails, self._ca_m, self.cur_lap = [], np.zeros(0), None, None
+                self.starts, self.fails, self._ca_m, self.cur_lap, self.retried = [], np.zeros(0), None, None, False
                 t = self.g.reset(seed=0)
         self._start_positions()
         if self.start_i is None and int(t.race.race_tick) > 0:     # never hand a car a half-driven lap
@@ -1635,6 +1663,11 @@ class TMEnv(gym.Env):
         self.pa = np.concatenate([[steer / 127.0], MODE_VEC[mode], self.pa[:4]])
         if self.recall_on:
             self._recall_push(t, self.pa[0])
+        if self.retry_p and not self.trial and not self.branched:
+            if self._s > self.top[0] + 1.0:
+                self.top = (float(self._s), tick)
+            if len(self.acts) * self.ticks % self.ROLL_TICKS < self.ticks and not (t.finished or held):
+                self._roll_push(t, pos, taken, tick)
         prev_taken = self.hist[-1][4] if self.hist else taken
         self.hist.append([*pos, tick, taken])
         if self.sec_mode and taken < len(self.sec_mode) and self.sec_mode[taken] == "ai" and self.pb_dense is not None:
@@ -1704,6 +1737,8 @@ class TMEnv(gym.Env):
         reward = float(sum(r.values()))
         if (terminated or truncated) and not self.trial:
             self._blame(s, end not in ("finished",))
+            if self.retry_p:
+                self._roll_end(end not in ("finished", "timeout", "behind ghost"))
             if self.iqn2 and self.role == "training" and self.run_dir is not None:
                 try:
                     self._offer_frontier()
@@ -1713,7 +1748,7 @@ class TMEnv(gym.Env):
                 "cp": taken, "tick": tick, "end": end, "mid": self.start_i is not None, "cp0": self.cp0,
                 "shake": self.shake_n if self.start_i is not None else 0,
                 "secs_wr": list(self.sec_wr), "map": self.slug, "pool": 1 if self.pool_car else 0,
-                "n_seg": int(self.n_seg), "start_s": round(self.start_s, 1),
+                "n_seg": int(self.n_seg), "start_s": round(self.start_s, 1), **({"retry": 1} if self.retried else {}),
                 **({"cur": 1, "cur_cp": int(self.cur["cp"]), "cur_s": self.cur_lap}
                    if self.cur_lap is not None and self.cur else {}),
                 "x": round(float(pos[0]), 1), "z": round(float(pos[2]), 1)}
