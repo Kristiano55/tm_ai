@@ -641,85 +641,6 @@ def load_net(net, sd):
     return old
 
 
-# --- plateau kick (Linesight shrink-and-perturb: overall_reset_mul_factor 0.01, last_layer_reset_factor 0.8) ---
-KICK_MUL, KICK_LAST = 0.01, 0.2
-
-
-def kick_last_layers(net):
-    """The final output Linear layers of the value and advantage heads (factored head: A_joint, A_steer, A_mode)."""
-    out = [net.adv[2], net.val[2]]
-    if getattr(net, "head", "flat") == "factored":
-        out += [net.adv_s, net.adv_m]
-    return out
-
-
-def kick_net(net, fresh, mul=KICK_MUL, last=KICK_LAST):
-    """Shrink-and-perturb in place: every float parameter moves `mul` toward the fresh (random) net, then the last
-    layers of the heads (kick_last_layers) move a further `last` toward it (Linesight: 0.8 * p + 0.2 * fresh, so
-    they end 0.208 of the way). Buffers (input normalisation stats) are not touched."""
-    lastp = {id(p) for m in kick_last_layers(net) for p in m.parameters()}
-    fp = dict(fresh.named_parameters())
-    with torch.no_grad():
-        for name, p in net.named_parameters():
-            if not p.is_floating_point():
-                continue
-            f = fp[name].to(p.device)
-            p.mul_(1.0 - mul).add_(f, alpha=mul)
-            if id(p) in lastp:
-                p.mul_(1.0 - last).add_(f, alpha=last)
-
-
-class KickWatch:
-    """Plateau kick trigger (main process). add() finished no-random laps from the spawn; check() at most once a
-    minute: once steps >= MIN_STEPS and >= MIN_LAPS such laps in the last WIN s, m = their median (s). The clock
-    restarts whenever m beats the median at the last restart by >= STEP s. Flat for flat_min minutes and no kick in
-    the last GAP s -> returns (m, best) and restarts the clock at m (the next kick needs another full flat window)."""
-    WIN, MIN_LAPS, MIN_STEPS, STEP, GAP, EVERY = 1200.0, 30, 5_000_000, 0.05, 3600.0, 60.0
-
-    def __init__(self, flat_min, now):
-        self.flat = max(0.0, float(flat_min or 0)) * 60.0
-        self.laps = []                                   # (time, seconds)
-        self.best = self.ref = None                      # lowest median seen / median at the last clock restart
-        self.t_imp, self.last_kick, self.last_chk = now, -1e18, now - self.EVERY
-
-    def add(self, sec, t):
-        if self.flat > 0:
-            self.laps.append((t, float(sec)))
-
-    def check(self, steps, now):
-        if self.flat <= 0 or now - self.last_chk < self.EVERY:
-            return None
-        self.last_chk = now
-        self.laps = [x for x in self.laps if x[0] >= now - self.WIN]
-        if steps < self.MIN_STEPS or len(self.laps) < self.MIN_LAPS:
-            return None
-        m = float(np.median([x[1] for x in self.laps]))
-        if self.ref is None or m <= self.ref - self.STEP:
-            self.ref, self.t_imp = m, now                # first median (clock starts here) or a real improvement
-        self.best = m if self.best is None else min(self.best, m)
-        if now - self.t_imp >= self.flat and now - self.last_kick >= self.GAP:
-            best = self.best
-            self.last_kick, self.best, self.ref, self.t_imp = now, m, m, now
-            return m, best
-        return None
-
-
-def apply_kick(net, ema, cfg, n_in, n_act, dev, publish):
-    """Learner side of the KICK flag: shrink-and-perturb the online net toward a freshly initialised one. Target
-    net, optimizer state and the input normalisation stats stay as they are; the smoothed copy (iqn_ema) restarts
-    from the kicked net. Linesight follows its reset with extra transitions before learning on
-    (additional_transition_after_reset); we keep the reuse accounting unchanged instead (no extra updates)."""
-    try:
-        fresh = make_net(cfg.get("_net"), n_in, n_act).to(dev)
-        kick_net(net, fresh)
-        if ema is not None:
-            ema.load_state_dict(net.state_dict())
-        publish()
-        T.say("IQN: plateau kick applied (network moved 1 % toward a fresh one, last layers 20 %)")
-    except Exception as e:
-        T.say(f"IQN: plateau kick failed ({type(e).__name__}: {str(e)[:80]})")
-
-
 def with_tau(obs, tau_frac):
     return np.concatenate([obs, np.full((len(obs), 1), tau_frac, np.float32)], axis=1).astype(np.float32)
 
@@ -1292,32 +1213,21 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
     lr = lr_at(st.get("learner"), per_map(cfg, steps), st.get("lr_hold", 12)) * st.get("lr_scale", 1.0)    # lr_scale: halved by the blow-up guard
     for g in opt.param_groups:
         g["lr"] = lr
-    scaler = st.get("scaler")                                  # mixed precision (CUDA, iqn_amp): forwards in fp16
-    amp = scaler is not None
-    with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16, enabled=amp):
+    with torch.no_grad():
         z2, tau2 = boot_z(net, tgt, x2, ret_tau=True)
-        z2 = z2.float()                                        # outputs back to fp32 before any target math
         tgt_z = sm[:, 0:1] + sm[:, 1:2] * z2
         if ls:                                                 # Linesight: weight samples by target spread
             slw = self_loss_clamp(tgt_z, tau2.float(), st["sl"])
     taus = torch.rand(BATCH, N_Q, device=dev)
-    with torch.autocast("cuda", dtype=torch.float16, enabled=amp):
-        z = net.taken(x, taus, ac_t).float()
+    z = net.taken(x, taus, ac_t)
     sample_loss, td = quantile_loss(tgt_z, z, taus)
     if ls:
         sample_loss = sample_loss * slw
     loss = (sample_loss * isw).mean() if isw is not None else sample_loss.mean()
     opt.zero_grad()
-    if amp:
-        scaler.scale(loss).backward()
-        scaler.unscale_(opt)
-        nn.utils.clip_grad_norm_(net.parameters(), 30.0)
-        scaler.step(opt)
-        scaler.update()
-    else:
-        loss.backward()
-        nn.utils.clip_grad_norm_(net.parameters(), 30.0)
-        opt.step()
+    loss.backward()
+    nn.utils.clip_grad_norm_(net.parameters(), 30.0)
+    opt.step()
     if ls:                                                      # decoupled weight decay (Linesight: lr / 50 per update)
         with torch.no_grad():
             torch._foreach_mul_(st["pars"][1], 1.0 - lr * WD_RATIO)
@@ -1553,12 +1463,8 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
         T.say("IQN: prioritized replay " + ("on (alpha 0.6, beta 0.4 -> 1)" if per else "off (uniform sampling)")
               + ", input normalisation " + ("on" if norm_on else "off"))
         horizon, tl_ls = cfg.get("_iqn_horizon", "bootstrap"), cfg.get("_iqn_tleft") == "linesight"
-        amp = str(dev).startswith("cuda") and bool(cfg.get("iqn_amp", False))   # GTX 1650: fp16 is 5x slower
         st = {"ctr": ctr, "cum": None, "acc": torch.zeros(2, device=dev), "n": 0, "busy": 0.0,
-              "pars": (list(tgt.parameters()), list(net.parameters())),
-              "scaler": torch.amp.GradScaler("cuda") if amp else None}
-        if amp:
-            T.say("IQN learner: half precision on the GPU (iqn_amp)")
+              "pars": (list(tgt.parameters()), list(net.parameters()))}
         st["learner"], st["wp"], sx = learner, st_wp, cfg.get("_sched_x", 1)
         read_adapt()
         if cfg["run_type"] == "base" and cfg["algo"] == "iqn" and cfg.get("iqn_mirror", True):
@@ -1605,9 +1511,6 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                     except Exception as e:
                         T.say(f"Rollback failed ({str(e)[:60]})")
                     (run_dir / "ROLLBACK").unlink(missing_ok=True)
-                if (run_dir / "KICK").exists():
-                    apply_kick(net, ema, cfg, n_in, n_act, dev, publish)
-                    (run_dir / "KICK").unlink(missing_ok=True)
             if now - last_save > 60:
                 last_save = now
                 save()
@@ -1716,7 +1619,6 @@ def train(cfg):
         freeze_iqn2_rewards(run_dir)
     (run_dir / "STOP").unlink(missing_ok=True)
     (run_dir / "ROLLBACK").unlink(missing_ok=True)
-    (run_dir / "KICK").unlink(missing_ok=True)
     (run_dir / "starts_logged.json").unlink(missing_ok=True)   # mid-start log: once per rebuild
     torch.set_num_threads(1)                                  # driving: tiny batches, one thread is fastest
     T.raise_priority(tick_too=True)
@@ -1732,7 +1634,7 @@ def train(cfg):
             f.write(json.dumps(kw) + "\n")
 
     if many:                       # these judge or change the whole network by the lap times of ONE map: off
-        cfg = dict(cfg, collapse_guard=False, iqn_adapt=False, iqn_kick_flat_min=0, stop_at_pb=False)
+        cfg = dict(cfg, collapse_guard=False, iqn_adapt=False, stop_at_pb=False)
     guard = CollapseGuard(run_dir, cfg, log)             # collapse guard (guard.py): main process only
     t0 = time.time()
 
@@ -1899,10 +1801,7 @@ def train(cfg):
         stp = lambda sec: max(1, int(round(sec * 100 / cfg["ticks_per_step"])))
         srch = search.Search(sorted(SC), cfg["iqn_search_tries"], stp(cfg["iqn_search_s"]), stp(search.C_S), int(nvec[0]),
                              int(nvec[1]), time_cost, np.random.default_rng(int(rng.integers(2 ** 31))),
-                             GAS_P.get(int(nvec[1])), slide=cfg["iqn_search_slide"],
-                             steer=T.steer_levels(int(nvec[0]), cfg["steer_mode"]))
-        if srch.slide > 0:
-            T.say(f"IQN search: above 400 km/h, {srch.slide} of the {srch.K} tries hold a speedslide (iqn_search_slide)")
+                             GAS_P.get(int(nvec[1])))
         SS = {"n": 0, "fin": 0, "best": None}
         tpend = {i: [] for i in SC}
         n_seen = max(2, srch.h // srch.c - 1)            # dedupe: first (obs, action) of rows over the last branches
@@ -1976,7 +1875,6 @@ def train(cfg):
                     GS["fin"] += 1
                     GS["best"] = min(GS["best"] or 10 ** 9, int(info["race_ms"]))
                     GS["ms"].append(int(info["race_ms"]))
-                    kickw.add(int(info["race_ms"]) / 1000.0, time.time())
             if rk:
                 RS["n"] += 1
                 if fin and not info.get("mid"):
@@ -2182,7 +2080,6 @@ def train(cfg):
     T.freeze_guard(run_dir)
     mt = {"act": 0.0, "collect": 0.0, "wait": 0.0}
     ctr_p, st_p, ts_p = np.array(ctr[:]), np.array(stats[:]), np.array(tstat[:])
-    kickw = KickWatch(cfg.get("iqn_kick_flat_min", 0), time.time())   # plateau kick (learner applies KICK)
     learned_p = False                       # learner learned in the previous window (not refilling after a resume)
     laps_p = 0
     slow_warn_t = -1e9                                   # "learner is the limit" warning: at most every 30 min
@@ -2286,7 +2183,7 @@ def train(cfg):
                 ss = srch.stats() if srch is not None else None
                 if ss and ss["branches"]:
                     b = ss["branches"]
-                    T.say(f"  search: {b} branches, winners greedy {ss['greedy'] / b:.0%} / kept {ss['kept'] / b:.0%} / slide {ss['slide'] / b:.0%} "
+                    T.say(f"  search: {b} branches, winners greedy {ss['greedy'] / b:.0%} / kept {ss['kept'] / b:.0%} "
                           f"/ offset {ss['offset'] / b:.0%}, +{ss['gap']:.2f} over greedy; search laps {SS['n']}, "
                           f"{SS['fin'] / max(SS['n'], 1):.0%} finished"
                           + (f", best {SS['best'] / 1000:.3f} s" if SS["best"] and not many else ""))
@@ -2304,12 +2201,6 @@ def train(cfg):
                 ctr_p, st_p, ts_p, last_prof = c, s_, ts, now
             if now - last_chk > 2.0:
                 last_chk = now
-                kick = kickw.check(int(ctr[0]), now)
-                if kick:
-                    T.write_json(run_dir / "KICK", {"med": round(kick[0], 3), "best": round(kick[1], 3)})
-                    T.say(f"Plateau kick: no-random median {kick[0]:.3f} s has not improved for "
-                          f"{kickw.flat / 60:.0f} min (best {kick[1]:.3f} s): shaking the network up a little")
-                    log(k="kick", med=round(kick[0], 3), best=round(kick[1], 3))
                 for slug, w in watch.items():
                     mlog = partial(log, map=slug) if slug else log
                     T.about(slug)

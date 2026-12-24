@@ -166,22 +166,4 @@ for h, c in ((60, 10), (100, 17)):
     s.st[0].update(specs=[("greedy",), ("offset",)], res=[([1] * h, "boot", o, [0.0] * h, h), ([2] * 5, "fail", o, [0.0] * 5, 5)])
     s._decide(0, s.st[0], lambda x: np.zeros((len(x), L * M)), 140)
     assert s.st[0]["win"] == 0 and abs(s.st[0]["score"][1] + 0.06 * (h - 5 + 140)) < 1e-9
-# slide tries: off = no extra random draws; only from 400 km/h; greedy + kept always stay
-fast, slow = np.array([2.0, 0.0]), np.array([1.0, 0.0])
-lev = np.linspace(-127, 127, 41)
-mk = lambda sl, k=8: S.Search([0], k, 30, 10, 41, 4, 0.06, np.random.default_rng(3), None, slide=sl, steer=lev)
-off, on = mk(0), mk(4)
-assert off._plan(0, fast) == on._plan(0, slow) and [x[0] for x in on._plan(0, fast)][-4:] == ["slide"] * 4
-on = mk(14, 3)
-on.elite[0] = [1] * 30
-assert [x[0] for x in on._plan(0, fast)] == ["greedy", "kept", "slide"] and "slide" not in [x[0] for x in mk(4, 2)._plan(0, fast)]
-# the steering corrects: a car whose sideways speed follows the steering settles near the asked angle (+ base / gain), on both sides
-for side in (-1, 1):
-    for kp in (40.0, 90.0):
-        s, st, a, acts = mk(4), {}, 0.0, []
-        for j in range(30):
-            k = s._slide_act(st, (side, 2.0, kp, 30.0), np.array([2.0, 2.0 * np.tan(np.radians(a))]), j)
-            assert k % 4 == 0                                                # gas held
-            a += 0.004 * lev[k // 4]
-        assert abs(a * side - 2.0) < 0.9, (side, kp, a)
 print("test_search: all passed")

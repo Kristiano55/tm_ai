@@ -91,10 +91,9 @@ def reference_update(net, tgt, opt, buf, steps, state, dev, per=True, norm_on=Tr
     return loss.detach()
 
 
-def new_state(dev, cfg, net, tgt, amp=False):
+def new_state(dev, cfg, net, tgt):
     return {"ctr": np.zeros(4, np.int64), "cum": None, "acc": torch.zeros(2, device=dev), "n": 0, "busy": 0.0,
-            "cfg": cfg, "pars": (list(tgt.parameters()), list(net.parameters())),
-            "scaler": torch.amp.GradScaler("cuda") if amp else None}
+            "cfg": cfg, "pars": (list(tgt.parameters()), list(net.parameters()))}
 
 
 def make_learner(hid, dev, base_sd, spec=None):
@@ -160,41 +159,14 @@ def equality(hid=256, n=5):
     return ok
 
 
-def cuda_amp(hid, n=50):
-    """fp32 vs mixed precision (iqn_amp) from identical weights, replay and seeds: mean loss over n updates."""
-    spec = {"arch": "mlp", "hid": hid, "head": "factored", "modes": 4}
-    torch.manual_seed(1)
-    base_sd = {k: v.clone() for k, v in iqn.make_net(spec, DIM + 1, N_ACT).state_dict().items()}
-    base_buf = make_replay(0)
-    res = {}
-    for amp in (False, True):
-        torch.manual_seed(123)
-        np.random.seed(123)
-        net, tgt, opt = make_learner(hid, "cuda", base_sd, spec)
-        buf = copy.deepcopy(base_buf)
-        st = new_state("cuda", {}, net, tgt, amp)
-        losses, steps = [], 1_000_000
-        for _ in range(n):
-            losses.append(float(learn_step(net, tgt, opt, buf, threading.Lock(), {}, steps, H, True, True,
-                                           HORIZON, TL_LS, st, "cuda")))
-            steps += 1000
-        torch.cuda.synchronize()
-        res[amp] = np.array(losses)
-    a, b = res[False].mean(), res[True].mean()
-    rel = abs(a - b) / max(abs(a), 1e-9)
-    ok = rel <= 0.05 and np.isfinite(res[True]).all()
-    print(f"  hid {hid}: mean loss fp32 {a:.5f}  amp {b:.5f}  diff {100 * rel:.2f} %  {'ok' if ok else 'MISMATCH'}")
-    return ok
-
-
-def speed(hid, dev, which, warm=20, n=200, amp=False, spec=None):
+def speed(hid, dev, which, warm=20, n=200, spec=None):
     torch.manual_seed(1)
     base = iqn.make_net(spec, DIM + 1, N_ACT) if spec else IQNNet(DIM + 1, N_ACT, hid=hid)
     base_sd = {k: v.clone() for k, v in base.state_dict().items()}
     buf = make_replay(0)
     net, tgt, opt = make_learner(hid, dev, base_sd, spec)
     cfg = {}
-    st = new_state(dev, cfg, net, tgt, amp)
+    st = new_state(dev, cfg, net, tgt)
     stats, lock = np.zeros(4), threading.Lock()
     steps = 1_000_000
     for i in range(warm + n):
@@ -223,12 +195,6 @@ def main():
     print("PASS" if ok else "FAIL")
     print()
     cuda = torch.cuda.is_available()
-    if cuda:
-        print("CUDA fp32 vs mixed precision (50 updates, same start; factored head, make_net spec)")
-        for hid in (256, 512):
-            ok &= cuda_amp(hid, 50)
-        print("PASS" if ok else "FAIL")
-        print()
     print(f"SPEED (updates/s, {200} after {20} warm-up, batch {BATCH})")
     rows = []
     for hid in (256, 512):
@@ -239,12 +205,9 @@ def main():
     if cuda:
         print()
         print("SPEED on CUDA (learn_step, factored head as in make_net)")
-        print(f"  {'hid':>4} {'fp32':>10} {'amp':>10} {'speedup':>8}")
         for hid in (256, 512):
             spec = {"arch": "mlp", "hid": hid, "head": "factored", "modes": 4}
-            f0 = speed(hid, "cuda", "new", spec=spec)
-            f1 = speed(hid, "cuda", "new", amp=True, spec=spec)
-            print(f"  {hid:>4} {f0:>10.1f} {f1:>10.1f} {f1 / f0:>7.2f}x")
+            print(f"  {hid:>4} {speed(hid, 'cuda', 'new', spec=spec):>10.1f}")
     sys.exit(0 if ok else 1)
 
 

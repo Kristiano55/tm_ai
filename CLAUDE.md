@@ -116,7 +116,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
 - Per map (`maps/<slug>/`): line, ghost, champion.pt/.txt, start points, curriculum, sections, hit ramp, own line, target check,
   loss map (`watchers(slug)` in iqn.train; messages start with the map name: `common.about`). Tests: one map per test in turn,
   only maps finished once; no rollback. Off, because they judge or change the one network by one map's times: collapse guard,
-  adaptive rewards, plateau kick, stop at PB. rewards.json / iqn.json once in the base folder.
+  adaptive rewards, stop at PB. rewards.json / iqn.json once in the base folder.
 - **Going back** (2026-12-24, `iqn.keep_state`, all IQN runs): no rollback here, so latest.pt is copied to
   `states/latest_XXXXM.pt` per million steps (newest 24). Go back = training stopped, copy one over latest.pt.
 - **A map TICK refuses** (TickError with a status, e.g. "map-invalid" after a game update) is left out until the next start
@@ -577,14 +577,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   - **Learning stretch** (`iqn_nstep` 3, 1..10; all IQN runs, read at every start; `iqn.set_nstep` in train() AND
     learner_proc before the replay is laid out): steps per learning sample; the replay is rebuilt each start, so it can
     change on resume. Samples still stop at the first non-greedy action. tests/test_nstep.py.
-  - **Plateau kick** (`iqn_kick_flat_min` 0 = off, the default since 2026-12-20, was 45; all IQN runs): `KickWatch` (main) — after 5M steps, >= 30
-    no-random laps from the spawn in the last 20 min, median not 0.05 s better for N min, no kick in 60 min ->
-    `KICK` file, log "Plateau kick: ...", event k=kick. Learner `apply_kick`: Linesight shrink-and-perturb, every
-    param 1 % toward a fresh net, last head layers (adv[2], val[2], adv_s/adv_m) a further 20 %; target net,
-    optimizer, ObsNorm, champion untouched; EMA restarts. tests/test_kick.py.
-    Why off: caelid_13's no-random laps went from 100 % to 10 % finishing right after its kick (its latest.pt is the
-    freshly kicked network, champion.pt is fine); TerraVia 45 % -> 33 % (5-20 min after) -> 12 % (20-40 min). Only two
-    kicks, so weak but one-sided evidence. Existing saved configs keep their own value.
+  - Removed 2026-12-24, never helped: the plateau kick (two runs got worse right after it: caelid_13 100 % -> 10 % finishing, TerraVia
+    45 % -> 12 %), half-precision learning (5x slower on the GTX 1650), slide tries in the search (no gain in 40 places).
 - **New IQN run from another run** (2026-12-23, Kris asked; freeze exception): `iqn_warm_run` ("Start from run", IQN v1)
   naming an IQN run (any map): `warm_from_iqn` writes that run's champion.pt (else latest.pt) as the new run's latest.pt
   at step `WARM_STEPS` 3M (LR 5e-5, end epsilon; LR 1e-3 + random driving would wipe it out) + its iqn.json (`warm` = its
@@ -609,8 +603,6 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     `st["defer"]` False = old immediate path). Same sampling scheme (the cumsum was already up to 10 updates old).
     GTX 1650, hid 512 factored, 300k x 621 replay, PER: 38-40 -> 41-42 updates/s; the GPU math alone is ~44/s
     (matmuls at ~2 TFLOPS), so 48/s needs fewer FLOPs, not a faster data path. Test: `python tests/test_learner_speed.py`.
-  - `iqn_amp` (default OFF): autocast fp16 + GradScaler in `learn_step` (losses in fp32). Measured on the GTX 1650:
-    fp16 matmul 5x slower than fp32 (10.5 vs 2.0 ms), learner 35 -> 6 updates/s. Only for RTX cards.
 - **Run safety (2026-12-08, after caelid_8: the 45.066 champion's own line made EVERY saved net crash after CP3, full-lap
   finishes 93 % -> 0 % in 2 min, 50 min unnoticed; same nets finish on the PB line):**
   - **Checked target switches** (`target_check`, on, PPO + IQN testers): before a promotion rebuilds line/ghost,
@@ -711,10 +703,6 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   `search: 1` but skipped by guard / tracker / stuckw / ramp; PPO warm start = normal driving. 5-min line "search: B
   branches, winners greedy / kept / offset %, +gap over greedy; search laps N". Search cars drive ~25x fewer real
   laps (expected; 1 + tries x lookahead / 0.5 s). Champion tests / Play unchanged. Test: `python tests/test_search_train.py [--corner]`.
-  - `iqn_search_slide` (0 = off = same random stream, 0..tries - 2; read at every start): that many tries per branch hold a
-    speedslide when the branch starts above 400 km/h (`_slide_act`: gas, steering corrects towards 1-3 degrees from
-    obs[0..1]). Measured on Sapphire_A (40 places, 5 s, 4 of 8 tries): +0.9 m +-0.6 vs normal search, better in 9 places,
-    worse in 10; no clear gain, so off by default. Whether training with it teaches slides is unknown.
 - **Champion tests only after the first finished FULL lap** of the run: `common.full_lap_done` = a champion exists or
   events.jsonl has a finished lap with mid 0 (not pool); best_run.json alone no longer counts (caelid_v2: tests from
   17:53 with 0 full finishes). PPO `finished_once`, IQN `C["full"]`, dashboard `tests_can_run` use the same rule;
