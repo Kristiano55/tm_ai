@@ -121,7 +121,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   with a really mirrored world and checks all outputs. TICK drives left and right alike (checked in the real game 2026-12-23).
   Runs from before (`net` without canon) keep learning half of every batch mirrored instead (`st["mirror"]`).
   A run from before can switch: training stopped, iqn.json `net.canon` = [recall, surf_more, grip], start (universal_2 did on 2026-12-24;
-  on the 2D test tracks 94 / 70 % of known / new tracks finished after a switch halfway, 80 / 47 % without).
+  on the 2D test tracks 87 / 65 % of known / new tracks finished after a switch halfway, 80 / 54 % without; 3 seeds, better in 2, worse in 1).
 - Per map (`maps/<slug>/`): line, ghost, champion.pt/.txt, start points, curriculum, sections, hit ramp, own line, target check,
   loss map (`watchers(slug)` in iqn.train; messages start with the map name: `common.about`). Tests: one map per test in turn,
   only maps finished once; no rollback. Off, because they judge or change the one network by one map's times: collapse guard,
@@ -911,10 +911,12 @@ SharedReplay, learner/tester processes, mini-races, PER and the schedules of iqn
   rounding): the value of a state doesn't change which action is best, and the learner needs one action of 164. Picks 2.1 -> 1.0 ms
   (the main process was 86 % busy, mostly with this), learner ~20 % fewer FLOPs (updates/s on the GTX 1650 not measured yet).
 - **Each car works out its own steering values** (npq.py, IQN v1 with grid8; no setting): the main process (one thread) was the limit, half
-  of it picking. It copies the published weights into a shared block (`npq.Weights`: version odd = being written), each car reloads at
-  most once per second and sends `info["q"]` (values of its new observation) with every step. `choose(q=)` keeps every decision
+  of it picking. It copies the published weights into shared memory (`npq.Weights`), each car uses the newest
+  ones and sends `info["q"]` (values of its new observation) with every step. `choose(q=)` keeps every decision
   in the main process. The end value of a search try, risk laps, a car's first step, warm start from PPO, iqn2, random32, growing mini-race: values from the
   main process as before. More driving per second at the same updates/s showed no clear gain on the 2D test tracks (the GPU is the limit).
+  All cars read ONE shared copy of the weights (two blocks, the version says which is new): with a copy each, 4 car processes at once
+  needed 0.88 ms per pick, shared 0.67 (sandbox). On Kris's PC the picks take processor time from the learner: watch updates/s.
   A change to `IQNNet.prefer` / `ObsNorm` / canon must be made in npq.py too; tests/test_npq.py compares them.
 - Tests: tests/test_review_fixes2.py; **all tests: `python tests/run_all.py [name part ...]`** (each file in its own process, ~20 min).
 
