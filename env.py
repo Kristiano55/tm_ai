@@ -676,10 +676,11 @@ class TMEnv(gym.Env):
             self.g.reset(seed=0)
             pa = np.zeros(8)
             pb_only = not acts and self.guide and not self.iqn2          # no champion lap yet: PB route only
+            pb_too = self.guide or self.has_pb and self.iqn      # IQN on its own line too: pace practice starts at the PB's states
             if pb_only:
                 acts = []
             else:
-                limit //= (2 if self.guide else 1)
+                limit //= (2 if pb_too else 1)
             src = acts[:-self.mid_every // 2]
             every = self.mid_every
             if len(src) > every * limit:                      # long drives: spread the snapshots over all of it
@@ -703,7 +704,7 @@ class TMEnv(gym.Env):
                                         "pos": np.asarray(t.vehicle.position, dtype=np.float64)})
                     if self.recall_on:
                         self.starts[-1]["recall"] = list(self._rdq)
-            if self.guide:                      # plus start points along your PB (its states, not its inputs)
+            if pb_too:                          # plus start points along your PB (its states, not its inputs)
                 pb = self.run_dir / "pb_trace.json"
                 rec = InputText.read(read_json(pb).get("file", "")) if pb.exists() else None
                 if rec:
@@ -717,9 +718,8 @@ class TMEnv(gym.Env):
                 if self.role == "training":
                     write_json(mk, {"m": m})
                 say(f"[{self.role}] {len(self.starts)} mid-track start points built "
-                    + ("(along your PB/WR)" if pb_only else ("(champion lap + your PB)" if self.guide
-                                                              else "(champion lap, its own line)" if self.own
-                                                              else "(champion lap)")))
+                    + ("(along your PB/WR)" if pb_only else "(champion lap + your PB)" if pb_too
+                       else "(champion lap, its own line)" if self.own else "(champion lap)"))
         except (TransportError, TimeoutError, ConnectionError):   # TICK hiccup: reset() reconnects, the next lap builds again
             self.starts, self.fails, self._ca_m = [], np.zeros(0), None
             raise
@@ -874,6 +874,7 @@ class TMEnv(gym.Env):
     def _pick_start(self):
         """start_focus (0.5) of the picks go where laps fail (fails) or lose time to the ghost (tloss), half each
         when both are known; the rest uniform, so every start keeps some chance."""
+        self._start_positions()
         n, f = len(self.starts), self.start_focus
         if len(self.tloss) != n:
             self.tloss = np.zeros(n)
@@ -883,16 +884,20 @@ class TMEnv(gym.Env):
         if rate is not None and rate.sum() > 0:     # half of the focus goes to the sections that keep failing
             focus = 0.5 * focus + 0.5 * rate / rate.sum()
         p = (1.0 - f) / n + f * focus
+        on = np.array([st.get("on", True) for st in self.starts])
+        p = p * on if on.any() else p
         i = int(self.np_random.choice(n, p=p / p.sum()))
         self.fails *= 0.995
         self.tloss *= 0.995
         return i
 
     def _start_positions(self):
-        """Start points' track position in m (blame, curriculum), once per line."""
+        """Start points' track position in m (blame, curriculum) + whether they are on the line, once per line. The PB and
+        the champion can take different roads: a start off the line is paid nothing and ends after 4 s "no progress"."""
         if self.starts and self._starts_line != self._line_m:
             for st in self.starts:
                 st["s"] = self._global_progress(st["pos"], st["taken"])
+                st["on"] = not self.on_line_only or float(np.hypot(self.off_line, self.off_dy)) <= self.NEAR_LINE
             self._starts_line = self._line_m
 
     def _read_cur(self):
@@ -917,7 +922,7 @@ class TMEnv(gym.Env):
         best = None
         for i, st in enumerate(self.starts):
             ss = st.get("s", 0.0)
-            if c >= Curriculum.BIG and not st.get("pb"):
+            if not st.get("on", True) or c >= Curriculum.BIG and not st.get("pb"):
                 continue                            # pace practice: only the PB's own states
             if int(st["taken"]) < c and (lim is None or ss <= lim) and (best is None or ss > self.starts[best].get("s", 0.0)):
                 best = i
@@ -961,9 +966,9 @@ class TMEnv(gym.Env):
             self.fails[self.start_i] *= 0.7
             return
         if failed:
-            ss = [st.get("s", 0.0) for st in self.starts]
-            j = int(np.searchsorted(ss, s)) - 1
-            if j >= 0:
+            ss = np.array([st.get("s", 0.0) for st in self.starts])     # not sorted: champion's points, then the PB's
+            j = int(np.argmax(np.where(ss <= s, ss, -np.inf)))
+            if ss[j] <= s:
                 self.fails[j] = min(self.fails[j] + 1.0, 30.0)
 
     # --- plumbing --------------------------------------------------------------------------
@@ -1188,7 +1193,7 @@ class TMEnv(gym.Env):
             return
         tmp = self.run_dir / f"best_run.{os.getpid()}.tmp"
         InputText.write(str(tmp), rec.actions)
-        os.replace(tmp, self.run_dir / "best_run.txt")
+        replace_file(tmp, self.run_dir / "best_run.txt")
         write_json(f, {"ms": ms, "source": self.role, "t": time.time()})
         save_npy(self.run_dir / "best_trace.npy", np.asarray(self.hist, dtype=np.float64))
 
@@ -1579,7 +1584,7 @@ class TMEnv(gym.Env):
         except (TransportError, TimeoutError, ConnectionError):   # game hiccup / no answer in 20 s: new gym, end lap
             self._connect()
             info = {"finished": False, "race_ms": 0, "cp": self.taken, "tick": 0, "end": "gym lost",
-                    "cp0": self.cp0}
+                    "cp0": self.cp0, "map": self.slug, "mid": self.start_i is not None}
             return self._last_obs, 0.0, False, True, info
 
         W, r = self.W, {}
@@ -1831,7 +1836,7 @@ class TMEnv(gym.Env):
         branch snapshot is discarded first (mid-starts use max-2 snapshots, so 1 branch always fits)."""
         self._branch_drop()
         snap = self.g.snapshot()
-        self._branch = (snap, {k: copy.deepcopy(getattr(self, k)) for k in BRANCH_STATE if hasattr(self, k)})
+        self._branch = (snap, {k: self._branch_copy(k, getattr(self, k)) for k in BRANCH_STATE if hasattr(self, k)})
         self.branched = True
         return self._last_obs
 
@@ -1840,8 +1845,13 @@ class TMEnv(gym.Env):
         snap, st = self._branch
         self.g.restore(snap)
         for k, v in st.items():
-            setattr(self, k, copy.deepcopy(v))
+            setattr(self, k, self._branch_copy(k, v))
         return self._last_obs
+
+    @staticmethod
+    def _branch_copy(k, v):
+        """hist / acts grow with the lap and their rows never change: copying only the list saves ~9 ms per search try."""
+        return list(v) if k in ("hist", "acts") else copy.deepcopy(v)
 
     def _branch_drop(self):
         if self._branch is not None:

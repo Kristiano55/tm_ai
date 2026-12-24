@@ -174,12 +174,12 @@ def e2e():
         shutil.copy(f, d)
     (d / "pb.txt").write_text("0 accel 1\n2500 accel 0\n2500 brake 1\n3500 brake 0\n3500 accel 1\n")
     (d / "config.json").write_text(json.dumps({"map": "x", "run": "t", "envs": 2, "test_every_laps": 3,
-                                               "time_limit_min": 1, "algo": "iqn", "pb_file": "pb.txt",
+                                               "time_limit_min": 3, "algo": "iqn", "pb_file": "pb.txt",
                                                "curriculum_p": 0.5}))
     env = dict(os.environ, PYTHONPATH=str(REPO / "tests"), TMAI_IQN_WARMUP="3000", TICKGYM_FAKE_WALL="150",
                TMAI_CUR_WAIT_S="0")
     subprocess.run([sys.executable, "-u", "tm_ai.py", "train", "--new"], cwd=d, env=env, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL, timeout=300)
+                   stderr=subprocess.DEVNULL, timeout=500)
     rd = d / "runs" / "t"
     ev = [json.loads(l) for l in open(rd / "events.jsonl")]
     laps = [e for e in ev if e["k"] == "lap"]

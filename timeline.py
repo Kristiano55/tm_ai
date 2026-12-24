@@ -22,14 +22,15 @@ def _key(name):
 
 
 def find_dir(runs_dir, name):
-    """runs_dir/<name>, else a folder whose name differs only in spaces / - / _ / case; None if missing."""
-    d = Path(runs_dir) / name
-    if d.is_dir():
-        return d
-    if Path(runs_dir).is_dir():
-        for c in sorted(Path(runs_dir).iterdir()):
-            if c.is_dir() and _key(c.name) == _key(name):
-                return c
+    """runs_dir/<name>, else a folder whose name differs only in spaces / - / _ / case, else one AI for every map
+    (runs_dir/_base/<name>); None if missing."""
+    for root in (Path(runs_dir), Path(runs_dir) / "_base"):
+        if (root / name).is_dir():
+            return root / name
+        if root.is_dir():
+            for c in sorted(root.iterdir()):
+                if c.is_dir() and _key(c.name) == _key(name):
+                    return c
     return None
 
 
@@ -71,13 +72,15 @@ def _blowups(log, t_first):
     return out
 
 
-def load_run(d, every_s=1200):
+def load_run(d, every_s=1200, slug=None):
     """Stream events.jsonl into resume segments of time buckets. Returns {name, champ_ms, map, segs: [{cfg, t0, t_end,
-    buckets: {i: bucket}}], greedy (bool: the run has no-random laps)}."""
+    buckets: {i: bucket}}], greedy (bool: the run has no-random laps)}. slug: only this map's laps and tests (one AI for
+    every map: times of different maps don't mix)."""
     d = Path(d)
-    run = {"name": d.name, "champ_ms": None, "map": "", "segs": [], "greedy": False, "missing": False}
+    run = {"name": d.name, "slug": slug or "", "champ_ms": None, "map": slug or "", "segs": [], "greedy": False, "missing": False}
+    md, mine = d / "maps" / slug if slug else d, f'"map": {json.dumps(slug)}'
     try:
-        run["champ_ms"] = json.loads((d / "best.json").read_text(encoding="utf-8")).get("champion_ms")
+        run["champ_ms"] = json.loads((md / "best.json").read_text(encoding="utf-8")).get("champion_ms")
     except (OSError, ValueError, AttributeError):
         pass
     p = d / "events.jsonl"
@@ -88,6 +91,8 @@ def load_run(d, every_s=1200):
     with open(p, encoding="utf-8", errors="replace") as f:
         for line in f:
             if '"k": "rb"' in line or '"k": "prof"' in line:      # big + not needed
+                continue
+            if slug and '"map": "' in line and mine not in line and '"k": "start"' not in line:
                 continue
             try:
                 e = json.loads(line)
@@ -211,9 +216,9 @@ def report(names, every_min=20, runs_dir=None):
     runs = []
     for n in names:
         d = find_dir(runs_dir, n)
-        r = load_run(d, every_s) if d else {"name": n, "missing": True, "segs": [], "champ_ms": None, "map": "",
-                                            "greedy": False}
-        runs.append(r)
+        maps = sorted(x.name for x in (d / "maps").iterdir() if x.is_dir()) if d and (d / "maps").is_dir() else [None]
+        runs += [load_run(d, every_s, m) for m in maps] if d else [{"name": n, "missing": True, "segs": [], "champ_ms": None,
+                                                                    "map": "", "greedy": False}]
     ok = [r for r in runs if r["segs"]]
     diff = cfg_diff([r["segs"][0]["cfg"] for r in ok]) if len(ok) > 1 else {}
     L = [f"Run timeline: one row per {every_min:g} min of each resume segment. 'no-random' = laps without random "
@@ -254,7 +259,7 @@ def report(names, every_min=20, runs_dir=None):
         at, best = summary(r, every_s)
         hs = "  ".join(f"{h}h {_f(m).strip()}" for h, m in zip(HOURS, at))
         bs = (f"{best['med']:.2f} s (segment {best['seg'] + 1}, at {_hm(best['end'])})" if best else "-")
-        L.append(f"  {r['name']:<14} no-random median at {hs}   best {every_min:g}-min median: {bs}")
+        L.append(f"  {(r['name'] + ' ' + r['slug']).strip():<14} no-random median at {hs}   best {every_min:g}-min median: {bs}")
     return "\n".join(L) + "\n"
 
 

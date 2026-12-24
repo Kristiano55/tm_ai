@@ -28,16 +28,17 @@ for f in REPO.glob("*.py"):
     shutil.copy(f, tmp)
 (tmp / "pb.txt").write_text("0 accel 1\n")
 A, B, C, NEW, NEVER = "fake:1000:asphalt", "fake:600:dirt", "fake:800:grass", "fake:900:dirt", "fake:700:asphalt"
+BAD = "fake:500:asphalt"                             # TICK refuses to open this one
 entry = lambda m: {"map": m, "pb_file": str(tmp / "pb.txt") if m in (A, NEW) else "", "pb_seconds": 0}
 env = dict(os.environ, PYTHONPATH=str(REPO / "tests"), TMAI_IQN_WARMUP="3000", PYTHONIOENCODING="utf-8", TMAI_PROF_S="20",
-           TMAI_STAY="600", TICKGYM_FAKE_SESS=str(tmp / "sessions.txt"))
+           TMAI_STAY="600", TICKGYM_FAKE_SESS=str(tmp / "sessions.txt"), TICKGYM_FAKE_BAD=BAD, TICKGYM_FAKE_HICCUP=str(tmp / "hiccup"))
 bd = tmp / "runs" / "_base" / "universal"
 
 
 def run(*args, maps=(A, B, C), **kw):
     (tmp / "config.json").write_text(json.dumps(dict({
         "algo": "iqn", "run_type": "base", "base_name": "universal", "map_pool": [entry(m) for m in maps], "map": A, "envs": 2,
-        "test_every_laps": 3, "time_limit_min": 1, "iqn_resume_fill": 3000, "iqn_search_cars": 1, "iqn_search_tries": 2, "iqn_search_s": 1, "iqn_buffer": 30000}, **kw)))
+        "test_every_laps": 3, "time_limit_min": 2, "iqn_resume_fill": 3000, "iqn_search_cars": 1, "iqn_search_tries": 2, "iqn_search_s": 1, "iqn_buffer": 30000}, **kw)))
     p = subprocess.run([sys.executable, "-u", "tm_ai.py", *args], cwd=tmp, env=env, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=500)
     return p.returncode, p.stdout + p.stderr
@@ -80,6 +81,9 @@ om = T.OpenMaps(2, 5)
 got = [om.take(i, i) for i in range(5)] + [om.take(i % 5, i) for i in range(5, 200)]
 check("more cars than maps: spread evenly, never out of rows", sorted(int(x) for x in __import__("numpy").bincount(
     [om.take(i, i)[0] for i in range(5)])) == [2, 3])
+om = T.OpenMaps(3, 2)                                # TICK refuses map 0
+om.refused(0, om.take(0, 0)[1])
+check("a refused map is left out", [om.take(0, 0)[0], om.take(1, 0)[0], om.take(0, 0, 1)[0]] == [1, 2, 2])
 om = T.OpenMaps(3, 3)                                # a car on every map (2026-12-23: they stayed there for ever)
 [om.opened(om.take(i, i)[1], 10 + i) for i in range(3)]
 check("nobody to swap with yet", not om.swap() and om.take(0, 1, 0) is None and om.swap())
@@ -128,7 +132,10 @@ check("rewards frozen once for all maps", (bd / "rewards.json").exists() and not
 steps = torch.load(bd / "latest.pt", map_location="cpu")["steps"]
 
 n_ev = len(ev)
-code, out = run("train", maps=(A, B, C, NEW))
+(tmp / "hiccup").write_text("")                      # the first step fails: until 2026-12-24 that ended the whole training
+code, out = run("train", maps=(A, B, C, NEW, BAD))
+check("a lost connection and a map TICK refuses don't stop it", not (tmp / "hiccup").exists() and "TICK can't open this map" in out
+      and any(e.get("map") == slug[NEW] for e in events()[n_ev:]), out[-2500:])
 check("resumes with a map more", code == 0 and "Resumed IQN from latest.pt" in out and "Traceback" not in out
       and torch.load(bd / "latest.pt", map_location="cpu")["steps"] > steps, out[-2500:])
 tr = [e for e in events()[n_ev:] if e["k"] == "transfer"]

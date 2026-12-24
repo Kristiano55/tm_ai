@@ -49,6 +49,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   [--runs-dir DIR]` -> per resume segment and N-min bucket: steps, no-random laps from the spawn (finished/total,
   median, p10, best), test best/median, v, value loss, marks C (promoted) K (kick) B (blow-up in train.log); settings
   that differ between the runs; median at 1h/2h/3h. Also written to runs/_timeline.txt. Judge runs by these medians.
+  An all-maps run (`runs/_base/<name>`) gets one block per map.
 - `new_map.py` / `new_map.bat` — add maps to the one AI for every map (Kris asked 2026-12-23; freeze exception): paste TMX map IDs or
   links -> each map from trackmania.exchange into `maps_folder`, the record's ghost -> TICK input file (own GBX / LZO / input-bit reader,
   stdlib), replayed in TICK and only used when the time matches to the ms -> config.json map_pool + max_lap_seconds (>= 1.5 x the slowest
@@ -116,6 +117,11 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   loss map (`watchers(slug)` in iqn.train; messages start with the map name: `common.about`). Tests: one map per test in turn,
   only maps finished once; no rollback. Off, because they judge or change the one network by one map's times: collapse guard,
   adaptive rewards, plateau kick, stop at PB. rewards.json / iqn.json once in the base folder.
+- **Going back** (2026-12-24, `iqn.keep_state`, all IQN runs): no rollback here, so latest.pt is copied to
+  `states/latest_XXXXM.pt` per million steps (newest 24). Go back = training stopped, copy one over latest.pt.
+- **A map TICK refuses** (TickError with a status, e.g. "map-invalid" after a game update) is left out until the next start
+  (`OpenMaps.refused`); TICK not running (status 0) still stops with the usual message. Until 2026-12-24 it stopped the training,
+  and so did one lost connection (KeyError 'map' in the lap's info).
 - **Early phase per map** (2026-12-24, `iqn.per_map`, `_sched_x`, iqn.json `sched_x` = maps in the list at the first start; NEW base runs,
   missing = 1 = old behaviour): LR, random actions, Boltzmann, PER beta, gamma, mini-race growth and the blow-up guard's start count
   steps / maps. Before, all maps together used up the early phase (LR 1e-3 -> 5e-5 and epsilon -> 3 % at 3M steps) = 0.43M steps on
@@ -877,6 +883,21 @@ SharedReplay, learner/tester processes, mini-races, PER and the schedules of iqn
   without `watchdog()` -> dump all threads, status.json "froze", kill children, exit 3. The dashboard restarts runs
   marked "froze" or with a stale heartbeat (pid from status.json), also runs it didn't start; max 5 per hour.
 
+## Review 2026-12-24 (two advisors + the real run), fixed
+- `prepare_guide` keeps the run's own / reverted / guide line over a restart when record + line are the same files (before, every
+  Start put the record's line back while own_line.json still said "own"); a new record file resets own line + target check.
+- Practice starts: IQN keeps the PB's start points on its own line (pace practice had none there); start points > 15 m off the current
+  line are never picked (`st["on"]`: paid nothing, "no progress" after 4 s); `_blame` no longer assumes the list is sorted by place
+  (champion's points come first, then the PB's), so crashes count for the right start point.
+- Target check only for a map whose last 5 tests finished >= 4 times (best.json `recent`): Blue finishes 35 % of its tests, all 3 of its
+  new lines were "reverted" for nothing.
+- Search: the winner's driven steps always go into the replay with full 3-step returns (dedupe is for try rows only).
+- Dashboard: Stop has no kill timer for a training it didn't start (it hit the NEXT training); a training that ended "crashed: ..." is
+  restarted like a frozen one (same 5 per hour); "next champion test in" counts laps since the last test over restarts; keeps only the
+  last 2000 finished laps in memory.
+- Speed: watchdog re-arms once per second, `_cross` instead of np.cross, `_branch_copy`: Python per car step 3.2 -> 1.4 ms (sandbox).
+- Tests: tests/test_review_fixes2.py; **all tests: `python tests/run_all.py [name part ...]`** (each file in its own process, ~20 min).
+
 ## Testing (no game needed)
 ```
 mkdir /tmp/t && cp *.py /tmp/t && cd /tmp/t                 # all modules (tm_ai.py is split into several)
@@ -888,6 +909,7 @@ The fake car drives straight along z for 1000 m (2 checkpoints); finishing ~13.3
 Fake map names `fake:<length>:<surface>` (asphalt 80 m/s / dirt 50 / grass 45, own material ids) for base tests.
 `TICKGYM_FAKE_MS=5` makes each fake step take ~5 ms (random, like a busy TICK) for speed tests;
 `TMAI_BENCH_S` / `TMAI_BENCH_CARS` shorten the benchmark. `TICKGYM_FAKE_DETOUR=1` adds a 620 m side loop at z=200 (just doable inside the 8 s far-off limit at full gas; it drifts 60 m along z so "no progress" doesn't end it);
+`TICKGYM_FAKE_HICCUP=<file>`: the next step loses the connection once; `TICKGYM_FAKE_BAD=<map>`: TICK refuses that map.
 `TICKGYM_FAKE_DETOUR=<file>` only while that file exists. Section fallback test: trace `pb.txt` ("0 accel 1") with
 `prepare_guide` WITHOUT the detour (straight "WR" line), then train with the detour, then delete the file.
 `TICKGYM_FAKE_SESS=<file>`: logs every map opened / closed and keeps sessions reusable across processes (count the openings).

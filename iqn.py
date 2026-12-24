@@ -15,6 +15,7 @@ import json
 import math
 import multiprocessing as mp
 import os
+import shutil
 import time
 from functools import partial
 from pathlib import Path
@@ -1001,8 +1002,9 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None, maps=None, o
             if fin and not reverted and (promoted or not (run_dir / "profile.npy").exists()):   # ghost: champion only
                 T.champion_ghost(env, run_dir, ms, log)
             T.own_line_update(cfg, run_dir, log, rolled=rolled, test_ms=ms)
+            best["recent"] = (best.get("recent") or [])[-4:] + [int(fin)]
             if promoted and T.target_check_on(cfg):
-                T.target_check_start(run_dir, cfg, ms)  # new target: unproven until the next tests pass
+                T.target_check_start(run_dir, cfg, ms, best["recent"])  # new target: unproven until the next tests pass
             T.write_json(best_file, best)
             log(k="test", lap_n=msg["lap_n"], ms=ms, champ_ms=champ, promoted=promoted, rolled_back=rolled,
                 tries=len(tries), finished_tries=n_fin, reverted=reverted)
@@ -1015,6 +1017,8 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None, maps=None, o
                 env = None
         except Exception as e:
             T.say(f"Champion test failed: {str(e)[:120]}")
+            if env is not None:
+                env.close()                              # else its TICK gym stays open
             env = None
         finally:
             busy.value = 0
@@ -1364,6 +1368,19 @@ def cpu_snap(nets, opt, sl=None):
     return {**d, "opt": o, "t": time.time(), **({"sl": sl.detach().cpu().clone()} if sl is not None else {})}
 
 
+def keep_state(ckpt, steps, every=1_000_000, n=24):
+    """A copy of latest.pt per million steps in states/ (the newest 24, ~22 MB each): one network for every map has no
+    champion to roll back to, so this is how a run goes back to before it got worse (copy one over latest.pt)."""
+    d = ckpt.parent / "states"
+    f = d / f"latest_{int(steps) // every:04d}M.pt"
+    if steps < every or f.exists():
+        return
+    d.mkdir(exist_ok=True)
+    shutil.copyfile(ckpt, f)
+    for old in sorted(d.glob("latest_*M.pt"))[:-n]:
+        old.unlink()
+
+
 def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, stats, wbuf, wlock, stop_evt, ready_evt,
                  errq):
     import traceback
@@ -1497,6 +1514,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                 d["learner"], d["sl"] = learner, st["sl"].tolist()
             try:
                 T.atomic_save(ckpt, lambda p: torch.save(d, p))      # tmp + rename, previous kept as latest.prev.pt
+                keep_state(ckpt, d["steps"])
             except Exception as e:
                 T.say(f"IQN: saving latest.pt failed ({type(e).__name__}: {e})")
 
@@ -1572,7 +1590,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                 if (run_dir / "KICK").exists():
                     apply_kick(net, ema, cfg, n_in, n_act, dev, publish)
                     (run_dir / "KICK").unlink(missing_ok=True)
-            if now - last_save > 20:
+            if now - last_save > 60:
                 last_save = now
                 save()
             steps = int(ctr[0])
@@ -2079,7 +2097,7 @@ def train(cfg):
                 tpend[i] = []
             if isinstance(msg, dict):
                 if "branch" in msg:                     # real windows end here, bootstrapping from the branch state
-                    flush(pend[i], nobs, 0, rs)
+                    flush(pend[i], nobs, 0, rows)
                     pend[i] = []
                     seen[i] = seen[i][1:] + [set()]
                 if "commit" in msg:
@@ -2093,7 +2111,9 @@ def train(cfg):
             rows += dedupe(i, rs)
 
     def dedupe(i, rs):
-        """Search car rows whose first (obs, action) was already added in the last n_seen branches are dropped."""
+        """Rows of search tries whose first (obs, action) was already added in the last n_seen branches are dropped. Not
+        the driven ones: the winner's first 0.5 s is there as a try too, but cut to 1-step returns (its inputs differ from
+        the network's), and driven it teaches with full N-step returns."""
         out = []
         for row in rs:
             h = hash((row[0].tobytes(), row[1]))
@@ -2161,9 +2181,9 @@ def train(cfg):
                         n_real -= 1
                     elif kind == "try" and info.get("end") != "car restarted":
                         collect(i, cur_obs[i], cur_act[i], nobs, r, done, info, rs, pq=tpend[i])
+                        rows += dedupe(i, rs)
                     else:
-                        collect(i, cur_obs[i], cur_act[i], nobs, r, done, info, rs)
-                    rows += dedupe(i, rs)
+                        collect(i, cur_obs[i], cur_act[i], nobs, r, done, info, rows)
                     ents.append((i, nobs, r, done, info))
                 else:
                     collect(i, cur_obs[i], cur_act[i], nobs, r, done, info, rows)

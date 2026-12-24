@@ -65,10 +65,12 @@ class Store:
 
     def clear(self):
         self.off = 0
-        self.laps, self.tests, self.upds = [], [], []     # laps: (lap number, ms, greedy, t) of full laps only
+        self.laps, self.tests, self.upds = [], [], []     # laps: (lap number, ms, greedy, t), last 2000 finished full laps
+        self.best = None                                     # fastest full lap, ms
         self.fins = deque(maxlen=50)                         # full laps without search cars: finished?
         self.glaps = []                                      # IQN exploitation laps (no random actions): [n, s]
         self.n_all, self.n_mid, self.full = 0, 0, False      # full: same rule as common.full_lap_done
+        self.since_test = 0                                  # laps since the last champion test (search laps don't count)
         self.rbs, self.ends = [], []
         self.targets = []                                    # reward target changes: ghost rebuilds, section switches
         self.sess_t0, self.sess_lap0, self.last_t = None, 0, None
@@ -118,6 +120,7 @@ class Store:
             self.notice = e.get("notice")
         elif k == "lap":
             self.n_all += 1
+            self.since_test += not e.get("search")
             if e.get("x") is not None and e.get("end") != "finished":
                 self.ends.append([e["x"], e["z"], e.get("end", ""), 1 if e.get("mid") else 0, e.get("t") or 0])
                 del self.ends[:-3000]
@@ -127,12 +130,16 @@ class Store:
                 self.full = self.full or bool(e.get("ms") and not e.get("search"))
                 if not e.get("search"):
                     self.fins.append(bool(e.get("ms")))
-                self.laps.append((self.n_all, e.get("ms"), 1 if e.get("greedy") else 0, e.get("t") or 0))
+                if e.get("ms"):
+                    self.best = min(self.best or e["ms"], e["ms"])
+                    self.laps.append((self.n_all, e["ms"], 1 if e.get("greedy") else 0, e.get("t") or 0))
+                    del self.laps[:-2000]
                 if e.get("greedy") and e.get("ms"):
                     self.glaps.append([self.n_all, e["ms"] / 1000.0])
                     del self.glaps[:-2000]
         elif k == "test":
-            self.tests.append(e)
+            self.since_test = 0
+            self.tests.append({**e, "lap_n": int(e.get("lap_n") or 0) + self.sess_lap0})    # the trainer counts per session
         elif k in ("target", "section") and not slug:
             self.targets.append({"lap": self.n_all, "k": k, "what": e.get("what") or e.get("mode")})
             del self.targets[:-1000]
@@ -398,9 +405,7 @@ def build_state(slug=None):
         state, reason = status.get("state", "idle"), status.get("reason", "")
 
     S = STORE
-    fin = [(lp[0], lp[1] / 1000.0) for lp in M.laps if lp[1]]
-    last20 = [s for _, s in fin][-20:]
-    last_test_lap = S.tests[-1]["lap_n"] if S.tests else 0
+    last20 = [lp[1] / 1000.0 for lp in M.laps[-20:]]
     sess_end = now if running else (S.last_t or now)
     upd = S.upds[-1] if S.upds else {}
     log_path = rd / "train.log"
@@ -419,8 +424,8 @@ def build_state(slug=None):
         "session_min": round((sess_end - S.sess_t0) / 60, 1) if S.sess_t0 else 0,
         "finished_pct": M.finish_rate(),
         "recent_avg": sum(last20) / len(last20) if last20 else None,
-        "best_lap": min((s for _, s in fin), default=None),
-        "next_test_in": max(0, cfg["test_every_laps"] - (S.n_all - last_test_lap)),
+        "best_lap": M.best / 1000.0 if M.best else None,
+        "next_test_in": max(0, cfg["test_every_laps"] - S.since_test),
         # same rule as the trainers (common.full_lap_done): a champion, or a finished FULL lap in this run's events
         "tests_wait": not (best.get("champion_ms") or M.full),
         "hit_ramp": read_json(md / "hit_ramp.json") or None,
@@ -430,7 +435,7 @@ def build_state(slug=None):
         "learn": {k: upd.get(k) for k in ("aux", "sil", "sil_act", "sil_n")},
         "updates": upd.get("u", 0), "steps": upd.get("steps", 0), "speed": upd.get("speed"),
         # the last 2000 finished full laps: [lap number, s, no-random lap, event time] (the page draws at most these)
-        "laps": [[lp[0], round(lp[1] / 1000.0, 3), lp[2], round(lp[3], 1)] for lp in M.laps if lp[1]][-2000:],
+        "laps": [[lp[0], round(lp[1] / 1000.0, 3), lp[2], round(lp[3], 1)] for lp in M.laps],
         "glaps": M.glaps[-1000:], "marks": map_marks(md),
         "tests": [{"lap_n": t["lap_n"], "ms": t["ms"], "champ_ms": t["champ_ms"], "t": t.get("t"),
                    "promoted": t["promoted"], "rolled_back": t["rolled_back"]} for t in M.tests[-400:]],
@@ -581,7 +586,7 @@ def kill_pid(pid):
 def frozen_guard():
     """Training that froze is restarted from its last checkpoint: the trainer marks status.json "froze" itself
     (its freeze guard), or its heartbeat stops for 150 s. Also for runs this dashboard did not start (the pid comes
-    from status.json)."""
+    from status.json), and for training that crashed (an error after it had started)."""
     restarts = []
     while True:
         time.sleep(15)
@@ -597,17 +602,20 @@ def frozen_guard():
             hb, pid = st.get("heartbeat", now), st.get("pid")
             froze = st.get("state") == "froze" and now - hb < 600
             stale = st.get("state") == "running" and 150 < now - hb < 1800 and (alive() or pid_alive(pid))
-            if not (froze or stale):
+            why = str(st.get("reason", ""))
+            crashed = st.get("state") == "stopped" and why.startswith("crashed") and now - hb < 600 and not alive()
+            if not (froze or stale or crashed):
                 continue
             restarts[:] = [t for t in restarts if now - t < 3600] + [now]
             with open(rd / "train.log", "a", encoding="utf-8") as f:
-                f.write(time.strftime("%H:%M:%S ") + ("Training froze; " if froze else "Training froze for 150 s; ")
-                        + "restarting from the last checkpoint (stacks in hang.txt).\n")
+                f.write(time.strftime("%H:%M:%S ") + (f"Training {why}; restarting from the last checkpoint.\n" if crashed else
+                        ("Training froze; " if froze else "Training froze for 150 s; ")
+                        + "restarting from the last checkpoint (stacks in hang.txt).\n"))
             if alive():
                 kill_proc()
             elif pid_alive(pid) and pid != os.getpid():
                 kill_pid(pid)
-            st["state"] = "stopped"
+            st["state"], st["reason"] = "stopped", "restarted after: " + (why or "froze")
             (rd / "status.json").write_text(json.dumps(st), encoding="utf-8")
             time.sleep(5)
             if rd != cfgmod.run_dir(cfg):
@@ -701,7 +709,8 @@ def stop():
         return
     (rd / "STOP").write_text("stop")                       # graceful: saves the model first
     # hard stop if it hangs - only THIS process: a training started later must never be killed by this timer
-    threading.Timer(90, kill_proc, args=(PROC["p"],)).start()
+    if PROC["p"] is not None:                              # None = this dashboard didn't start it
+        threading.Timer(90, kill_proc, args=(PROC["p"],)).start()
 
 
 def open_folder(path):

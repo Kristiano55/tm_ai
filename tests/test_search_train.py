@@ -1,6 +1,6 @@
 """Search while training, end to end on the fake tickgym (plan docs/plans/search_update.md C).
 Usage: python tests/test_search_train.py [--corner]  -> PASS/FAIL per check, exit 1 on failure.
-1-min IQN run, 3 cars, 1 search car: no crash, search lap events, the 5-min search line, the replay grows, the
+3-min IQN run, 3 cars, 1 search car: no crash, search lap events, the 5-min search line, the replay grows, the
 other cars' laps are normal; an old run (iqn.json without "search") gets no search. --corner: TICKGYM_FAKE_CORNER=1
 with gas+brake, prints how often the search car vs the normal cars hold gas+brake at z 400..460 (no assert)."""
 import json, os, shutil, subprocess, sys, tempfile
@@ -15,7 +15,7 @@ def check(name, cond, extra=""):
     print(("PASS " if cond else "FAIL ") + name + (f"  ({extra})" if extra else ""))
 
 
-def run(extra_cfg, env_extra=None, minutes=1):
+def run(extra_cfg, env_extra=None, minutes=3):
     tmp = Path(tempfile.mkdtemp(prefix="tc-search-"))
     for f in REPO.glob("*.py"):
         shutil.copy(f, tmp)

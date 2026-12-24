@@ -56,7 +56,7 @@ def steer_levels(n, mode="progressive"):
     return np.concatenate([-pos[::-1], [0], pos])
 
 
-_HANG = {"file": None, "pet": time.time(), "guard": None}
+_HANG = {"file": None, "pet": time.time(), "armed": 0.0, "guard": None}
 
 
 def action_space(nvec, analog):
@@ -92,7 +92,10 @@ N_PRIV = cfgmod.N_PRIV                            # not from ppo_ext: that loads
 
 def watchdog(seconds=90):
     """Re-armed while things move. If this process is stuck this long, all its threads' stacks go to hang.txt."""
-    _HANG["pet"] = time.time()
+    now = _HANG["pet"] = time.time()
+    if now - _HANG["armed"] < 1.0:                    # re-arming starts a thread: once a second is enough
+        return
+    _HANG["armed"] = now
     try:
         faulthandler.cancel_dump_traceback_later()
         faulthandler.dump_traceback_later(seconds, repeat=False, file=_hang_file())
@@ -102,6 +105,7 @@ def watchdog(seconds=90):
 
 def watchdog_off():
     """Before a wait that may legitimately last long (an idle tester waiting for its next test): no hang dump."""
+    _HANG["armed"] = 0.0
     try:
         faulthandler.cancel_dump_traceback_later()
     except Exception:
@@ -328,6 +332,16 @@ def redact(cfg):
 _WRITE_FAILED = set()
 
 
+def replace_file(tmp, path):
+    """os.replace that waits out a short file lock (Windows: the dashboard or antivirus is reading the file)."""
+    for i in range(3):
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:
+            time.sleep(0.05 * (i + 1))
+    os.replace(tmp, path)
+
+
 def write_json(path, obj):
     tmp = f"{path}.{os.getpid()}.tmp"                 # per process: cars writing the same file never share a temp
     for i in range(3):                                # Windows: a reader (dashboard, antivirus) can lock the file briefly
@@ -351,8 +365,8 @@ def atomic_save(path, write, backup=True):
     tmp = path.with_name(path.stem + ".tmp" + path.suffix)
     write(tmp)
     if backup and path.exists():
-        os.replace(path, path.with_name(path.stem + ".prev" + path.suffix))
-    os.replace(tmp, path)
+        replace_file(path, path.with_name(path.stem + ".prev" + path.suffix))
+    replace_file(tmp, path)
 
 
 LOW_MEM_MSG = ("Windows ran out of virtual memory (error 1455: the paging file is too small). Raise Windows virtual "
@@ -512,13 +526,19 @@ def _f(obj, name, default=0.0):
         return default
 
 
+def _cross(a, v):
+    """np.cross(a, v) for one vector a and v [..., 3]: same numbers, a third of the time (several times per car step)."""
+    x, y, z = v[..., 0], v[..., 1], v[..., 2]
+    return np.stack([a[1] * z - a[2] * y, a[2] * x - a[0] * z, a[0] * y - a[1] * x], -1)
+
+
 def to_car_frame(q, v):
     """Rotate world vector v into the car frame. q = world orientation (x, y, z, w)."""
     x, y, z, w = (float(c) for c in q)
     qv = np.array([-x, -y, -z])                      # conjugate = inverse rotation
     v = np.asarray(v, dtype=np.float64)
-    t = 2.0 * np.cross(qv, v)
-    return v + w * t + np.cross(qv, t)
+    t = 2.0 * _cross(qv, v)
+    return v + w * t + _cross(qv, t)
 
 
 def to_car_frame_many(q, vs):
@@ -526,8 +546,8 @@ def to_car_frame_many(q, vs):
     x, y, z, w = (float(c) for c in q)
     qv = np.array([-x, -y, -z])
     vs = np.asarray(vs, dtype=np.float64)
-    t = 2.0 * np.cross(qv, vs)
-    return vs + w * t + np.cross(qv, t)
+    t = 2.0 * _cross(qv, vs)
+    return vs + w * t + _cross(qv, t)
 
 
 # --- reference line (the driven path of a finished lap) ---------------------------------------
@@ -549,7 +569,7 @@ def save_npy(path, arr):
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "wb") as f:
         np.save(f, arr)
-    os.replace(tmp, path)
+    replace_file(tmp, path)
 
 
 def line_progress(pts, seg, cum, pos, di):
@@ -767,9 +787,13 @@ def target_promote_begin(run_dir, cfg, ms):
     save_good_target(run_dir)
 
 
-def target_check_start(run_dir, cfg, ms):
-    """Call on a promotion AFTER the target rebuild: the new target is unproven until CHECK_TESTS later tests."""
-    if target_check_on(cfg):
+def target_check_start(run_dir, cfg, ms, recent=None):
+    """Call on a promotion AFTER the target rebuild: the new target is unproven until CHECK_TESTS later tests. recent: this
+    map's last 5 tests finished (1 / 0)? With fewer than 4 of 5 the next failures say nothing about the line: no check
+    (universal_2: Blue finishes 35 % of its tests, all 3 of its new lines were "reverted")."""
+    if recent is not None and sum(recent[-5:]) < 4:
+        (Path(run_dir) / "target_check.json").unlink(missing_ok=True)
+    elif target_check_on(cfg):
         write_json(Path(run_dir) / "target_check.json", {"champ_ms": ms, "tests": 0, "fails": 0, "t": time.time()})
 
 

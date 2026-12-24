@@ -744,6 +744,14 @@ def prepare_guide(cfg, run_dir):
         save_npy(out, hist)
         write_json(run_dir / "pb_trace.json", {"file": str(src), "mtime": src.stat().st_mtime, "ms": ms})
         say(f"Traced your PB: {ms / 1000:.3f} s, {int(hist[-1, 4])} checkpoints")
+        for n in ("own_line.json", "target_check.json"):         # they judge the old record's line
+            (run_dir / n).unlink(missing_ok=True)
+    elif all((run_dir / n).exists() for n in ("centerline.npy", "profile.npy")):
+        # same record: keep the line the AI trains on (its own line, a reverted target). Until 2026-12-24 every start put
+        # the record's line back, also under a run on its own line: those get their own line again here
+        line = read_json(run_dir / "centerline.json")
+        if line.get("own") or (own_on(run_dir) and build_own_line(run_dir)) or line.get("guide"):
+            return
     r = build_guide(run_dir)
     if r:
         say(f"Target line: sections {' '.join(r[1])}, pace {r[0] / 1000:.3f} s. The AI is pulled toward it only "

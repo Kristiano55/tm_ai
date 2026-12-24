@@ -65,7 +65,7 @@ def iqn_layout_unchanged():
 # --- Task 2 ---------------------------------------------------------------------------------------------------
 @test
 def camera_adds_two_channels():
-    e1, _ = env_for("iqn", run="c1")
+    e1, _ = env_for("iqn", run="c1", surf_more=False, grip_inputs=False)   # what v2 never has
     e2, cfg = env_for("iqn2", run="c2")
     n = cfg["cam_w"] * cfg["cam_h"]
     o1, _ = e1.reset()
@@ -220,7 +220,8 @@ def frontier_starts_before_any_finish():
     assert env.starts, "no start points from the frontier drive"
     assert env.start_i is not None
     env.mid_p = 1.0
-    info = drive_lap(env)                                 # a mid start drives further than the first lap
+    env._pick_start = lambda: len(env.starts) - 1
+    info = drive_lap(env)                                 # the last start point: further than the first lap
     s1 = json.loads((rd / "frontier_actions.json").read_text())
     assert s1["s"] > s0["s"] + 20, (s0["s"], s1["s"])
     assert len(s1["acts"]) > len(s0["acts"]), "frontier actions must include the start point's prefix"
@@ -576,6 +577,7 @@ def starts_focus_failing_section():
     env.starts[-1]["s"] = 9e3                                            # sort order: PB starts interleaved
     hard = 10                                                            # the cp-8 start right before CP9
     env.starts[hard]["s"] = 1e4
+    env._starts_line = env._line_m                                       # their places are known already
     n = len(env.starts)
     env.tloss = np.random.default_rng(1).uniform(0, 1, n)
     env.np_random = np.random.default_rng(0)

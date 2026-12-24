@@ -7,6 +7,7 @@ import copy, numpy as np, os
 # TICKGYM_FAKE_HANG=<file path>: when that file exists, the next car to step deletes it and hangs forever.
 _DET=os.environ.get("TICKGYM_FAKE_DETOUR","")
 _HANG=os.environ.get("TICKGYM_FAKE_HANG","")
+_HICC=os.environ.get("TICKGYM_FAKE_HICCUP","")   # a file: the next step raises TransportError once
 # TICKGYM_FAKE_FAIL=<file path>: when that file exists, the next car to reset deletes it and raises TransportError
 # (like "the connection failed: timed out"); the file content = how many resets in a row fail (2 kills a car)
 _FAIL=os.environ.get("TICKGYM_FAKE_FAIL","")
@@ -141,6 +142,9 @@ class G:
         if _HANG and os.path.exists(_HANG):
             try: os.remove(_HANG); time.sleep(10**6)
             except FileNotFoundError: pass
+        if _HICC and os.path.exists(_HICC):                # one step fails like a lost connection
+            try: os.remove(_HICC); raise TransportError("the connection failed: timed out")
+            except FileNotFoundError: pass
         _wait(FAKE_MS); s.tick+=ticks; s.v=min(s.v+(1.6 if accelerate else -1),s.vmax); s.v=max(s.v,0)
         if getattr(s,'brk',False) and not accelerate: s.v=max(s.v-2,0)
         if CORNER and 400<=s.z<460: s.v=min(s.v,60.0 if (accelerate and s.brk) else 35.0)
@@ -217,6 +221,7 @@ class Client:
         Client.N+=1; i=2**63+os.getpid()*10000+Client.N   # TICK's ids are unsigned 64-bit
         s._log(f"open {i} {m}"); return i
     def open_map(s,m):
+        if m and m==os.environ.get("TICKGYM_FAKE_BAD"): raise TickError("map-invalid (422): the map cannot be simulated")
         uid="FAKE"+hashlib.sha1(str(m).encode()).hexdigest()[:10]
         return Session(s,SessionInfo(s._new(m),None,
                                      NS(path=m,map_uid=uid,sha256=hashlib.sha256(str(m).encode()).hexdigest())))

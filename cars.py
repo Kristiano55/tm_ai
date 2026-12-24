@@ -15,7 +15,7 @@ from pathlib import Path
 import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
-from tickgym import Action, Client, InputText, Lidar, TelemetryGroup, TransportError
+from tickgym import Action, Client, InputText, Lidar, TelemetryGroup, TickError, TransportError
 
 import config as cfgmod
 from common import *  # noqa: F401,F403
@@ -37,6 +37,7 @@ class OpenMaps:
         self.n, self.cars = n_maps, n_cars           # rows: TICK's session id, map + 1, car + 1 (0 = nobody there), last use
         self.limit = max(limit or n_maps, n_cars + 1)
         self.a = mp.get_context("spawn").Array("Q", 4 * (n_maps + n_cars))   # TICK's ids go up to 2^64
+        self.bad = mp.get_context("spawn").RawArray("b", n_maps)      # maps TICK refused to open: left out until the next start
 
     def _rows(self):
         return np.frombuffer(self.a.get_obj(), np.uint64).reshape(-1, 4)
@@ -52,8 +53,11 @@ class OpenMaps:
             cars = np.bincount(t[t[:, 2] > 0, 1].astype(np.int64), minlength=self.n + 1)[1:]
             free = {int(m) - 1: r for r, m in enumerate(t[:, 1]) if m and not t[r, 2]}       # open, nobody there
             more = np.count_nonzero(t[:, 1]) < max(self.n, self.cars)          # TICK may open another one
-            ks = [m for m in ((start + j) % self.n for j in range(self.n)) if m != home and (more or m in free)]
+            ks = [m for m in ((start + j) % self.n for j in range(self.n))
+                  if m != home and (more or m in free) and not self.bad[m]]
             if not ks:
+                if all(self.bad):
+                    raise RuntimeError("TICK refused to open every map in the list")
                 return None
             k = min(ks, key=lambda m: cars[m])
             if k not in free and free and np.count_nonzero(t[:, 1]) >= self.limit:
@@ -85,6 +89,12 @@ class OpenMaps:
 
     def opened(self, row, sid):
         self.a[4 * row] = int(sid)
+
+    def refused(self, k, row):
+        """TICK can't open map k (e.g. "map-invalid" after a game update): no car tries it again in this session."""
+        with self.a.get_lock():
+            self.bad[k] = 1
+            self._rows()[row] = 0
 
     def any(self, k):
         """An open map k for the test driver (it takes no snapshots, so it can share one with a car); 0 = none."""
@@ -129,16 +139,27 @@ def car_worker(cfg, run_dir, conn, rot=None):
 
         def next_map(start, home=None):
             t0 = time.time()
-            while (got := rot["open"].take(rot["start"], start % len(rot["maps"]), home)) is None:
-                time.sleep(0.02)
-                if time.time() - t0 > 10:            # nobody to swap with: back to its own map
-                    home = None
-            k, row, sid = got
-            c, d = rot["maps"][k]
-            about(c.get("_slug"))
-            e = TMEnv(dict(c, _sid=sid), d)
-            rot["open"].opened(row, e.session.id)
-            return k, e
+            while True:
+                got = rot["open"].take(rot["start"], start % len(rot["maps"]), home)
+                if got is None:
+                    time.sleep(0.02)
+                    if time.time() - t0 > 10:        # nobody to swap with: back to its own map
+                        home = None
+                    continue
+                k, row, sid = got
+                c, d = rot["maps"][k]
+                about(c.get("_slug"))
+                try:
+                    e = TMEnv(dict(c, _sid=sid), d)
+                except TickError as ex:
+                    if not getattr(ex, "status", 1):   # 0 = TICK itself can't be reached: not the map's fault
+                        raise
+                    say(f"TICK can't open this map, it is left out until the next start: {str(ex)[:120]}"
+                        + tick_version_hint(str(ex)))
+                    rot["open"].refused(k, row)
+                    continue
+                rot["open"].opened(row, e.session.id)
+                return k, e
         if rot:
             idx, env = next_map(rot["start"])
         else:
