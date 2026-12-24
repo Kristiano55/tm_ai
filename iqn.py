@@ -2056,13 +2056,14 @@ def train(cfg):
 
     def search_step(ents, rows):
         """Search cars' replies (i, nobs, r, done, info) -> their next message (one batched q forward)."""
-        q = search_qfn(np.stack([e[1] for e in ents]), value=False)
+        need = [e for e in ents if srch.needs_q(e[0], e[3], e[4])]        # the network is ~90 % of this loop's "collect" time
+        q = dict(zip([e[0] for e in need], search_qfn(np.stack([e[1] for e in need]), value=False))) if need else {}
         h_mr = mr_len(cfg, int(ctr[0]))[0]
-        for (i, nobs, r, done, info), qi in zip(ents, q):
+        for i, nobs, r, done, info in ents:
             if info.get("end") == "car restarted":
                 srch.reset(i)
                 tpend[i], pend[i], done = [], [], False
-            msg = srch.next(i, nobs, qi, r, done, info, search_qfn, end_code(info) if done else None, h_mr)
+            msg = srch.next(i, nobs, q.get(i), r, done, info, search_qfn, end_code(info) if done else None, h_mr)
             rs = []
             if srch.try_ended(i):                       # a try ended (H steps or lap end): its windows to the replay
                 flush(tpend[i], info.get("terminal_observation", nobs) if done else nobs,
