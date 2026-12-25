@@ -38,18 +38,22 @@ class OpenMaps:
         self.n, self.cars = n_maps, n_cars           # rows: TICK's session id, map + 1, car + 1 (0 = nobody there), last use
         self.limit = max(limit or n_maps, n_cars + 1)
         self.a = mp.get_context("spawn").Array("Q", 4 * (n_maps + n_cars))   # TICK's ids go up to 2^64
+        self.left = mp.get_context("spawn").RawArray("Q", n_maps)     # when a car last left each map: 1, 2, 3 ... (0 = no car yet)
         self.bad = mp.get_context("spawn").RawArray("b", n_maps)      # maps TICK refused to open: left out until the next start
 
     def _rows(self):
         return np.frombuffer(self.a.get_obj(), np.uint64).reshape(-1, 4)
 
     def take(self, car, start, home=None):
-        """`car` leaves its map and goes to the first one from `start` on with the fewest cars, not `home`
+        """`car` leaves its map and goes to the one with the fewest cars, of those to the one no car has driven for the longest
+        time (none of them driven yet: the first from `start` on), not `home`
         -> (map, row, id or 0), or None: no other map is free, its own one now is."""
         old = 0
         with self.a.get_lock():
             t = self._rows()
             mine = t[:, 2] == car + 1                # also the map of a car that died and was replaced
+            for m in t[mine, 1]:
+                self.left[int(m) - 1] = max(self.left) + 1
             t[mine, 2], t[mine, 3] = 0, np.maximum(t[mine, 3], self._now())    # keeps the time of a running test (any)
             t[(t[:, 2] == 0) & (t[:, 0] == 0)] = 0   # it died before the map was open
             cars = np.bincount(t[t[:, 2] > 0, 1].astype(np.int64), minlength=self.n + 1)[1:]
@@ -61,7 +65,7 @@ class OpenMaps:
                 if all(self.bad):
                     raise RuntimeError("TICK refused to open every map in the list")
                 return None
-            k = min(ks, key=lambda m: cars[m])
+            k = min(ks, key=lambda m: (cars[m], self.left[m]))
             if k not in free and free and np.count_nonzero(t[:, 1]) >= self.limit:
                 r = min(free.values(), key=lambda x: t[x, 3])
                 old, t[r] = int(t[r, 0]), 0
@@ -133,7 +137,7 @@ def car_worker(cfg, run_dir, conn, rot=None):
     Replies (obs, reward, done, info, timing) where timing = (TICK, observation, rest of env, waited for action).
     After a {"net"} message the info also has "q": the driving network's action values for that observation (npq.py).
     rot (map pool): {"maps": [(cfg, run_dir), ...], "start": i, "stride": k, "every": N, "open": OpenMaps}: car i drives
-    maps[start] and moves on by `stride` maps (or the next one with fewer cars) every N laps (only when there are more
+    maps[start] and moves on to the map that waited longest (OpenMaps.take; `stride`: only among new maps) every N laps (only when there are more
     maps than such cars). With a car on every map, one that has driven half its time there already swaps.
     "steps" instead of "every": it moves on at the end of the lap in which it has driven that many steps there, so a map
     with short laps (early crashes) gets as much driving as a long one."""

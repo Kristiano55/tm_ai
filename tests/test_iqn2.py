@@ -1037,7 +1037,7 @@ def replay_packs_surface_bits():
         idx = np.array([3, 3, 49, 0])
         for x, y in zip(other.sample_raw(4, idx), plain.sample_raw(4, idx)):
             assert x.dtype == y.dtype and (x == y).all()
-        assert iqn.replay_bytes(1, dim, bits) < 0.45 * iqn.replay_bytes(1, dim), iqn.replay_bytes(1, dim, bits)
+        assert iqn.replay_bytes(9999, dim, bits) < 0.45 * iqn.replay_bytes(9999, dim), iqn.replay_bytes(9999, dim, bits)
         other.close()
     finally:
         buf.close()
@@ -1047,12 +1047,11 @@ def replay_packs_surface_bits():
 @test
 def replay_fits_ram():
     import iqn
-    per = iqn.replay_bytes(1, 622)
-    assert 2400 < per < 2600, per
+    per = iqn.replay_bytes(100000, 622) / 1e5
+    assert 1300 < per < 1400, per
     assert iqn.replay_fit(1200000, 622, avail=8e9) == 1200000                  # 3 GB fits in 8 GB free
-    small = iqn.replay_fit(1200000, 622, avail=3e9)                            # 2 GB room after the headroom
-    assert 300000 <= small < 1200000 and small * per <= 2e9, small
-    assert iqn.replay_fit(1200000, 622, avail=2.2e9) == 470000                  # caelid_11: 2.2 GB free
+    small = iqn.replay_fit(1200000, 622, avail=2.2e9)                          # 1.2 GB room after the headroom
+    assert 800000 <= small < 1200000 and small * per <= 1.2e9, small
     assert iqn.replay_fit(1200000, 622, avail=1e9) == 300000                    # never below the old default
     assert iqn.replay_fit(200000, 622, avail=1e9) == 200000                     # a small asked size stays
 

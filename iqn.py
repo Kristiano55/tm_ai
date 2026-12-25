@@ -17,6 +17,7 @@ import multiprocessing as mp
 import os
 import shutil
 import time
+from collections import OrderedDict
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -546,10 +547,17 @@ REPLAY_HEADROOM_GB = 1.0   # RAM kept free for the learner, the tester and Windo
 REPLAY_FLOOR = 300000      # never shrunk below this (the old default; caelid_11 collapsed on a shrunk 100k replay)
 
 
+def n_frames(cap):
+    """Observations a SharedReplay of cap experiences has room for: one each + 5 % for lap / search try ends
+    (fake training with search: 3-4 %)."""
+    return cap + cap // 20 + 64
+
+
 def replay_bytes(cap, dim, bits=()):
-    """RAM of a SharedReplay: two observations (float16, on/off inputs 1 bit) + action, rewards, steps, end, cost, priority."""
+    """RAM of a SharedReplay: its observations (float16, on/off inputs 1 bit) + where the two of an experience are, action,
+    rewards, steps, end, cost, priority."""
     nb = sum(b - a for a, b in bits)
-    return int(cap) * (2 * (2 * (dim - nb) + (nb + 7) // 8) + 8 + 4 * N_STEP + 8 + 1 + 4 + 4)
+    return n_frames(int(cap)) * (2 * (dim - nb) + (nb + 7) // 8) + int(cap) * (4 + 4 + 2 + 4 * N_STEP + 1 + 1 + 4 + 4)
 
 
 def bit_cols(cfg):
@@ -589,6 +597,20 @@ class BitObs:
         return self.take(idx, np.empty((len(idx), self.shape[1]), np.float16))
 
 
+class Seen:
+    """The first (or second) observation of each experience: x[idx] = frames[at[idx]]."""
+
+    def __init__(self, frames, at, dim):
+        self.frames, self.at, self.shape = frames, at, (len(at), dim)
+
+    def take(self, idx, out):
+        f, at = self.frames, self.at[idx]
+        return f.take(at, out) if isinstance(f, BitObs) else np.take(f, at, axis=0, out=out)
+
+    def __getitem__(self, idx):
+        return self.take(idx, np.empty((len(idx), self.shape[1]), np.float16))
+
+
 def replay_fit(cap, dim, avail=None, bits=()):
     """Replay size that fits the free RAM (keeps REPLAY_HEADROOM_GB free); logs the size and the RAM it takes. A too
     big replay on Windows ends in error 1455 (paging file too small), so it is shrunk with a message instead."""
@@ -598,7 +620,7 @@ def replay_fit(cap, dim, avail=None, bits=()):
             avail = psutil.virtual_memory().available
         except Exception:
             avail = None
-    per = replay_bytes(1, dim, bits)
+    per = replay_bytes(100000, dim, bits) / 1e5
     if avail is not None:
         room = max(0.0, avail - REPLAY_HEADROOM_GB * 1e9)
         if cap * per > room:
@@ -975,29 +997,87 @@ def pick_device(cfg):
 
 # --- replay memory in shared memory (the cars' process writes, the learner process samples) -------------
 class SharedReplay(Replay):
+    """Every observation is stored once (2026-12-25; before: twice, as the start of one experience and as the end of the one
+    N_STEP earlier). An experience holds the places of its two observations in `f` / `b`. Only the owner adds: it counts how
+    many experiences use a place (`uses`) and gives it away again at 0."""
+    RECENT = 2048                                  # the newest observations add() recognises when they come again
+
     def __init__(self, cap, dim, names=None, bits=()):
         from multiprocessing import shared_memory
-        nb = sum(b - a for a, b in bits)
-        fields = [("o", (cap, dim - nb), np.float16), ("o2", (cap, dim - nb), np.float16), ("a", (cap,), np.int64),
-                  ("r", (cap, N_STEP), np.float32), ("k", (cap,), np.int64), ("end", (cap,), np.int8),
-                  ("c", (cap,), np.float32), ("ctr", (2,), np.int64), ("p", (cap,), np.float32),
-                  ("pm", (1,), np.float32)]
-        fields += [("b", (cap, (nb + 7) // 8), np.uint8), ("b2", (cap, (nb + 7) // 8), np.uint8)] if nb else []
+        nb, m = sum(b - a for a, b in bits), n_frames(cap)
+        rows = [("at", (cap,), np.int32), ("at2", (cap,), np.int32), ("a", (cap,), np.int16), ("r", (cap, N_STEP), np.float32),
+                ("k", (cap,), np.int8), ("end", (cap,), np.int8), ("c", (cap,), np.float32), ("p", (cap,), np.float32)]
+        frames = [("f", (m, dim - nb), np.float16)] + ([("b", (m, (nb + 7) // 8), np.uint8)] if nb else [])
         self.cap, self.shms, self.names, self.owner = cap, [], {}, names is None
-        self.raw = {}                              # the arrays with one row per experience (save / load)
-        for f, shape, dt in fields:
+        self.raw, self.raw_f = {}, {}              # the arrays with one row per experience / per observation (save / load)
+        for f, shape, dt in rows + frames + [("ctr", (2,), np.int64), ("pm", (1,), np.float32)]:
             size = max(1, int(np.prod(shape)) * np.dtype(dt).itemsize)
             shm = shared_memory.SharedMemory(create=True, size=size) if self.owner else _attach(names[f])
             self.shms.append(shm)
             self.names[f] = shm.name
             setattr(self, f, np.ndarray(shape, dt, buffer=shm.buf))
             if f not in ("ctr", "pm"):
-                self.raw[f] = getattr(self, f)
+                (self.raw_f if (f, shape, dt) in frames else self.raw)[f] = getattr(self, f)
         if self.owner:
             self.ctr[:] = 0
             self.pm[:] = 1.0
-        if nb:
-            self.o, self.o2 = BitObs(self.o, self.b, dim, bits), BitObs(self.o2, self.b2, dim, bits)
+            self.uses = np.zeros(m, np.int32)
+            self.top, self.free = 0, []            # places from top on were never used; free = given back
+            self.recent, self.key = OrderedDict(), {}     # id(observation) -> (place, observation); place -> id
+            self.total = self.gone = 0             # experiences added so far; the ones before `gone` gave their places up early
+        self.frames = BitObs(self.f, self.b, dim, bits) if nb else self.f
+        self.o, self.o2 = Seen(self.frames, self.at, dim), Seen(self.frames, self.at2, dim)
+
+    def _drop(self, j):
+        """Experience j no longer needs its two observations."""
+        for x in (int(self.at[j]), int(self.at2[j])):
+            self.uses[x] -= 1
+            if not self.uses[x]:
+                self.free.append(x)
+                self.recent.pop(self.key.pop(x, None), None)
+
+    def _place(self, o, oldest):
+        """Where observation o is stored; stored now unless it is one of the RECENT ones (the same array object).
+        oldest: number of the oldest experience that stays."""
+        got = self.recent.get(id(o))
+        if got is not None:
+            self.uses[got[0]] += 1
+            return got[0]
+        while not self.free and self.top == len(self.uses):
+            # more lap / try ends than n_frames expects: the oldest experiences go early. Each becomes a copy of the newest that
+            # is never picked (priority 0), so nobody can read an observation that isn't there any more
+            q, new = max(self.gone, oldest), (self.total - 1) % self.cap
+            self.gone, q = q + 1, q % self.cap
+            self.uses[[self.at[new], self.at2[new]]] += 1 if self.at[new] != self.at2[new] else 2
+            self._drop(q)
+            for f, x in self.raw.items():
+                x[q] = 0.0 if f == "p" else x[new]
+        x = self.free.pop() if self.free else self.top
+        self.top = max(self.top, x + 1)
+        self.frames[x] = o
+        self.uses[x] = 1
+        self.recent[id(o)], self.key[x] = (x, o), id(o)
+        if len(self.recent) > self.RECENT:
+            self.key.pop(self.recent.popitem(last=False)[1][0])
+        return x
+
+    def add(self, o, a, rs, k, o2, end, c):
+        j, n = self.i, self.n
+        oldest = self.total - n
+        if n == self.cap:
+            self._drop(j)
+            oldest += 1
+        x, x2 = self._place(o, oldest), self._place(o2, oldest)
+        self.at[j], self.at2[j], self.a[j], self.k[j], self.end[j], self.c[j] = x, x2, a, k, end, c
+        self.r[j] = 0.0
+        self.r[j, :k] = rs
+        self.p[j] = self.pm[0]
+        self.total += 1
+        self.i, self.n = (j + 1) % self.cap, min(n + 1, self.cap)
+
+    def sample_raw(self, b, idx=None):
+        o, a, r, k, o2, end, c = super().sample_raw(b, idx)
+        return o, a.astype(np.int64), r, k.astype(np.int64), o2, end, c
 
     i = property(lambda self: int(self.ctr[0]), lambda self, v: self.ctr.__setitem__(0, v))
     n = property(lambda self: int(self.ctr[1]), lambda self, v: self.ctr.__setitem__(1, v))
@@ -1011,16 +1091,24 @@ class SharedReplay(Replay):
             T.watchdog()
             yield x[j:min(j + step, b)]
 
+    def size(self):
+        """Bytes save() writes."""
+        return (self.n * sum(x.strides[0] for x in self.raw.values()) + self.top * sum(x.strides[0] for x in self.raw_f.values()))
+
+    def layout(self):
+        return [[f, x.dtype.str, list(x.shape[1:])] for f, x in {**self.raw, **self.raw_f}.items()]
+
     def save(self, path, meta):
-        """All experiences into one file, the oldest first, straight from the shared memory (no extra RAM). First line = json
-        header: meta (what must be the same to load it, + "steps"), number of rows, row layout, highest priority."""
+        """All experiences into one file, the oldest first, then the observations, straight from the shared memory (no extra RAM).
+        First line = json header: meta (what must be the same to load it, + "steps"), number of experiences and observations, row
+        layout, highest priority."""
         n, i, tmp = self.n, self.i if self.n == self.cap else 0, Path(f"{path}.tmp")       # i: the oldest row
-        rows = [[f, x.dtype.str, list(x.shape[1:])] for f, x in self.raw.items()]
         try:
             with open(tmp, "wb") as f:
-                f.write(json.dumps({"meta": dict(meta, rows=rows), "n": n, "pm": float(self.pm[0])}).encode() + b"\n")
-                for x in self.raw.values():
-                    for a, b in ((i, n), (0, i)):
+                f.write(json.dumps({"meta": dict(meta, rows=self.layout()), "n": n, "obs": self.top, "pm": float(self.pm[0])}).encode()
+                        + b"\n")
+                for x, ab in [(x, ((i, n), (0, i))) for x in self.raw.values()] + [(x, ((0, self.top),)) for x in self.raw_f.values()]:
+                    for a, b in ab:
                         for part in self.pieces(x, a, b):
                             f.write(part)
                 f.flush()
@@ -1036,29 +1124,64 @@ class SharedReplay(Replay):
         why it can't be used, and the memory stays empty (n is written last: the learner waits for it)."""
         with open(path, "rb") as f:
             h = json.loads(f.readline(1 << 20))
-            rows = [[k, x.dtype.str, list(x.shape[1:])] for k, x in self.raw.items()]
-            mine, old = json.loads(json.dumps(dict(meta, rows=rows))), h["meta"]
+            mine, old = json.loads(json.dumps(dict(meta, rows=self.layout()))), h["meta"]
             bad = [k for k in {**mine, **old} if k != "steps" and mine.get(k) != old.get(k)]
             if bad:
                 raise ValueError("made with other settings: " + ", ".join(bad))
             if abs(old["steps"] - mine["steps"]) > 300_000:
                 raise ValueError(f"saved at {old['steps']:,} steps, the network has {mine['steps']:,}")
-            n, at = int(h["n"]), f.tell()
-            if os.path.getsize(path) != at + n * sum(x.strides[0] for x in self.raw.values()):
+            n, n_obs, at = int(h["n"]), int(h["obs"]), {}
+            pos = f.tell()
+            for arrays, rows in ((self.raw, n), (self.raw_f, n_obs)):
+                for k, x in arrays.items():
+                    at[k] = pos                    # where each array starts in the file
+                    pos += rows * x.strides[0]
+            if os.path.getsize(path) != pos:
                 raise ValueError("the file is not complete")
-            m = min(n, self.cap)
-            for x in self.raw.values():
-                f.seek(at + (n - m) * x.strides[0])
-                at += n * x.strides[0]
-                for part in self.pieces(x, 0, m):
+
+            def read(k, a, b, x):
+                """Rows a..b of the file's array k into x, in pieces."""
+                f.seek(at[k] + a * x.strides[0])
+                for part in self.pieces(x, 0, b - a):
                     if f.readinto(part) != part.nbytes:
                         raise ValueError("the file is not complete")
+
+            places = {k: np.empty(n, np.int32) for k in ("at", "at2")}
+            for k, x in places.items():
+                read(k, 0, n, x)
+                if n and not 0 <= x.min() <= x.max() < n_obs:
+                    raise ValueError("the file is damaged")
+            m = min(n, self.cap)
+            while True:                            # the newest m experiences and the observations they need
+                need = np.zeros(n_obs, bool)
+                for x in places.values():
+                    need[x[n - m:]] = True
+                over = int(need.sum()) - len(self.f)
+                if over <= 0:
+                    break
+                m -= over // 2 + 1
+            for k, x in self.raw.items():
+                if k not in places:
+                    read(k, n - m, n, x)
+            new = np.cumsum(need) - 1              # old place -> new place
+            for k, x in places.items():
+                self.raw[k][:m] = new[x[n - m:]]
+            for k, x in self.raw_f.items():
+                step, j = max(1, self.PIECE // x.strides[0]), 0
+                for a in range(0, n_obs, step):
+                    part = np.empty((min(step, n_obs - a),) + x.shape[1:], x.dtype)
+                    read(k, a, a + len(part), part)
+                    part = part[need[a:a + len(part)]]
+                    x[j:j + len(part)] = part
+                    j += len(part)
+        self.top, self.total = int(need.sum()), m
+        self.uses[:] = np.bincount(self.at[:m], minlength=len(self.uses)) + np.bincount(self.at2[:m], minlength=len(self.uses))
         self.pm[0] = h["pm"]
         self.i, self.n = m % self.cap, m
         return m
 
     def close(self):
-        for f in ("o", "o2", "a", "r", "k", "end", "c", "ctr", "p", "pm", "b", "b2", "raw"):
+        for f in ("o", "o2", "frames", "at", "at2", "a", "r", "k", "end", "c", "ctr", "p", "pm", "f", "b", "raw", "raw_f"):
             setattr(self, f, None)
         shms, self.shms = self.shms, []            # idempotent: unlink exactly once
         for shm in shms:
@@ -1082,7 +1205,7 @@ def replay_meta(cfg, run_dir, dim, n_act, steps):
 
 def save_memory(buf, run_dir, meta):
     """Stop: the driving memory goes to replay.bin, so the next start learns on at once. File trouble costs only the file."""
-    t0, gb = time.time(), buf.n * sum(x.strides[0] for x in buf.raw.values()) / 1e9
+    t0, gb = time.time(), buf.size() / 1e9
     try:
         free = shutil.disk_usage(run_dir).free / 1e9
         if free < gb + 5:
@@ -1185,9 +1308,9 @@ def sample_batch(buf, rlock, st, per, steps, dev):
     if idx is None:
         idx = np.random.randint(0, buf.n, BATCH)
     with rlock:
-        buf.o.take(idx, out=s["o"]) if isinstance(buf.o, BitObs) else np.take(buf.o, idx, axis=0, out=s["o"])
-        buf.o2.take(idx, out=s["o2"]) if isinstance(buf.o2, BitObs) else np.take(buf.o2, idx, axis=0, out=s["o2"])
-        ac, r, k, end, c = buf.a[idx], buf.r[idx], buf.k[idx], buf.end[idx], buf.c[idx]
+        buf.o.take(idx, out=s["o"]) if isinstance(buf.o, Seen) else np.take(buf.o, idx, axis=0, out=s["o"])
+        buf.o2.take(idx, out=s["o2"]) if isinstance(buf.o2, Seen) else np.take(buf.o2, idx, axis=0, out=s["o2"])
+        ac, r, k, end, c = buf.a[idx].astype(np.int64), buf.r[idx], buf.k[idx].astype(np.int64), buf.end[idx], buf.c[idx]
     if per:
         s["w"][:] = w
     return (idx if per else None), (s["w"] if per else None), s["o"], ac, r, k, s["o2"], end, c, s

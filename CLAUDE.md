@@ -106,7 +106,9 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   gave it back only much later (Kris's PC 2026-12-23: +1.3 GB after 11), closing the session didn't help. A car that leaves a map keeps
   its TICK session open; the next car (cfg `_sid`, `env.open_session`; ids are unsigned 64-bit) only connects (0.1 s instead of 4-10 s). One car per open
   session: the 64 snapshots belong to the session, not the gym (`TMEnv._drop_snapshots` on arrival and leaving). A car goes to the
-  next map with the fewest cars, never straight back to its own. With a car on every map (cars >= maps) they swap (`OpenMaps.swap`):
+  map with the fewest cars, of those to the one that waited longest (`OpenMaps.left`; until 2026-12-25 the next one in the list), never
+  straight back to its own. Why: universal_2's log, 24 maps: a map's share of the 1M replay swung 0-11 %, some were gone for minutes.
+  Simulated (24 maps, 7 cars, 11 open): 0-11 % -> 2.1-5.6 %, with 2M 3.2-5.4 %; costs 3.4 -> 4.4 map openings per minute (~2 % of the car time). With a car on every map (cars >= maps) they swap (`OpenMaps.swap`):
   the one whose stay is over gives its map free and waits (up to 10 s) for the next car that has done half its stay; ~1 % of the
   car time in a 3 h simulation. Until 2026-12-23 they never moved then: 7 cars on 7 maps, two maps had only the search cars. Testers share a car's session (no snapshots). `CarPool.close` closes them all. All maps stay open:
   fine for tens, not for hundreds. `TMEnv.close` now says when TICK refuses to close.
@@ -302,9 +304,15 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   oldest first; needs its size + 5 GB free disk), the next start loads it before the cars drive (`load_memory`; newest rows that fit)
   and deletes it, so the refill above ends at once. Not used, with one line why: `replay_meta` differs (inputs, actions, steps per sample,
   ms per step, reward weights) or > 300k steps from the loaded network. Raise its `format` when an input's meaning changes. tests/test_replay_file.py.
-- **Replay vs RAM** (`replay_fit`, all IQN runs): before the shared replay is made, its size (`replay_bytes`: ~2.5 KB per experience at 622 inputs) is checked against free RAM minus `REPLAY_HEADROOM_GB` 1 (cars already run); too big -> shrunk, never below min(asked, `REPLAY_FLOOR` 300k) (a 3 GB headroom shrank caelid_11's resume to 100k with 2.2 GB free and it collapsed in 20 min) with a message; the size + GB is logged. caelid runs plateaued after ~2 h on a 300k replay (~4 min of driving); Kris has 16 GB and allows ~8 GB, so caelid uses 1.2M (~3 GB).
+- **Replay vs RAM** (`replay_fit`, all IQN runs): before the shared replay is made, its size (`replay_bytes`: 0.77 KB per experience at 863 inputs) is checked against free RAM minus `REPLAY_HEADROOM_GB` 1 (cars already run); too big -> shrunk, never below min(asked, `REPLAY_FLOOR` 300k) (a 3 GB headroom shrank caelid_11's resume to 100k with 2.2 GB free and it collapsed in 20 min) with a message; the size + GB is logged. caelid runs plateaued after ~2 h on a 300k replay (~4 min of driving); Kris has 16 GB and allows ~8 GB, so caelid used 1.2M (~3 GB, before every observation was stored once).
 - **Replay bits** (`BitObs`, `bit_cols`; 2026-12-23): the 0/1 surface one-hots (544 of 863 inputs) take 1 bit each in the shared
   replay, same values out: 600k experiences 2.1 -> 0.9 GB, +0.5 ms per update. A new on/off input can join `bit_cols`.
+- **Every observation once** (`SharedReplay`, 2026-12-25, Kris asked for more memory in the same RAM): it was stored twice, as the start of one
+  experience and as the end of the one 3 steps earlier. Now `f` / `b` hold the observations and `at` / `at2` say where the two of an
+  experience are: 1,449 -> 773 bytes, 2M experiences = 1.55 GB, same values out, same time per batch. `add` recognises an observation by the
+  array object (`RECENT`); room for 5 % more observations than experiences (`n_frames`; lap and search try ends: 3-4 % in fake training). When
+  that is not enough the oldest experiences go early (priority 0 copies of the newest), never a wrong read. replay.bin from before is
+  refused ("other settings: rows") = one refill. The bigger memory doesn't add learning (GPU limit), it only covers more driving.
 - **IQN line bursts** (`iqn_burst` 0.5, 0 = off = old behaviour, picked up on resume): `Bursts` (owned by train,
   `choose(bursts=, rows=)`) spends that share of epsilon as 6-20 step runs steering a constant 2..levels/5 levels off
   the argmax (argmax throttle; 20 % hold a random GAS_P mode); single random actions get eps*(1-share). Normal laps

@@ -31,19 +31,57 @@ def check(name, ok, extra=""):
 def filled(cap, rows, bits=BITS):
     """A memory after `rows` experiences; experience number j has action j."""
     buf, rng = iqn.SharedReplay(cap, DIM, bits=bits), np.random.default_rng(0)
+    obs = [frame(rng) for _ in range(rows + 3)]              # the end of one is the start of the one 3 later, as in driving
     for j in range(rows):
-        o = rng.normal(size=(2, DIM)).astype(np.float16)
-        for a, b in BITS:
-            o[:, a:b] = rng.random((2, b - a)) > 0.5
         buf.pm[0] = 1 + j / 7
         k = j % iqn.N_STEP + 1
-        buf.add(o[0], j, rng.normal(size=k), k, o[1], j % 3, 0.06)
+        buf.add(obs[j], j, rng.normal(size=k), k, obs[j + 3], j % 3, 0.06)
     return buf
+
+
+def frame(rng):
+    o = rng.normal(size=DIM).astype(np.float32)
+    for a, b in BITS:
+        o[a:b] = rng.random(b - a) > 0.5
+    return o
+
+
+def drive(buf, rows, seed=0, share=1.0, plain=None):
+    """rows experiences of one long lap (3-step: the end of one is the start of the one 3 later); 1 - share of them end elsewhere."""
+    rng = np.random.default_rng(seed)
+    obs = [frame(rng) for _ in range(4)]
+    for j in range(rows):
+        row = (obs[0], j % 164, rng.normal(size=3), 3, obs[3] if rng.random() < share else frame(rng), j % 3, 0.06)
+        for x in (buf, plain):
+            if x is not None:
+                x.add(*row)
+        obs = obs[1:] + [frame(rng)]
+
+
+def once():
+    """Each observation is stored once, and what comes out is exactly what the old memory (two per experience) gives."""
+    for name, bits in (("bits", BITS), ("plain", ())):
+        for share in (1.0, 0.7, 0.0):                        # 0.0: nothing is shared, twice as many observations as expected
+            a, p = iqn.SharedReplay(300, DIM, bits=bits), iqn.Replay(300, DIM)
+            v, ok, few = iqn.SharedReplay(300, DIM, names=a.names, bits=bits), True, 300       # v: the learner's view
+            for part in range(60):
+                drive(a, 41, part, share, p)
+                live = np.flatnonzero(a.p[:a.n] > 0)         # priority 0 = went early, never picked
+                ok &= all(np.array_equal(x, y) for x, y in zip(v.sample_raw(0, live), p.sample_raw(0, live)))
+                used = np.bincount(np.append(a.at[:a.n], a.at2[:a.n]), minlength=len(a.uses))
+                ok &= np.array_equal(used, a.uses) and len(a.recent) == len(a.key)
+                few = min(few, len(live)) if a.n == 300 else few
+            check(f"{name}, {share:.0%} shared: same as before", ok)
+            check(f"{name}, {share:.0%} shared: room for {few} of 300", few == 300 if share == 1 else few > (180 if share == 0 else 250))
+            v.close(), a.close()
+    old = 2 * (2 * 319 + 68) + 41
+    now = iqn.replay_bytes(1_000_000, 863, ((200, 506), (541, 779))) / 1e6
+    check(f"{now:.0f} bytes per experience instead of {old}", now < 0.54 * old)
 
 
 def same(a, b, ia, ib):
     """Rows ia of a = rows ib of b, in every stored array and as the learner reads them."""
-    return (all(x[ia].tobytes() == b.raw[f][ib].tobytes() for f, x in a.raw.items())
+    return (all(x[ia].tobytes() == b.raw[f][ib].tobytes() for f, x in a.raw.items() if f not in ("at", "at2"))
             and all(np.array_equal(x, y) for x, y in zip(a.sample_raw(0, ia), b.sample_raw(0, ib))))
 
 
@@ -63,6 +101,14 @@ def unit():
             b.add(np.zeros(DIM), 999, [1.0], 1, np.zeros(DIM), 0, 0.0)
             check(f"{name}, {what}: driving goes on after them", b.a[m % cap2] == 999 and b.n == min(m + 1, cap2))
             a.close(), b.close()
+    a, b = iqn.SharedReplay(300, DIM, bits=BITS), iqn.SharedReplay(120, DIM, bits=BITS)         # as in driving: shared observations
+    drive(a, 1000)
+    a.save(f, META), b.load(f, META)
+    check("shared observations: the newest that fit, still stored once", b.n == 120 and b.top == 123
+          and same(a, b, np.arange(880, 1000) % 300, np.arange(120)), str((b.n, b.top)))
+    drive(a, 200, 7), drive(b, 200, 7)
+    check("... and driving goes on in the loaded one", same(a, b, np.arange(1080, 1200) % 300, (np.arange(200, 320)) % 120))
+    a.close(), b.close()
     check("no temporary file left", [x.name for x in tmp.iterdir()] == ["replay.bin"])
 
     a = filled(100, 230)
@@ -153,6 +199,7 @@ def train():
           and "learning again" in out, out[-1500:])
 
 
+once()
 unit()
 train()
 print("ALL PASSED" if not FAILS else f"{len(FAILS)} FAILED")

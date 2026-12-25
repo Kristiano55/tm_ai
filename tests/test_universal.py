@@ -76,7 +76,17 @@ k, r, sid = om.take(0, 1)
 check("a car skips a map that has a car", (k, sid) == (2, 0), str((k, sid)))
 om.opened(r, 33)
 check("the next car there gets the map that is still open", om.take(1, 0)[::2] == (0, BIG))
-check("a replaced car frees the map its dead one had", om.take(0, 2)[::2] == (2, 33))
+check("a replaced car frees the map its dead one had and gets the one that waited longest", om.take(0, 2)[::2] == (1, 22)
+      and not om._rows()[r, 2] and om._rows()[r, 0] == 33)
+om = T.OpenMaps(7, 2)                                # 7 maps, 2 cars: every map once before any map again
+at, seq = [None, None], []
+for i in range(40):
+    c = (i * i) % 2 if i > 1 else i                  # not simply in turn
+    k, r, _ = om.take(c, (at[c] or 0) + 1, at[c])
+    om.opened(r, 100 + k)
+    at[c] = k
+    seq.append(k)
+check("no map waits long: any 9 changes reach all 7", all(len(set(seq[i:i + 9])) == 7 for i in range(len(seq) - 9)), str(seq))
 om = T.OpenMaps(2, 5)
 got = [om.take(i, i) for i in range(5)] + [om.take(i % 5, i) for i in range(5, 200)]
 check("more cars than maps: spread evenly, never out of rows", sorted(int(x) for x in __import__("numpy").bincount(
