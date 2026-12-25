@@ -72,6 +72,7 @@ DEFAULTS = {
     "run_type": "map",         # "map" = one map (run folder runs/<run>), "base" = one AI for all maps in map_pool
     "base_name": "base",       # base runs live in runs/_base/<base_name>/ (one sub-folder per pool map)
     "map_pool": [],            # [{"map": path, "pb_file": path or "", "pb_seconds": 0}, ...]
+    "iqn_map_focus": 3.0,      # IQN base: how much more driving a map gets that it can't finish (0 = every map the same)
     "pool_rotate_laps": 20,    # PPO base: a car moves to another pool map every N laps (if more maps than cars)
     "progress_norm_m": 1000,   # PPO base (and runs started from a base): progress pays as if every lap were this long
     "base_from": "",           # map run: start from this base model (name in runs/_base); empty = off
@@ -309,6 +310,7 @@ def coerce(cfg):
     for k in ("base_name", "base_from"):
         out[k] = "".join(c for c in out[k] if c.isalnum() or c in "-_")
     out["base_name"] = out["base_name"] or "base"
+    out["iqn_map_focus"] = min(max(out["iqn_map_focus"], 0.0), 10.0)
     out["pool_rotate_laps"] = max(1, out["pool_rotate_laps"])
     out["pool_cars"] = max(0, out["pool_cars"])
     out["lidar_every"] = min(max(1, out["lidar_every"]), 5)

@@ -100,6 +100,32 @@ check("nobody to swap with yet", not om.swap() and om.take(0, 1, 0) is None and 
 check("the next car takes the map that was given free", om.take(1, 2, 1)[::2] == (0, 10))
 check("... and the waiting car gets that one's map", om.take(0, 1, 0)[::2] == (1, 11) and not om.swap())
 check("alone at the end of its wait: back to its own map", om.take(2, 0, 2) is None and om.take(2, 0)[::2] == (2, 12))
+fd = Path(tempfile.mkdtemp(prefix="tmai_focus_"))    # driving time by need: map 0 never finishes, 1-7 always, 8 is new
+names = [f"m{i}" for i in range(9)]
+(fd / "events.jsonl").write_text("".join(json.dumps({"k": "lap", "map": f"m{i % 8}", "greedy": 1, "mid": 0, "ms": 9 if i % 8 else None})
+                                         + "\n" for i in range(800)))
+om = T.OpenMaps(9, 2)
+fo = T.MapFocus(fd, names, om, 3)
+check("a map it can't finish gets ~4 x the driving of one it can, a new one more", 3.5 < om.w[0] / om.w[1] < 4 and om.w[8] == 12
+      and len(set(om.w[1:8])) == 1, str(list(om.w)))
+at, n = [None, None], [0] * 9
+for i in range(3000):
+    c = i % 2
+    k, r, _ = om.take(c, 0, at[c], 1000)
+    at[c] = k
+    n[k] += 1
+    if i == 1500:
+        n = [0] * 9
+check("... and every map keeps a share", 3 < n[0] / n[1] < 4.2 and n[8] > n[0] and min(n) > 0.03 * sum(n), str(n))
+fo.t = 0
+fo.add("m1", False)
+fo.update(9e9)
+check("steps and laps are kept for the next start", (d := json.loads((fd / "driving.json").read_text()))["m8"][0] == om.done[8] > 0
+      and d["m1"][0] > 1_500_000 and d["m1"][1].endswith("10") and om.w[1] > om.w[2])
+om = T.OpenMaps(9, 2)
+fo = T.MapFocus(fd, names, om, 0)
+check("focus 0: every map the same", set(om.w) == {1.0})
+
 om, shut = T.OpenMaps(6, 1, 3), []                   # 6 maps, TICK keeps 3 of them open
 om._shut = shut.append
 rows = []

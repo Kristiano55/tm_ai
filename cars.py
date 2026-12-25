@@ -39,14 +39,16 @@ class OpenMaps:
         self.limit = max(limit or n_maps, n_cars + 1)
         self.a = mp.get_context("spawn").Array("Q", 4 * (n_maps + n_cars))   # TICK's ids go up to 2^64
         self.left = mp.get_context("spawn").RawArray("Q", n_maps)     # when a car last left each map: 1, 2, 3 ... (0 = no car yet)
+        self.w = mp.get_context("spawn").RawArray("d", [1.0] * n_maps)     # driving time each map should get, relative (MapFocus)
+        self.done, self.due = (mp.get_context("spawn").RawArray("d", n_maps) for _ in range(2))     # steps driven; steps / w
         self.bad = mp.get_context("spawn").RawArray("b", n_maps)      # maps TICK refused to open: left out until the next start
 
     def _rows(self):
         return np.frombuffer(self.a.get_obj(), np.uint64).reshape(-1, 4)
 
-    def take(self, car, start, home=None):
-        """`car` leaves its map and goes to the one with the fewest cars, of those to the one no car has driven for the longest
-        time (none of them driven yet: the first from `start` on), not `home`
+    def take(self, car, start, home=None, steps=1):
+        """`car` leaves its map after `steps` and goes to the one with the fewest cars, of those to the one that has had the
+        least driving for its weight, then the one that waited longest (none driven yet: the first from `start` on), not `home`
         -> (map, row, id or 0), or None: no other map is free, its own one now is."""
         old = 0
         with self.a.get_lock():
@@ -54,6 +56,8 @@ class OpenMaps:
             mine = t[:, 2] == car + 1                # also the map of a car that died and was replaced
             for m in t[mine, 1]:
                 self.left[int(m) - 1] = max(self.left) + 1
+                self.done[int(m) - 1] += steps
+                self.due[int(m) - 1] += steps / self.w[int(m) - 1]
             t[mine, 2], t[mine, 3] = 0, np.maximum(t[mine, 3], self._now())    # keeps the time of a running test (any)
             t[(t[:, 2] == 0) & (t[:, 0] == 0)] = 0   # it died before the map was open
             cars = np.bincount(t[t[:, 2] > 0, 1].astype(np.int64), minlength=self.n + 1)[1:]
@@ -65,7 +69,7 @@ class OpenMaps:
                 if all(self.bad):
                     raise RuntimeError("TICK refused to open every map in the list")
                 return None
-            k = min(ks, key=lambda m: (cars[m], self.left[m]))
+            k = min(ks, key=lambda m: (cars[m], self.due[m], self.left[m], -self.w[m]))
             if k not in free and free and np.count_nonzero(t[:, 1]) >= self.limit:
                 r = min(free.values(), key=lambda x: t[x, 3])
                 old, t[r] = int(t[r, 0]), 0
@@ -117,6 +121,63 @@ class OpenMaps:
         self._rows()[:] = 0
 
 
+class MapFocus:
+    """One AI for many maps: driving time by need. A map's weight is 1 + focus x (share of its last 80 no-random laps from the
+    start line that did not finish); a new map gets 3 x the most until it has had 1.5M steps. So hard, new and slipping
+    maps get more driving, a map it can drive gets less but never none: it always stays in the driving memory.
+    focus 0 = every map the same. Kept in driving.json {map: [steps, "0110.." = finished or not]}."""
+    LAPS, NEW, NEW_X = 80, 1_500_000, 3.0
+
+    def __init__(self, run_dir, slugs, opened, focus):
+        self.file, self.slugs, self.open, self.focus = Path(run_dir) / "driving.json", slugs, opened, float(focus)
+        self.all = read_json(self.file)
+        old = self._from_log(run_dir) if any(s not in self.all for s in slugs) else {}
+        for s in slugs:
+            self.all.setdefault(s, [self.NEW if s in old else 0, old.get(s, "")])
+        self.base = {s: self.all[s][0] for s in slugs}
+        self.t = self.told = 0.0
+        self.update(time.time())
+
+    def _from_log(self, run_dir):
+        """The last laps per map from the end of events.jsonl: an AI from before driving.json."""
+        out, f = {}, Path(run_dir) / "events.jsonl"
+        if f.exists():
+            with open(f, "rb") as fh:
+                fh.seek(max(0, f.stat().st_size - 40_000_000))
+                for line in fh:
+                    if b'"lap"' in line and b'"greedy"' in line:
+                        try:
+                            e = json.loads(line)
+                        except ValueError:
+                            continue
+                        if e.get("k") == "lap" and e.get("map") and not e.get("mid"):
+                            out[e["map"]] = (out.get(e["map"], "") + str(int(e.get("ms") is not None)))[-self.LAPS:]
+        return out
+
+    def add(self, slug, finished):
+        self.all[slug][1] = (self.all[slug][1] + str(int(finished)))[-self.LAPS:]
+
+    def weight(self, slug):
+        steps, laps = self.all[slug]
+        if steps < self.NEW and self.focus:
+            return self.NEW_X * (1 + self.focus)
+        return 1 + self.focus * (laps.count("0") + 1) / (len(laps) + 2)
+
+    def update(self, now):
+        if now - self.t < 30:
+            return
+        self.t = now
+        for j, s in enumerate(self.slugs):
+            self.all[s][0] = int(self.base[s] + self.open.done[j])
+            self.open.w[j] = self.weight(s)
+        write_json(self.file, self.all)
+        if self.focus and len(self.slugs) > 1 and now - self.told > 1800:
+            self.told, tot = now, sum(self.open.w)
+            rows = sorted(zip(self.open.w, self.slugs), reverse=True)
+            say("Driving time by need: " + ", ".join(f"{s.rsplit('_', 1)[0]} {100 * w / tot:.0f} %" for w, s in rows[:8])
+                + (f", the other {len(rows) - 8} maps {100 * rows[-1][0] / tot:.1f}-{100 * rows[8][0] / tot:.1f} % each" if len(rows) > 8 else ""))
+
+
 def open_limit(n_maps, n_cars, replay_gb):
     """How many maps TICK may keep open: ~0.2 GB each (measured 2026-12-23: 0.18) in the RAM that is free now, after the
     replay memory and ~4.5 GB for the cars (also inside TICK), learner, tester and Windows. psutil missing = no limit."""
@@ -148,7 +209,7 @@ def car_worker(cfg, run_dir, conn, rot=None):
         def next_map(start, home=None):
             t0 = time.time()
             while True:
-                got = rot["open"].take(rot["start"], start % len(rot["maps"]), home)
+                got = rot["open"].take(rot["start"], start % len(rot["maps"]), home, max(driven, 1))
                 if got is None:
                     time.sleep(0.02)
                     if time.time() - t0 > 10:        # nobody to swap with: back to its own map
