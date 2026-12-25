@@ -121,6 +121,42 @@ def per_distribution(draws=4000):
     return ok
 
 
+def same_draws():
+    """The block table (per_table) draws the same rows with the same weights as one running sum over all rows."""
+    for n in (64, 1000, 6431, 100001):
+        rng = np.random.RandomState(n)
+        p = (rng.rand(n) ** 3).astype(np.float32)
+        p[rng.randint(0, n, n // 10)] = 0.0                       # emptied rows are never drawn
+        for s in range(20):
+            idx, w = iqn.per_sample(p, iqn.per_table(p), BATCH, 0.7, np.random.RandomState(s))
+            r, cum = np.random.RandomState(s), np.cumsum(p, dtype=np.float64)
+            ref = np.searchsorted(cum, (np.arange(BATCH) + r.rand(BATCH)) * (cum[-1] / BATCH), side="right")
+            v = (p[idx].astype(np.float64) / cum[-1] * n) ** -0.7
+            if (idx != ref).sum() > 2 or not (p[idx] > 0).all() or not np.allclose(w, v / v.max(), rtol=1e-4):
+                print("  same_draws: MISMATCH")
+                return False
+    c = iqn.per_table(p)
+    p[: n // 2] = 0.0                                            # emptied after the table was made
+    idx, w = iqn.per_sample(p, c, BATCH, 0.7, np.random)
+    ok = bool((w[p[idx] == 0] == 0).all() and (w[p[idx] > 0] > 1e-3).all())
+    print(f"  same_draws: {'ok' if ok else 'MISMATCH'}")
+    return ok
+
+
+def steps_on_cpu():
+    """After a resume no optimizer step counter stays on the GPU."""
+    net = torch.nn.Linear(3, 2)
+    opt = torch.optim.RAdam(net.parameters())
+    net(torch.ones(1, 3)).sum().backward()
+    opt.step()
+    for s in opt.state.values():
+        s["step"] = s["step"].cuda()
+    iqn.steps_to_cpu(opt)
+    ok = all(s["step"].device.type == "cpu" and float(s["step"]) == 1 for s in opt.state.values())
+    print(f"  steps_on_cpu: {'ok' if ok else 'MISMATCH'}")
+    return ok
+
+
 def priorities_live(n=8):
     torch.manual_seed(1)
     net, tgt, opt = learner("cuda", make_net(SPEC, DIM + 1, N_ACT).state_dict())
@@ -189,8 +225,9 @@ def speed(kind, rounds=4, n=60):
 
 def main():
     torch.set_num_threads(2)
-    ok = per_distribution()
+    ok = per_distribution() & same_draws()
     if CUDA:
+        ok &= steps_on_cpu()
         for kind in ("classic", "linesight"):
             ok &= same_math(False, kind)
             ok &= same_math(True, kind)

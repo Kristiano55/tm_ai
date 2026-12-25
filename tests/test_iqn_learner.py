@@ -83,6 +83,7 @@ def t_classic_identical():
     (TMP / "iqn_old.py").write_text(src, encoding="utf-8")
     import iqn_old
     assert not hasattr(iqn_old, "lr_at")              # really the old code
+    iqn_old.PER_REFRESH, keep, iqn.PER_REFRESH = 1, iqn.PER_REFRESH, 1     # a stale table draws a little differently since per_table
     sd = base_weights()
     a = run_steps(iqn_old, sd)
     for extra in ({}, {"learner": "classic"}):
@@ -92,6 +93,7 @@ def t_classic_identical():
             for k, v in a[i].state_dict().items():
                 assert torch.allclose(v, b[i].state_dict()[k], atol=1e-4), k
         assert np.allclose(a[2].p, b[2].p, atol=1e-4) and np.allclose(a[2].pm, b[2].pm, atol=1e-4)
+    iqn.PER_REFRESH = keep
 
 
 class NoStep:

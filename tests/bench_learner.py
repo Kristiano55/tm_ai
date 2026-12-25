@@ -49,9 +49,9 @@ def reference_update(net, tgt, opt, buf, steps, state, dev, per=True, norm_on=Tr
     idx = isw = None
     if per:
         nb = buf.n
-        if state["cum"] is None or ctr[2] % PER_REFRESH == 0 or len(state["cum"]) != nb:
-            state["cum"] = np.cumsum(buf.p[:nb], dtype=np.float64)
-        idx, w = per_sample(buf.p, state["cum"], BATCH, sched(PER_BETA, steps), np.random)
+        if state["cum"] is None or ctr[2] % PER_REFRESH == 0 or state["cn"] != nb:
+            state["cum"], state["cn"] = iqn.per_table(buf.p[:nb]), nb
+        idx, w = per_sample(buf.p[:nb], state["cum"], BATCH, sched(PER_BETA, steps), np.random)
         isw = torch.from_numpy(w).to(dev)
     o, ac, r, k, o2, end, c = buf.sample(BATCH, idx)
     tau = sample_tau(H, BATCH, TL_LS)

@@ -627,6 +627,13 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   steers full lock away from the line at the start, so it learned its own map's route, not line following. Input fixes
   didn't change that. Compare a run with Caelid from zero (caelidftmicrovert: first champion 8.6 min, 47.668 at 14 min).
   Test: tests/test_start_from_run.py.
+- **Learner waits removed (2026-12-25, all IQN runs; found with py-spy on Kris's PC: learner 98 % busy, GPU only 65 %):**
+  - `steps_to_cpu`: after a resume torch keeps RAdam's step counters on the GPU; each update read them back per layer and waited for
+    all GPU work (18 % of the learner's time). Every `opt.load_state_dict` must be followed by it.
+  - `per_table` / `per_sample`: the sampling table is a running sum over blocks of 64 rows (0.5 ms, was 11 ms at 2M rows). It was redone at
+    EVERY update while the memory fills, which likely was the 25-30 updates/s stretch after a start (36 when full). Same draws as before for a
+    fresh table; the weights use each row's real chance; a row emptied since the table was made gets weight 0.
+  - tests/test_learner_speed.py; `python tests/bench_resume_speed.py <AI folder>` (real GPU, training stopped) measures the first one.
 - **IQN speed (2026-12-08, plan v2 after caelid_8: main driving process saturated at 0.66 ms network time per step,
   cars waited 3.8 ms; learner 99% busy at 38 updates/s):**
   - `iqn_act_taus` ("grid8" default / "random32"): `choose(tau_mode=...)` -> `IQNNet.q(grid=True)` = mean over the 8

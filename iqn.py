@@ -636,15 +636,32 @@ def replay_fit(cap, dim, avail=None, bits=()):
     return cap
 
 
+PER_BLOCK = 64
+
+
+def per_table(p):
+    """Prioritized replay: running sum of the priorities per block of 64 rows. Adding up all rows one by one took 11 ms
+    at 2M rows, this 0.5 ms."""
+    m = len(p) // PER_BLOCK * PER_BLOCK
+    s = np.einsum("ij->i", p[:m].reshape(-1, PER_BLOCK)).astype(np.float64)
+    return np.cumsum(np.append(s, p[m:].sum(dtype=np.float64)) if m < len(p) else s)
+
+
 def per_sample(p, cum, b, beta, rng):
-    """Prioritized replay: b indices with P(i) = p_i / sum p (stratified over the cumulative sum) and their
-    importance-sampling weights (n P(i))^-beta / max."""
-    nb, tot = len(cum), cum[-1]
+    """b rows with P(i) = p_i / sum p (stratified: first the block from per_table, then the row in it) and their
+    importance-sampling weights (n P(i))^-beta / max. The table may be a few updates old; a row emptied since then
+    (priority 0) gets weight 0."""
+    tot = cum[-1]
     u = (np.arange(b) + rng.rand(b)) * (tot / b)
-    idx = np.minimum(np.searchsorted(cum, u, side="right"), nb - 1)
-    pr = np.maximum(p[idx].astype(np.float64), 1e-12) / tot
-    w = (nb * pr) ** (-beta)
-    return idx, (w / w.max()).astype(np.float32)
+    k = np.minimum(np.searchsorted(cum, u, side="right"), len(cum) - 1)
+    lo = np.where(k > 0, cum[k - 1], 0.0)
+    rows = np.minimum(k[:, None] * PER_BLOCK + np.arange(PER_BLOCK), len(p) - 1)
+    c = np.where(rows == k[:, None] * PER_BLOCK + np.arange(PER_BLOCK), p[rows], 0.0).cumsum(1, dtype=np.float64)
+    at = np.minimum((u - lo) / np.maximum(cum[k] - lo, 1e-300), 1.0 - 1e-9) * c[:, -1]
+    idx = rows[np.arange(b), np.minimum((c <= at[:, None]).sum(1), PER_BLOCK - 1)]
+    pi = p[idx] / np.maximum(c[:, -1], 1e-300) * (cum[k] - lo) / tot         # the chance each of these rows really had
+    w = np.where(pi > 0, np.maximum(pi, 1e-300) * len(p), np.inf) ** (-beta)
+    return idx, (w / max(w.max(), 1e-300)).astype(np.float32)
 
 
 def ema_init(ema, net, sd=None):
@@ -1297,9 +1314,9 @@ def sample_batch(buf, rlock, st, per, steps, dev):
     idx = w = None
     if per:                                                     # prioritized replay: P(i) ~ p_i (= |TD|^alpha)
         nb = buf.n
-        if st["cum"] is None or st["ctr"][2] % PER_REFRESH == 0 or len(st["cum"]) != nb:
-            st["cum"] = np.cumsum(buf.p[:nb], dtype=np.float64)    # refreshed every few updates (cheap enough)
-        idx, w = per_sample(buf.p, st["cum"], BATCH, sched(PER_BETA, steps), np.random)
+        if st["cum"] is None or st["ctr"][2] % PER_REFRESH == 0 or st["cn"] != nb:
+            st["cum"], st["cn"] = per_table(buf.p[:nb]), nb
+        idx, w = per_sample(buf.p[:nb], st["cum"], BATCH, sched(PER_BETA, steps), np.random)
     if dev == "cpu" or not st.get("defer", True):
         with rlock:
             o16, ac, r, k, o216, end, c = buf.sample_raw(BATCH, idx)
@@ -1471,6 +1488,14 @@ def blowup(hist, x):
     return len(hist) >= 10 and x > max(2.2 * float(np.median(hist[-60:])), 0.5)
 
 
+def steps_to_cpu(opt):
+    """The optimizer's step counters belong on the CPU: on the GPU (where torch.load(map_location) puts them after a
+    resume) each update reads them back several times per layer and waits for all the GPU's work (18 % of the learner)."""
+    for s in opt.state.values():
+        if torch.is_tensor(s.get("step")):
+            s["step"] = s["step"].cpu()
+
+
 def cpu_snap(nets, opt, sl=None):
     """CPU copies of the state dicts of nets ({name: module}) and opt (+ the self-loss EMAs sl), for the blow-up
     guard."""
@@ -1545,6 +1570,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                     elif "opt" in d:                         # not there in a run just started from another run
                         try:
                             opt.load_state_dict(d["opt"])
+                            steps_to_cpu(opt)
                         except Exception as e:
                             T.say(f"IQN: could not load the optimizer state ({type(e).__name__}: {str(e)[:100]}); "
                                   "starting it fresh")
@@ -1733,6 +1759,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                         for k, m in nets.items():
                             m.load_state_dict(s[k])
                         opt.load_state_dict(s["opt"])
+                        steps_to_cpu(opt)
                         if "sl" in s:
                             st["sl"].copy_(s["sl"])
                         per_flush(st, buf)
