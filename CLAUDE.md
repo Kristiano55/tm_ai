@@ -376,6 +376,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   in 0.8 s, 2.1-2.9 s into the lap). 3,485 laps never found it, start points were ~2 s apart, pace practice never got below 982 m, and the
   shake's steering loses it in 19 of 24 tries from 2.1 s. In TICK full gas + straight from the record's state at 2.1 s is enough.
   Reactors and the end of Red look alike. tests/test_starts_pb.py.
+  Super Reactors alone from universal_2, 12 min with / without it (one run each): push in 158 of 521 gain laps against 46 of 996 practice laps,
+  rising; 0 spawn laps with it, champion 13.501 / 13.500, best practice lap with it 11.630. Not proven to give faster laps.
 - **Backward curriculum** (`curriculum_p` 0.3, 0 = off; IQN v1 + v2, all runs incl. resumed, read at start; 2026-12-21,
   Kris chose it from the frontier-lab review; OpenAI "Learning Montezuma's Revenge from a single demonstration"):
   `env.Curriculum` (main process, fed like SectionTracker, search laps excluded): wall = first checkpoint that < 30 %
