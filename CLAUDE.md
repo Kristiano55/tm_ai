@@ -114,6 +114,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   many maps only as many stay open as fit the free RAM at Start (after the replay and 4.5 GB for the rest, at least cars + 2); then the
   map nobody used for the longest time is closed. Logged "TICK keeps N of the M maps open". tests/test_universal.py.
   Measured on Kris's PC 2026-12-25 (no driving): 0.21 GB per open map, 24 open = 6.4 GB; 9 open + 60 changes levels off at ~4 GB after 15.
+  A champion test marks its map as used for 2 min (`OpenMaps.any`), so it is closed last (until 2026-12-25 a test could lose its map: SESSION_UNKNOWN).
   Closed maps give nothing back while TICK is idle, only once it opens maps again. Simulated, 9 of 24 open: 4.3 openings per minute, ~7 % of the car time.
 - **Every bend from the same side** (`iqn_mirror` true, NEW base runs + IQN v1 wide net; 2026-12-24; iqn.json `net.canon` = [recall,
   surf_more, grip]): `IQNNet` flips a moment left-right (`env.mirror_inputs`: perm + sign for all inputs) when the line 10..150 m ahead

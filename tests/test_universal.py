@@ -99,8 +99,8 @@ for i in range(8):
     om.opened(r, sid or 100 + i)
     __import__("time").sleep(0.002)
     if i == 5:
-        om.any(3)                                    # the tester uses map 3 now: map 4 is closed first
-check("over the limit: the map nobody used for longest is closed", shut == [100, 101, 102, 104, 103], str((shut, rows)))
+        om.any(3)                                    # a test drives map 3 (the car leaves it later): 4 and 5 go first
+check("over the limit: the map nobody used for longest is closed", shut == [100, 101, 102, 104, 105], str((shut, rows)))
 check("... and never more than that open", int((om._rows()[:, 1] > 0).sum()) == 3 and [k for k, _ in rows] == [0, 1, 2, 3, 4, 5, 0, 1])
 
 

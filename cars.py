@@ -49,7 +49,8 @@ class OpenMaps:
         old = 0
         with self.a.get_lock():
             t = self._rows()
-            t[t[:, 2] == car + 1, 2:] = 0, self._now()     # also the map of a car that died and was replaced
+            mine = t[:, 2] == car + 1                # also the map of a car that died and was replaced
+            t[mine, 2], t[mine, 3] = 0, np.maximum(t[mine, 3], self._now())    # keeps the time of a running test (any)
             t[(t[:, 2] == 0) & (t[:, 0] == 0)] = 0   # it died before the map was open
             cars = np.bincount(t[t[:, 2] > 0, 1].astype(np.int64), minlength=self.n + 1)[1:]
             free = {int(m) - 1: r for r, m in enumerate(t[:, 1]) if m and not t[r, 2]}       # open, nobody there
@@ -99,10 +100,11 @@ class OpenMaps:
 
     def any(self, k):
         """An open map k for the test driver (it takes no snapshots, so it can share one with a car); 0 = none."""
-        t = self._rows()
-        at = t[:, 1] == k + 1
-        t[at, 3] = self._now()                       # in use: not the next one to be closed
-        return int(t[at, 0].max()) if at.any() else 0
+        with self.a.get_lock():                      # not while take() closes it
+            t = self._rows()
+            at = t[:, 1] == k + 1
+            t[at, 3] = self._now() + 120_000         # in use for a whole test: the last one to be closed
+            return int(t[at, 0].max()) if at.any() else 0
 
     def close(self):
         for sid in self._rows()[:, 0]:
