@@ -286,7 +286,7 @@ const I={step:1}, F={
  decay_steps:['Decay every N steps','Learning rate + exploration halve every N env steps. 0 = off.','number',{min:0,max:1e10,...I}],
  base_name:['Name of the AI','It lives in runs/_base/<name>, with one folder per map.','text'],
  map_pool:['Its maps','The more maps, the better it should cope with new ones. A map you add is first driven once without training on it (see the card "One AI, every map"). A PPO run on one map also uses them for its pool cars.','pool',{wide:1}],
- iqn_map_focus:['Extra driving on hard maps','IQN: a map the AI never finishes gets up to 1 + this many times the driving of a map it always finishes; a new map 3 times that for its first 1.5M steps. 0 = every map the same.','number',{min:0,max:10,step:0.5,...I,iqn:1}],
+ iqn_map_focus:['Extra driving on hard or slow maps','IQN: a map the AI never finishes, or always 20 % slower than the record, gets up to 1 + this many times the driving of a map it drives at record pace; a new map 3 times that for its first 1.5M steps. 0 = every map the same.','number',{min:0,max:10,step:0.5,...I,iqn:1}],
  pool_rotate_laps:['Rotate every N laps','PPO only: a car moves to another map every N laps (when there are more maps than cars). IQN cars change map by themselves.','number',{min:1,max:10000,...I}],
  pool_cars:['Pool cars','PPO, run on one map: cars that keep driving pool maps (no forgetting). 0 = off.','number',{min:0,max:64,...I}],
  progress_norm_m:['Common lap length (m)','PPO only: progress pays as if every lap were this long.','number',{min:0,max:100000,step:'any',more:1}],

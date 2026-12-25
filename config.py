@@ -72,7 +72,7 @@ DEFAULTS = {
     "run_type": "map",         # "map" = one map (run folder runs/<run>), "base" = one AI for all maps in map_pool
     "base_name": "base",       # base runs live in runs/_base/<base_name>/ (one sub-folder per pool map)
     "map_pool": [],            # [{"map": path, "pb_file": path or "", "pb_seconds": 0}, ...]
-    "iqn_map_focus": 3.0,      # IQN base: how much more driving a map gets that it can't finish (0 = every map the same)
+    "iqn_map_focus": 3.0,      # IQN base: how much more driving a map gets that it can't finish or drives slowly (0 = every map the same)
     "pool_rotate_laps": 20,    # PPO base: a car moves to another pool map every N laps (if more maps than cars)
     "progress_norm_m": 1000,   # PPO base (and runs started from a base): progress pays as if every lap were this long
     "base_from": "",           # map run: start from this base model (name in runs/_base); empty = off

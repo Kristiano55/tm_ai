@@ -122,13 +122,16 @@ class OpenMaps:
 
 
 class MapFocus:
-    """One AI for many maps: driving time by need. A map's weight is 1 + focus x (share of its last 80 no-random laps from the
-    start line that did not finish); a new map gets 3 x the most until it has had 1.5M steps. So hard, new and slipping
-    maps get more driving, a map it can drive gets less but never none: it always stays in the driving memory.
-    focus 0 = every map the same. Kept in driving.json {map: [steps, "0110.." = finished or not]}."""
-    LAPS, NEW, NEW_X = 80, 1_500_000, 3.0
+    """One AI for many maps: driving time by need. Each no-random lap from the start line gets a mark: 0 = not finished,
+    1 = SLOW (20 %) or more behind the record .. 9 = at the record's pace (no record: every finish 9). A map's weight is
+    1 + focus x (what its last 80 marks miss to 9, as a share); a new map gets 3 x the most until it has had 1.5M steps. So
+    hard, slow, new and slipping maps get more driving, a map it drives fast less but never none: it always stays in the
+    driving memory. focus 0 = every map the same. Kept in driving.json {map: [steps, marks "0379.."]}."""
+    LAPS, NEW, NEW_X, SLOW = 80, 1_500_000, 3.0, 0.20
 
-    def __init__(self, run_dir, slugs, opened, focus):
+    def __init__(self, run_dir, records, opened, focus):
+        """records: {map: record in ms or None}, in the order of `opened`'s maps."""
+        slugs, self.records = list(records), records
         self.file, self.slugs, self.open, self.focus = Path(run_dir) / "driving.json", slugs, opened, float(focus)
         self.all = read_json(self.file)
         old = self._from_log(run_dir) if any(s not in self.all for s in slugs) else {}
@@ -151,17 +154,24 @@ class MapFocus:
                         except ValueError:
                             continue
                         if e.get("k") == "lap" and e.get("map") and not e.get("mid"):
-                            out[e["map"]] = (out.get(e["map"], "") + str(int(e.get("ms") is not None)))[-self.LAPS:]
+                            out[e["map"]] = (out.get(e["map"], "") + self.mark(e["map"], e.get("ms")))[-self.LAPS:]
         return out
 
-    def add(self, slug, finished):
-        self.all[slug][1] = (self.all[slug][1] + str(int(finished)))[-self.LAPS:]
+    def mark(self, slug, ms):
+        if ms is None:
+            return "0"
+        rec = self.records.get(slug)
+        return str(round(9 - 8 * min(max((ms / rec - 1) / self.SLOW, 0.0), 1.0))) if rec else "9"
+
+    def add(self, slug, ms):
+        """A no-random lap from the start line: its time, None = not finished."""
+        self.all[slug][1] = (self.all[slug][1] + self.mark(slug, ms))[-self.LAPS:]
 
     def weight(self, slug):
         steps, laps = self.all[slug]
         if steps < self.NEW and self.focus:
             return self.NEW_X * (1 + self.focus)
-        return 1 + self.focus * (laps.count("0") + 1) / (len(laps) + 2)
+        return 1 + self.focus * (1 - (sum(map(int, laps)) + 9) / (9 * len(laps) + 18))
 
     def update(self, now):
         if now - self.t < 30:

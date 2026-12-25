@@ -119,12 +119,13 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   A champion test marks its map as used for 2 min (`OpenMaps.any`), so it is closed last (until 2026-12-25 a test could lose its map: SESSION_UNKNOWN).
   Closed maps give nothing back while TICK is idle, only once it opens maps again. Simulated, 9 of 24 open: 4.3 openings per minute, ~7 % of the car time.
 - **Driving time by need** (2026-12-25, `iqn_map_focus` 3.0, 0 = every map the same; all IQN base runs, read at start; `cars.MapFocus`; Kris:
-  "do what's best for a universal AI", freeze exception): weight = 1 + focus x (share of a map's last 80 no-random spawn laps that did not finish),
+  "do what's best for a universal AI", freeze exception): weight = 1 + focus x (what a map's last 80 no-random spawn laps miss, 0..1:
+  not finished = 1, finished 0..20 % behind the record = 0..0.9; Kris 18:35: "fast times is priority"; Super Reactors always finished, 25 % slow),
   a new map 3 x (1 + focus) until it has had 1.5M steps. `OpenMaps.take`: fewest cars, then least steps / weight. Kept in `driving.json`
-  ({map: [steps, "0110.."]}; first start of an older AI: laps from the end of events.jsonl). Why: 7 h of equal driving (3.9-4.5 % each) kept
+  ({map: [steps, "0379.."]}: 0 = not finished, 9 = record pace; first start of an older AI: laps from the end of events.jsonl). Why: 7 h of equal driving (3.9-4.5 % each) kept
   Basics / Drifting / Bobsleigh at 95-100 % but Red 0-12 % and Loops 2-15 %, and 3 new long maps would get 3/27. Idea: Prioritized Level Replay
-  (arXiv 2010.03934, better on unseen Procgen levels). Simulated for 27 maps, 7 cars: solved 1.4 %, Red 5 %, a new map 12 % (at most one
-  car per map), 2.7 instead of 4 map openings per minute; every map stays in the 2M memory (lowest 20-minute share 0.3-1.1 %). Never take
+  (arXiv 2010.03934, better on unseen Procgen levels). Simulated for 27 maps, 7 cars: Basics 1.8 %, Super Reactors 3.6 %, Red 3.8 %, a new map
+  11.5 % (at most one car per map), ~3 instead of 4 map openings per minute; every map stays in the 2M memory (lowest 20-minute share 1.1 %). Never take
   a map out of the list to train another one: it would leave the memory after ~20 min and be forgotten. Not proven on real maps.
 - **Every bend from the same side** (`iqn_mirror` true, NEW base runs + IQN v1 wide net; 2026-12-24; iqn.json `net.canon` = [recall,
   surf_more, grip]): `IQNNet` flips a moment left-right (`env.mirror_inputs`: perm + sign for all inputs) when the line 10..150 m ahead

@@ -1894,7 +1894,7 @@ def train(cfg):
         status("starting")                                   # first drives + PB traces can take minutes: not a freeze
         first_drives(cfg, run_dir)
         specs, maps = T.setup_cars(cfg, run_dir, 0)          # 0: a metre pays the same on every map, like the time cost
-        focus = T.MapFocus(run_dir, [m[2] for m in maps], specs[0][2]["open"], cfg["iqn_map_focus"])
+        focus = T.MapFocus(run_dir, {slug: T.pb_ms_of(mc, md) for mc, md, slug in maps}, specs[0][2]["open"], cfg["iqn_map_focus"])
     by_slug = {slug: (mc, Path(md)) for mc, md, slug in maps or [(cfg, run_dir, None)]}
     for slug, (mc, md) in by_slug.items():
         T.about(slug)
@@ -2116,7 +2116,7 @@ def train(cfg):
             slug = info["map"] if many else None
             if many:
                 if g and not info.get("mid"):
-                    focus.add(slug, fin)
+                    focus.add(slug, int(info["race_ms"]) if fin else None)
                 focus.update(time.time())
             T.about(slug)
             w = watchers(slug, info.get("n_seg") or 1)

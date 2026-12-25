@@ -105,7 +105,7 @@ names = [f"m{i}" for i in range(9)]
 (fd / "events.jsonl").write_text("".join(json.dumps({"k": "lap", "map": f"m{i % 8}", "greedy": 1, "mid": 0, "ms": 9 if i % 8 else None})
                                          + "\n" for i in range(800)))
 om = T.OpenMaps(9, 2)
-fo = T.MapFocus(fd, names, om, 3)
+fo = T.MapFocus(fd, dict.fromkeys(names, 9), om, 3)
 check("a map it can't finish gets ~4 x the driving of one it can, a new one more", 3.5 < om.w[0] / om.w[1] < 4 and om.w[8] == 12
       and len(set(om.w[1:8])) == 1, str(list(om.w)))
 at, n = [None, None], [0] * 9
@@ -118,12 +118,15 @@ for i in range(3000):
         n = [0] * 9
 check("... and every map keeps a share", 3 < n[0] / n[1] < 4.2 and n[8] > n[0] and min(n) > 0.03 * sum(n), str(n))
 fo.t = 0
-fo.add("m1", False)
+fo.add("m1", None)
 fo.update(9e9)
 check("steps and laps are kept for the next start", (d := json.loads((fd / "driving.json").read_text()))["m8"][0] == om.done[8] > 0
-      and d["m1"][0] > 1_500_000 and d["m1"][1].endswith("10") and om.w[1] > om.w[2])
+      and d["m1"][0] > 1_500_000 and d["m1"][1].endswith("90") and om.w[1] > om.w[2])
+fo.records = {"m1": 10_000, "m2": None}
+check("a slow finish counts less than one at the record's pace", [fo.mark("m1", t) for t in (None, 14_000, 11_000, 9_900)] == list("0159")
+      and fo.mark("m2", 99_000) == "9")
 om = T.OpenMaps(9, 2)
-fo = T.MapFocus(fd, names, om, 0)
+fo = T.MapFocus(fd, dict.fromkeys(names, 9), om, 0)
 check("focus 0: every map the same", set(om.w) == {1.0})
 
 om, shut = T.OpenMaps(6, 1, 3), []                   # 6 maps, TICK keeps 3 of them open
