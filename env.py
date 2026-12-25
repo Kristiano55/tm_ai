@@ -900,7 +900,8 @@ class TMEnv(gym.Env):
         s = np.array([self.starts[k]["s"] for k in ks] + [end])
         pb, ch = (np.interp(np.minimum(s + 100, end), *p) - np.interp(s, *p) for p in (self.pbprof, self.cprof))
         w = np.zeros(len(self.starts))
-        w[ks] = np.maximum(np.diff(ch - pb), 0.0)
+        gain = np.maximum(np.diff(ch - pb), 0.0)
+        w[ks] = gain + 0.5 * np.append(0.0, gain[:-1])      # + the next point: there the gain has begun, an easy success to learn from
         return w / w.sum() if w.sum() > 0 else None
 
     def _pick_start(self):
