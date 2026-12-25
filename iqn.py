@@ -496,11 +496,13 @@ def warm_from_iqn(cfg, run_dir):
     does the rest: fresh optimizer, replay refill, LR 5e-5 and few random actions from the first step (LR 1e-3 and
     random driving would wipe out what it knows). A PPO run in iqn_warm_run keeps its old meaning. Returns cfg."""
     run_dir, name = Path(run_dir), cfg.get("iqn_warm_run", "")
-    if cfg.get("run_type") == "base":                         # the AI for every map starts from zero
-        return cfg
     if cfg.get("algo") != "iqn" or not name or (cfgmod.has_model(run_dir) and cfg.get("resume", True)):
         return cfg
-    src = cfgmod.find_run(name) or (cfgmod.base_dir(name) if cfgmod.has_model(cfgmod.base_dir(name)) else None)
+    many = cfg.get("run_type") == "base"                      # a new list of maps starts from another all-maps AI
+    ai = cfgmod.base_dir(name) if cfgmod.has_model(cfgmod.base_dir(name)) else None
+    if many and (ai is None or ai == run_dir):                # a map run's name (or its own) means nothing here: from zero
+        return cfg
+    src = ai if many else cfgmod.find_run(name) or ai
     if src is not None and (src / "champion.zip").exists():
         return cfg
     pt = next((src / f for f in ("champion.pt", "latest.pt") if (src / f).exists()), None) if src is not None else None

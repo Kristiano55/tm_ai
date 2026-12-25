@@ -155,6 +155,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
 - A new map in the pool vs a run from zero (Caelid, 2026-12-24, one run each): 54.2 champion after 178 laps vs 2,234 (caelid_from_zero),
   but by the clock the run from zero wins, all 7 cars drive that map: 46.755 vs 50.170 after 20 min.
 - A run on one map can start from it: `iqn_warm_run` = its name (not proven to help).
+- A NEW list of maps can start from it too (2026-12-25): new `base_name` + `iqn_warm_run` = the old AI's name. Same rules as "New IQN run from
+  another run" (starts at step 3M, own replay, dead inputs neutral); the old AI's folder is only read. Any other name there = from zero.
 - Not proven on real maps. Expect slower per map than an AI for that map alone; 8 maps is few (OpenAI Procgen: 500-1,000 levels
   before agents cope with new ones). Judge by first drives of new maps, not by the champions. Test: tests/test_universal.py.
 

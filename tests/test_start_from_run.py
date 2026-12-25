@@ -72,8 +72,13 @@ def unit():
     shutil.copy(src / "iqn.json", ai)
     iqn.warm_from_iqn(dict(cfg, iqn_warm_run="universal"), solo)
     check("a run on one map can start from the AI for every map", (solo / "latest.pt").exists())
-    check("the AI for every map ignores it", iqn.warm_from_iqn(dict(cfg, run_type="base"), empty)["resume"] is False
+    check("an AI for every map ignores a run on one map", iqn.warm_from_iqn(dict(cfg, run_type="base"), empty)["resume"] is False
           and not list(empty.iterdir()))
+    three = root / "runs" / "_base" / "three"
+    three.mkdir()
+    iqn.warm_from_iqn(dict(cfg, run_type="base", iqn_warm_run="universal"), three)
+    check("a new list of maps can start from another AI for every map", (three / "latest.pt").exists()
+          and json.loads((three / "iqn.json").read_text())["warm"] == "universal")
     (src / "champion.zip").write_bytes(b"x")
     check("a PPO run keeps its old meaning", iqn.warm_from_iqn(cfg, empty) is cfg and not list(empty.iterdir()))
 
