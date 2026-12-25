@@ -132,13 +132,20 @@ def main():
     env.cprof = (z, 2.5 * z)
     env.pbprof = (z, np.where(z < 300, 2.5 * z, 750 + 1.25 * (z - 300)))
     w, at = env._gain_starts(), np.array([s["s"] for s in pts])
-    k = int(np.argmax(w))
-    check("picks go to the last points before the gain", at[k] <= 300 < min(at[at > at[k]]) and w[at > 311].sum() < 1e-9, list(zip(at, w)))
+    check("picks go to the last 100 m (+ one point) before the gain", w[(at > 150) & (at < 300)].sum() > 0.999, list(zip(at, w)))
     got = [(at[env._pick_start()], env.gained) for _ in range(400)]
-    check("half of the picks", 0.4 < np.mean([g for _, g in got]) < 0.6 and all(a <= 311 for a, g in got if g))
+    check("half of the picks", 0.4 < np.mean([g for _, g in got]) < 0.6 and all(150 < a < 300 for a, g in got if g))
     env.cur = {"cp": T.Curriculum.BIG, "s": None}
     check("the curriculum keeps its 2 s steps", not pts[env._cur_pick()]["fine"])
     env.close()
+
+    import iqn
+    iqn.NM[0], obs = 4, np.array([0.6] + [0.0] * 9 + [1.0] * 4)
+    sl, acts = iqn.Slides(1, np.random.default_rng(0), 1.0), []
+    for skip in (True, False):
+        sl.end(0, skip)
+        acts.append(sl.act(0, obs, 40, 84))
+    check("no slide try on such a lap", acts[0] is None and acts[1] is not None, acts)
 
     print("ALL PASSED" if not FAILS else f"FAILED: {FAILS}")
     shutil.rmtree(TMP, ignore_errors=True)

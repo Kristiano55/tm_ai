@@ -785,9 +785,10 @@ class Slides:
         self.new, self.todo, self.tried = [True] * n_env, [[] for _ in range(n_env)], [False] * n_env
         self.wait = [0] * n_env                               # decisions left in which this lap's try can start
 
-    def end(self, i):
-        """Car i's lap is over: the next observation is a start."""
-        self.new[i], self.todo[i], self.tried[i] = True, [], False
+    def end(self, i, skip=False):
+        """Car i's lap is over: the next observation is a start. skip: no try there (TMEnv._gain_starts: it would throw away
+        the record's state; 0 of 7 kept Super Reactors' trick)."""
+        self.new[i], self.todo[i], self.tried[i], self.wait[i] = not skip, [], False, 0
 
     def plan(self, best, n_act):
         """One try as a list of actions. It mostly steers to the side the network wants to go."""
@@ -2109,7 +2110,7 @@ def train(cfg):
                 greedy_lap[i] = next_greedy()                # the car's next lap
             risk_lap[i] = (not greedy_lap[i]) and next_risk()
             if slides:
-                slides.end(i)
+                slides.end(i, info.get("next_gain"))
             for kk, vv in (info.get("rb") or {}).items():
                 rb[kk] = rb.get(kk, 0.0) + vv
             rb_steps += int(info.get("rsteps", 0))

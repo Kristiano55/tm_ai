@@ -308,6 +308,8 @@ def car_worker(cfg, run_dir, conn, rot=None):
                 env.spawn_next = spawn
                 obs, _ = env.reset()
                 tm = (tm[0] + time.perf_counter() - r0,) + tm[1:]     # reset = TICK work
+                if env.gained:
+                    info["next_gain"] = True                          # the lap that starts now: no slide try (iqn.Slides)
             if net is not None:
                 q0 = time.perf_counter()
                 info["q"] = net(obs)

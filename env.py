@@ -888,8 +888,8 @@ class TMEnv(gym.Env):
     FINE_S, GAIN_P = 0.5, 0.5       # IQN: spacing of the PB's start points when snapshots are free; share of _gain_starts picks
 
     def _gain_starts(self):
-        """Per start point, where the PB gains speed on the champion (m/s more over the stretch to the next PB point; the
-        point before gets half): the cause of lost time, not the place where it adds up. Super Reactors: 240 -> 734 km/h in
+        """Per start point, where the PB gets faster than the champion: how much more time the champion loses in the 100 m
+        after the next PB point than in the 100 m after this one. The cause of lost time, not where it adds up. Super Reactors: 240 -> 734 km/h in
         0.8 s with all wheels off the road; in 3,485 laps the AI never found it. None = no PB, no champion or no gain."""
         if not self.iqn or self.iqn2 or self.pbprof is None or self.cprof is None:
             return None
@@ -898,11 +898,9 @@ class TMEnv(gym.Env):
             return None
         end = min(self.pbprof[0][-1], self.cprof[0][-1])
         s = np.array([self.starts[k]["s"] for k in ks] + [end])
-        a, b = np.maximum(s - 10, 0), np.minimum(s + 10, end)
-        v = [(b - a) / np.maximum(np.interp(b, *p) - np.interp(a, *p), 1.0) * 100.0 for p in (self.pbprof, self.cprof)]
-        gain = np.maximum(np.diff(v[0] - v[1]), 0.0)
+        pb, ch = (np.interp(np.minimum(s + 100, end), *p) - np.interp(s, *p) for p in (self.pbprof, self.cprof))
         w = np.zeros(len(self.starts))
-        w[ks] = gain + 0.5 * np.append(gain[1:], 0.0)
+        w[ks] = np.maximum(np.diff(ch - pb), 0.0)
         return w / w.sum() if w.sum() > 0 else None
 
     def _pick_start(self):
