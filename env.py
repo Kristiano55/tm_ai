@@ -403,7 +403,7 @@ BRANCH_IGNORE = ("fails", "tloss", "tm", "g", "_branch", "branched", "trial", "W
                  "cp0", "cp_arc", "cprof", "dense", "gspd", "guide", "hit_factor", "limit", "np_n", "own", "pb_cut",
                  "pb_dense", "pbprof", "prof", "pscale", "sec_mode", "sec_rate", "shake_n", "start_i", "start_s",
                  "starts", "vcp_s", "vcp_t", "spawn_next", "cur", "_cur_m", "cur_lap",
-                 "join", "roll", "back", "retried", "top")
+                 "join", "roll", "back", "retried", "gained", "top")
 
 
 def open_session(cfg):
@@ -557,7 +557,7 @@ class TMEnv(gym.Env):
         self.tloss, self._seg_k, self._seg_phi = np.zeros(0), None, 0.0
         # retry after a crash (iqn_retry): snapshots of this lap, the start point it left for the next lap, this lap is one
         self.retry_p = float(cfg.get("iqn_retry", 0.0)) if self.iqn and not self.iqn2 and role == "training" else 0.0
-        self.roll, self.back, self.retried, self.top = [], None, False, (0.0, 0)
+        self.roll, self.back, self.retried, self.gained, self.top = [], None, False, False, (0.0, 0)
         self._starts_line = "unset"
         self.has_pb = bool(cfg.get("pb_file")) and self.run_dir is not None and (self.run_dir / "pb_trace.npy").exists()
         self.own = own_on(self.run_dir) if self.has_pb else False
@@ -783,12 +783,16 @@ class TMEnv(gym.Env):
             self._recall_fill(t0)
         rsteer, on = 0.0, {}                        # last steer input seen, gas / brake held
         i, n0, pa = 0, len(self.starts), np.zeros(8)
-        every = self.mid_every
+        every, m = self.mid_every, 1
         try:                                        # long PB: spread the snapshots over all of it
-            every = max(every, int(np.ceil(np.load(self.run_dir / "pb_trace.npy")[-1, 3] / self.ticks / limit)))
+            fit = int(np.ceil(np.load(self.run_dir / "pb_trace.npy")[-1, 3] / self.ticks / limit))
+            every = max(every, fit)
+            if self.iqn and not self.iqn2:          # short PB: use the free snapshots, m - 1 "fine" points in between
+                m = max(1, every // max(int(self.FINE_S * 100 / self.ticks), fit))
+                every //= m
         except (OSError, ValueError, IndexError):
             pass
-        k = int(self.np_random.integers(0, every)) if self.jit_s > 0 else 0   # random offset per rebuild
+        k = int(self.np_random.integers(0, every * m)) if self.jit_s > 0 else 0   # random offset per rebuild
         while len(self.starts) - n0 < limit:
             hi = self.g.next_tick + self.ticks
             win = []
@@ -811,6 +815,7 @@ class TMEnv(gym.Env):
             if k % every == 0:
                 self.starts.append({"snap": self.g.snapshot(), "taken": int(t.race.checkpoints_taken),
                                     "speed": float(t.vehicle.speed), "pa": pa.copy(), "pb": True,   # as the car was: a
+                                    "fine": k // every % m != 0,
                                     # shake with straight wheels and gas ended every slide before the AI got the car
                                     "pos": np.asarray(t.vehicle.position, dtype=np.float64)})
                 if self.recall_on:
@@ -880,11 +885,36 @@ class TMEnv(gym.Env):
             pass
         save_npy(f, seg)
 
+    FINE_S, GAIN_P = 0.5, 0.5       # IQN: spacing of the PB's start points when snapshots are free; share of _gain_starts picks
+
+    def _gain_starts(self):
+        """Per start point, where the PB gains speed on the champion (m/s more over the stretch to the next PB point; the
+        point before gets half): the cause of lost time, not the place where it adds up. Super Reactors: 240 -> 734 km/h in
+        0.8 s with all wheels off the road; in 3,485 laps the AI never found it. None = no PB, no champion or no gain."""
+        if not self.iqn or self.iqn2 or self.pbprof is None or self.cprof is None:
+            return None
+        ks = sorted((k for k, st in enumerate(self.starts) if st.get("pb") and st.get("on", True)), key=lambda k: self.starts[k]["s"])
+        if len(ks) < 2:
+            return None
+        end = min(self.pbprof[0][-1], self.cprof[0][-1])
+        s = np.array([self.starts[k]["s"] for k in ks] + [end])
+        a, b = np.maximum(s - 10, 0), np.minimum(s + 10, end)
+        v = [(b - a) / np.maximum(np.interp(b, *p) - np.interp(a, *p), 1.0) * 100.0 for p in (self.pbprof, self.cprof)]
+        gain = np.maximum(np.diff(v[0] - v[1]), 0.0)
+        w = np.zeros(len(self.starts))
+        w[ks] = gain + 0.5 * np.append(gain[1:], 0.0)
+        return w / w.sum() if w.sum() > 0 else None
+
     def _pick_start(self):
-        """start_focus (0.5) of the picks go where laps fail (fails) or lose time to the ghost (tloss), half each
-        when both are known; the rest uniform, so every start keeps some chance."""
+        """GAIN_P of the picks go where the PB gains speed on the champion (_gain_starts, started without shake: it would
+        throw away what the PB's state is there for). Of the others, start_focus (0.5) go where laps fail (fails) or lose
+        time to the ghost (tloss), half each when both are known; the rest uniform, so every start keeps some chance."""
         self._start_positions()
         n, f = len(self.starts), self.start_focus
+        gain = self._gain_starts()
+        self.gained = gain is not None and self.np_random.random() < self.GAIN_P
+        if self.gained:
+            return int(self.np_random.choice(n, p=gain))
         if len(self.tloss) != n:
             self.tloss = np.zeros(n)
         parts = [w / w.sum() for w in (self.fails, self.tloss) if len(w) == n and w.sum() > 0]
@@ -892,7 +922,8 @@ class TMEnv(gym.Env):
         rate = self._start_rates()
         if rate is not None and rate.sum() > 0:     # half of the focus goes to the sections that keep failing
             focus = 0.5 * focus + 0.5 * rate / rate.sum()
-        p = (1.0 - f) / n + f * focus
+        even = np.array([not st.get("fine") for st in self.starts], np.float64)
+        p = (1.0 - f) * even / even.sum() + f * focus
         on = np.array([st.get("on", True) for st in self.starts])
         p = p * on if on.any() else p
         i = int(self.np_random.choice(n, p=p / p.sum()))
@@ -931,7 +962,7 @@ class TMEnv(gym.Env):
         best = None
         for i, st in enumerate(self.starts):
             ss = st.get("s", 0.0)
-            if not st.get("on", True) or c >= Curriculum.BIG and not st.get("pb"):
+            if not st.get("on", True) or st.get("fine") or c >= Curriculum.BIG and not st.get("pb"):
                 continue                            # pace practice: only the PB's own states
             if int(st["taken"]) < c and (lim is None or ss <= lim) and (best is None or ss > self.starts[best].get("s", 0.0)):
                 best = i
@@ -1541,7 +1572,7 @@ class TMEnv(gym.Env):
         self._seg_k, self._seg_phi = None, 0.0
         self.why, self.hits = "", 0
         self.ast = np.zeros(10)     # this lap: steps per throttle mode (4), sum |steer|/127, full-lock steps, speed, n, max m, slides
-        self.cur_lap, self.retried, self.top, i = None, False, (0.0, 0), None
+        self.cur_lap, self.retried, self.gained, self.top, i = None, False, False, (0.0, 0), None
         self._read_cur()
         if self.iqn and self.has_pb and self.role == "training" and self.run_dir:
             self.join = float(read_json(self.run_dir / "adapt.json").get("join", 0.0))
@@ -1572,7 +1603,7 @@ class TMEnv(gym.Env):
                         self._rdq = deque(st["recall"], maxlen=self._rdq.maxlen)
                     else:
                         self._recall_fill(t, float(self.pa[0]))
-                if self.jit_s > 0:
+                if self.jit_s > 0 and not self.gained:
                     t = self._shake(st, t)
             except _NoStart:                    # = the curriculum's last step: the spawn itself
                 pass
@@ -1754,7 +1785,7 @@ class TMEnv(gym.Env):
                 "cp": taken, "tick": tick, "end": end, "mid": self.start_i is not None, "cp0": self.cp0,
                 "shake": self.shake_n if self.start_i is not None else 0,
                 "secs_wr": list(self.sec_wr), "map": self.slug, "pool": 1 if self.pool_car else 0,
-                "n_seg": int(self.n_seg), "start_s": round(self.start_s, 1), **({"retry": 1} if self.retried else {}),
+                "n_seg": int(self.n_seg), "start_s": round(self.start_s, 1), **({"retry": 1} if self.retried else {"gain": 1} if self.gained and self.start_i is not None else {}),
                 **({"cur": 1, "cur_cp": int(self.cur["cp"]), "cur_s": self.cur_lap}
                    if self.cur_lap is not None and self.cur else {}),
                 "x": round(float(pos[0]), 1), "z": round(float(pos[2]), 1)}

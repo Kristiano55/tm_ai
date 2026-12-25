@@ -115,6 +115,31 @@ def main():
     check("start points know the PB's last steer and gas / brake", all(abs(a[0] - s) < 1e-6 and a[1] == m for a, (_, s, m) in zip(near, want)), near)
     env.close()
 
+    # practice where the PB gains speed on the champion: same pace up to 300 m, the PB jumps 40 -> 80 m/s there
+    cfg = dict(cfg, run="gain", mid_start_every_s=2.0)
+    rd = cfgmod.run_dir(cfg)
+    rd.mkdir(parents=True, exist_ok=True)
+    (TMP / "pb.txt").write_text("0 accel 1\n")
+    T.prepare_guide(cfg, rd)
+    env = T.TMEnv(cfg, rd)
+    env.g.info.max_snapshots_per_session = 64
+    env.reset(seed=0)
+    pts = env.starts
+    fine = [s for s in pts if s["fine"]]
+    check("a short PB gets start points between the 2 s ones", len(fine) > 1.5 * (len(pts) - len(fine)) > 0, (len(fine), len(pts)))
+    check("no champion: no such picks", env._gain_starts() is None)
+    z = np.arange(0.0, 1001.0, 5.0)
+    env.cprof = (z, 2.5 * z)
+    env.pbprof = (z, np.where(z < 300, 2.5 * z, 750 + 1.25 * (z - 300)))
+    w, at = env._gain_starts(), np.array([s["s"] for s in pts])
+    k = int(np.argmax(w))
+    check("picks go to the last points before the gain", at[k] <= 300 < min(at[at > at[k]]) and w[at > 311].sum() < 1e-9, list(zip(at, w)))
+    got = [(at[env._pick_start()], env.gained) for _ in range(400)]
+    check("half of the picks", 0.4 < np.mean([g for _, g in got]) < 0.6 and all(a <= 311 for a, g in got if g))
+    env.cur = {"cp": T.Curriculum.BIG, "s": None}
+    check("the curriculum keeps its 2 s steps", not pts[env._cur_pick()]["fine"])
+    env.close()
+
     print("ALL PASSED" if not FAILS else f"FAILED: {FAILS}")
     shutil.rmtree(TMP, ignore_errors=True)
     sys.exit(1 if FAILS else 0)

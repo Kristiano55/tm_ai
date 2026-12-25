@@ -2077,7 +2077,7 @@ def train(cfg):
                 **({"risk": 1} if rk else {}), **({"slide": 1} if slides and slides.tried[i] else {}),
                 **({"search": 1} if sc else {}),
                 **({"cps": info["cps"], "cpv": info["cpv"]} if info.get("cps") and not sc else {}), car=i,
-                **({"cur": 1} if info.get("cur") else {}), **({"retry": 1} if info.get("retry") else {}), rnd=int(lap_rnd[i]))
+                **({"cur": 1} if info.get("cur") else {}), **{k: 1 for k in ("retry", "gain") if info.get(k)}, rnd=int(lap_rnd[i]))
             if sc:                       # search laps survive more than the net alone: no guard / sections / ramp
                 SS["n"] += 1
                 if fin and not info.get("mid"):

@@ -144,7 +144,7 @@ def pick():
         return env.step(act)[4].get("cur_s")
     env.reset()                                             # reads curriculum.json
     a = [lap() for _ in range(10)]
-    pts = sorted(st["s"] for st in env.starts if st["taken"] < 1)
+    pts = sorted(st["s"] for st in env.starts if st["taken"] < 1 and not st.get("fine"))
     check("works with practice starts off (iqn_mid_start_p 0)", len(pts) > 1 and set(a) == {pts[-1]}, (a, pts))
     env.cur["s"] = min(a) - 1.0
     check("one point back = the previous start point", lap() == pts[-2], pts)

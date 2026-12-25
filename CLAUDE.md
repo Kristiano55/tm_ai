@@ -368,6 +368,14 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   With a PB (`has_pb`), `tloss` is measured against the PB's pace on the current line (`_load_pbprof`, `_loss_phi`),
   not the champion's: where the champion is slow vs the PB, that stretch's start gets practice (test
   `tests/test_starts_pb.py`). Without a PB: the ghost, as before. Rewards, obs and lap cuts are unchanged.
+- **Practice where the record gains speed** (2026-12-25, IQN v1 with a `pb_file` + a champion, no setting; Kris: "it's so slow because it has
+  shortcuts", "fast times is priority"): half of the practice starts (`GAIN_P`) go to the PB's start points right before the PB gains speed on the
+  champion (`_gain_starts`: m/s gained per stretch), without start shake; lap events `gain: 1`. A PB shorter than ~31 x 2 s gets extra
+  start points every 0.5 s (`FINE_S`, `st["fine"]`), used by these and by the failure / time-loss picks, not by the curriculum (its steps would
+  shrink). Why: Super Reactors, 13.537 vs 10.832: same road, but the record gets all wheels off the road with the reactor on (240 -> 734 km/h
+  in 0.8 s, 2.1-2.9 s into the lap). 3,485 laps never found it, start points were ~2 s apart, pace practice never got below 982 m, and the
+  shake's steering loses it in 19 of 24 tries from 2.1 s. In TICK full gas + straight from the record's state at 2.1 s is enough.
+  Reactors and the end of Red look alike. tests/test_starts_pb.py.
 - **Backward curriculum** (`curriculum_p` 0.3, 0 = off; IQN v1 + v2, all runs incl. resumed, read at start; 2026-12-21,
   Kris chose it from the frontier-lab review; OpenAI "Learning Montezuma's Revenge from a single demonstration"):
   `env.Curriculum` (main process, fed like SectionTracker, search laps excluded): wall = first checkpoint that < 30 %
