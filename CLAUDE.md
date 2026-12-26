@@ -837,7 +837,12 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   5-min exploitation line adds the median lap time. caelid_9 review: exploitation-lap median 45.11 s, 10th percentile
   44.88; the 44.61 best lap was 1 of ~1150 laps; champion tests matched that median. A new champion is rare draws,
   so more tests (lower `test_every_laps`) and more tries find it sooner. Judge runs by the exploitation median, not
-  the champion alone. Averaged test weights were reviewed and not built (no evidence they help).
+  the champion alone.
+- **Every second champion test drives an average** (2026-12-26, one-map IQN v1 runs with `iqn_ema` 0, no setting; `iqn.AvgNet`): parameters
+  averaged over ~50 weight copies (~25 s), input statistics from the newest network; champion.pt is then that average. Test events `avg: 1`, log
+  "calmer network". Starts again when the learner swaps networks (`ctr[6]`: ROLLBACK, blow-up guard); raw tests until it has 50 copies. Cars,
+  latest.pt and no-random laps stay raw. Why: averaged weights drove the same mean lap with half the jitter on the 2D test track; not proven
+  on a real map: compare tests with / without `avg`. tests/test_avg_tests.py.
 - **Merge of main (2026-12-09):** start shake + depth picture are in this branch; depth_on ignores iqn2 and the start
   shake is off for iqn2 (the frontier start prefix would miss the shake steps). IQN v1 runs (caelid_8) get the shake on
   their mid-track starts after the resume.

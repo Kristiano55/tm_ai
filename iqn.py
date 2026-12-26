@@ -960,7 +960,7 @@ def test_worker(cfg, run_dir, n_in, n_act, inbox, busy, tstat=None, maps=None, o
             if T.champion_test(env, cfg, run_dir, lambda sd: run_lap(env, net, cfg, sd, msg.get("steps", 1e12)),
                                T.test_tries(cfg, run_dir),              # 8 when close to the PB
                                lambda: T.atomic_save(pt, lambda p: torch.save(msg["sd"], p)), log, st, msg["lap_n"],
-                               pt if cfg["iqn_rollback"] and not maps else None):
+                               pt if cfg["iqn_rollback"] and not maps else None, msg["avg"]):
                 env.close()
                 env = None
         except Exception as e:
@@ -1281,6 +1281,31 @@ def flat_to_sd(net, flat):
     return sd
 
 
+AVG_MIN = 50              # weight copies the average needs before a test drives it (~25 s at 40 updates/s)
+
+
+class AvgNet:
+    """Every second champion test of a one-map run (IQN v1, iqn_ema off) drives this: the parameters averaged over the last
+    ~50 weight copies, the buffers (input statistics) of the newest network. Why: two saves a minute apart agree on 37 % of
+    the actions (caelid_from_universal); averaged, half the jitter at the same mean lap (2D test track). The cars, latest.pt and the
+    no-random laps keep the newest network."""
+
+    def __init__(self):
+        self.flat, self.n, self.swap = None, 0, 0
+
+    def add(self, flat, swap):
+        """One weight copy (sd_to_flat). swap = ctr[6]: the learner put another network in place, never mix the two."""
+        if self.flat is None or swap != self.swap:
+            self.flat, self.n, self.swap = torch.tensor(flat), 0, swap
+        else:
+            self.flat.lerp_(torch.from_numpy(flat), 1.0 / AVG_MIN)
+            self.n += 1
+
+    def sd(self, net):
+        avg, pars = flat_to_sd(net, self.flat.numpy()), dict(net.named_parameters())
+        return {k: avg[k] if k in pars else v.clone() for k, v in net.state_dict().items()}
+
+
 # --- learner data path (caelid_13 P3): the GPU never waits for the host --------------------------------------
 # Measured on the GTX 1650 (hid 512, factored 164 actions, 300k replay, PER): the GPU math is ~23 ms per update,
 # the host part ~2.5 ms (PER cumsum + sampling, replay gather, n-step numpy, copies) and the per-update priority
@@ -1473,6 +1498,7 @@ def flush_stats(st, stats, wlock):
 
 # --- learner process ----------------------------------------------------------------------------------
 # ctr (int64): 0 steps driven (main writes), 1 samples learned, 2 updates, 3 weights version
+#              6 networks swapped by the learner (ROLLBACK, blow-up guard), counted with the publish of the new weights
 # stats (double): 0 loss sum, 1 q sum, 2 count, 3 busy seconds
 def learn_ready(buf_n, resumed, cfg):
     """May the learner learn? Needs WARMUP experiences; after a resume (resumed = a checkpoint was loaded) also
@@ -1641,12 +1667,13 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
         buf = SharedReplay(cfg["iqn_buffer"], dim, names=rnames, bits=bit_cols(cfg))
         wnp = np.frombuffer(wbuf, dtype=np.float32)
 
-        def publish():
+        def publish(swap=0):
             with wlock:
                 if ema is not None:
                     ema_sync(ema, net)
                 sd_to_flat((ema if ema is not None else net).state_dict(), wnp)
                 ctr[3] += 1
+                ctr[6] += swap
 
         def save():
             d = {"net": net.state_dict(), "tgt": tgt.state_dict(), "opt": opt.state_dict(), "steps": int(ctr[0])}
@@ -1723,7 +1750,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                         load_net(tgt, sd)
                         if ema is not None:
                             ema.load_state_dict(net.state_dict())
-                        publish()
+                        publish(swap=1)
                     except Exception as e:
                         T.say(f"Rollback failed ({str(e)[:60]})")
                     (run_dir / "ROLLBACK").unlink(missing_ok=True)
@@ -1769,7 +1796,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                             np.minimum(buf.p[:buf.n], 1.0, out=buf.p[:buf.n])
                         st["cum"] = None
                         st["lr_scale"] = max(0.125, st["lr_scale"] / 2)
-                        publish()
+                        publish(swap=1)
                         T.say(f"IQN: learning blew up (loss {hist[-1]:.2f} -> {x:.2f}): learner rolled back "
                               f"~{(time.time() - s['t']) / 60:.0f} min and now learns at x{st['lr_scale']:g} speed")
                         hist, snaps = [], [s]                      # new baseline after the rollback
@@ -1939,7 +1966,7 @@ def train(cfg):
     buf = SharedReplay(cfg["iqn_buffer"], dim, bits=bit_cols(cfg))
     act = make_net(cfg.get("_net"), n_in, n_act)
     rlock, wlock = ctx.Lock(), ctx.Lock()
-    ctr, stats = ctx.RawArray("q", 4), ctx.RawArray("d", 4)
+    ctr, stats = ctx.RawArray("q", 7), ctx.RawArray("d", 4)
     wbuf = ctx.RawArray("f", flat_size(act))
     wnp = np.frombuffer(wbuf, dtype=np.float32)
     stop_evt, ready_evt, errq = ctx.Event(), ctx.Event(), ctx.Queue()
@@ -1965,16 +1992,19 @@ def train(cfg):
             raise T.LowMemory(T.LOW_MEM_MSG)
         raise RuntimeError("IQN learner could not start:\n" + msg)
     wver, cars_w = 0, None                  # cars_w: the same weights for the cars (npq.Weights)
+    avg = AvgNet() if cfg["algo"] == "iqn" and not many and not cfg.get("iqn_ema") else None
 
     def refresh_act():
         nonlocal wver
         if ctr[3] != wver:
             with wlock:
-                wver = int(ctr[3])
+                wver, swap = int(ctr[3]), int(ctr[6])
                 flat = wnp.copy()
             act.load_state_dict(flat_to_sd(act, flat))
             if cars_w is not None:
                 cars_w.write(flat)
+            if avg is not None:
+                avg.add(flat, swap)
 
     refresh_act()
     steps0 = int(ctr[0])                    # dashboard speed: steps driven in this session only
@@ -1999,7 +2029,7 @@ def train(cfg):
     pend = [[] for _ in range(n_env)]          # n-step windows per car: (obs, action, reward, greedy action)
     cut = bool(cfg.get("_iqn_cut"))             # n-step return stops before a random action (new runs)
     cur_ng = [False] * n_env                    # True = car i's current action is not the argmax pick
-    C = {"laps": 0, "since": 0, "full": T.full_lap_done(run_dir)}
+    C = {"laps": 0, "since": 0, "tests": 0, "full": T.full_lap_done(run_dir)}
     rb, rb_steps = {}, 0
     watch = {}                              # per map (None = the run's own map): sections, curriculum, hit ramp, hints
 
@@ -2374,8 +2404,10 @@ def train(cfg):
             if C["since"] >= cfg["test_every_laps"] and not busy.value and C["full"]:
                 busy.value = 1
                 C["since"], test_t0 = 0, now_t
-                inbox.put({"sd": {k: v.clone() for k, v in act.state_dict().items()}, "lap_n": C["laps"],
-                           "steps": int(ctr[0])})
+                C["tests"] += 1
+                calm = avg is not None and C["tests"] % 2 == 0 and avg.n >= AVG_MIN
+                inbox.put({"sd": avg.sd(act) if calm else {k: v.clone() for k, v in act.state_dict().items()}, "lap_n": C["laps"],
+                           "steps": int(ctr[0]), "avg": calm})
             now = time.time()
             if now - last_log > 20 and stats[2] > 0:
                 with wlock:

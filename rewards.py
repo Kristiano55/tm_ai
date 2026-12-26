@@ -118,11 +118,13 @@ def champion_ghost(env, run_dir, ms, log=None):
         return False
 
 
-def champion_test(env, cfg, run_dir, drive, n_tries, save, log, st, lap_n=0, back=None):
+def champion_test(env, cfg, run_dir, drive, n_tries, save, log, st, lap_n=0, back=None, avg=False):
     """One champion test, the same rules for PPO and IQN: the best of n_tries laps (drive(None) = no random actions, then
     drive(seed)) becomes the champion when it is faster. The target (save() = the network file, line, ghost, target check) only
     moves to the fastest lap of a test with enough finished tries (promote_ok); best.json target_ms = its time.
     st = {"bad", "tests", "warned"} of the test process; back = the champion's network file when bad tests may roll back to it.
+    avg = an averaged network drives (iqn.AvgNet); it counts like any other test: the line and the rollback serve the cars' network,
+    and one good test between two bad ones already stops a rollback.
     True = an old target line was put back: open the test gym again."""
     run_dir, tries = Path(run_dir), []
     for sd in [None] + [1000 + i for i in range(max(0, n_tries - 1))]:
@@ -197,9 +199,10 @@ def champion_test(env, cfg, run_dir, drive, n_tries, save, log, st, lap_n=0, bac
         target_check_start(run_dir, cfg, ms, best["recent"])       # new target: unproven until the next tests pass
     write_json(best_file, best)
     log(k="test", lap_n=lap_n, ms=ms, champ_ms=champ, promoted=promoted, rolled_back=rolled, tries=len(tries), seed=tr["seed"],
-        finished_tries=n_fin, reverted=reverted)
+        finished_tries=n_fin, reverted=reverted, **({"avg": 1} if avg else {}))
     say(f"Champion test {st['tests']}: " + (f"{ms / 1000:.3f} s" if fin else f"no finish ({info.get('end')})")
-        + short + (" -> NEW CHAMPION" if promoted else " -> new target line" if solid else "")
+        + (" (calmer network: average of the last ~30 s)" if avg else "") + short
+        + (" -> NEW CHAMPION" if promoted else " -> new target line" if solid else "")
         + (f" (only {n_fin}/{len(tries)} tries finished: the target line stays)" if promoted and not solid else "")
         + (" -> rolling back to champion" if rolled else ""))
     return reverted
