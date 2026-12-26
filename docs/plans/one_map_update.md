@@ -27,4 +27,6 @@ Thrown out: p10 sections for adaptive rewards (hardly changes anything, can jump
 lower epsilon, n-step 5, EMA for the cars, bigger net, kicks.
 Code review: laps are cleared after every network swap (`k=swap`); laps from beyond an earlier iqn_lr_hold_m are not seeded; the way back needs
 3 % within 1.5M steps, judged by the fast laps (p10), not by the usual lap (finishing more often moves that).
-Real test: two copies of one run, 30 min each: the version before (0541a73) against this one, compare the no-random laps of the last 10 minutes.
+Real test 2026-12-26, two copies of caelid_from_universal (11M steps), 40 min each, no-random laps of the last 10 minutes:
+new 44.398 s median, 100 % finished, p90 44.486, champion 44.268; before (0541a73) 44.655, 95 %, 45.391, 44.280. One run per arm.
+The usual lap is 0.26 s faster and steadier, the best laps are equal, flat again after ~20 min: what is left to the record is the line.

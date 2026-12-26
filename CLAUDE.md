@@ -637,7 +637,9 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     latest moment). Fast laps (p10) 3 % faster within 1.5M steps after it (a trick found) -> normal schedule again. ctr[4] / [5] = step + p10 ms, saved only in
     latest.pt `lr_drop` (not in iqn.json: a warm start would copy it; from champion.pt or setting off = none). A restart reads the laps back
     from the end of events.jsonl. Laps are cleared after a network swap (rollback, blow-up; k=swap). Adaptive rewards stand still after it. Events k=lr, upd events `lr`. tests/test_flat_watch.py.
-    Why: caelid_13's drop 44.90 -> 44.34 s median. Not proven on a real map.
+    Why: caelid_13's drop 44.90 -> 44.34 s median. Real test 2026-12-26 (caelid_from_universal at 11M steps, 40 min each, one run per
+    arm, this update with averaged tests + no slide tries on pace laps against 0541a73): no-random median of the last 10 min 44.398 / 44.655,
+    finished 100 / 95 %, champion 44.268 / 44.280 (record 44.047). Steadier, best laps equal; flat again after ~20 min (LR < 1.8e-5).
   - **Learning stretch** (`iqn_nstep` 3, 1..10; all IQN runs, read at every start; `iqn.set_nstep` in train() AND
     learner_proc before the replay is laid out): steps per learning sample; the replay is rebuilt each start, so it can
     change on resume. Samples still stop at the first non-greedy action. tests/test_nstep.py.
@@ -848,8 +850,8 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
 - **Every second champion test drives an average** (2026-12-26, one-map IQN v1 runs with `iqn_ema` 0, no setting; `iqn.AvgNet`): parameters
   averaged over ~50 weight copies (~25 s), input statistics from the newest network; champion.pt is then that average. Test events `avg: 1`, log
   "calmer network". Starts again when the learner swaps networks (`ctr[6]`: ROLLBACK, blow-up guard); raw tests until it has 50 copies. Cars,
-  latest.pt and no-random laps stay raw. Why: averaged weights drove the same mean lap with half the jitter on the 2D test track; not proven
-  on a real map: compare tests with / without `avg`. tests/test_avg_tests.py.
+  latest.pt and no-random laps stay raw. Why: averaged weights drove the same mean lap with half the jitter on the 2D test track. Caelid
+  2026-12-26, 36 tests each: median 44.386 averaged, 44.443 raw; 7 of 9 champions came from averaged tests. tests/test_avg_tests.py.
 - **Merge of main (2026-12-09):** start shake + depth picture are in this branch; depth_on ignores iqn2 and the start
   shake is off for iqn2 (the frontier start prefix would miss the shake steps). IQN v1 runs (caelid_8) get the shake on
   their mid-track starts after the resume.
