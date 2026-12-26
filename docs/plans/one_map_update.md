@@ -25,4 +25,6 @@ C. Pace practice laps get no slide try (0 of 118 passed with one, 22 % without);
   from scratch" question says from which AI it starts when `iqn_warm_run` is set.
 Thrown out: p10 sections for adaptive rewards (hardly changes anything, can jump), advantage learning (test track: best laps only, no mean gain),
 lower epsilon, n-step 5, EMA for the cars, bigger net, kicks.
-Real test: two copies of one run, 30 min each, only iqn_lr_hold_m differs (11 against 60), compare the last 10 minutes.
+Code review: laps are cleared after every network swap (`k=swap`); laps from beyond an earlier iqn_lr_hold_m are not seeded; the way back needs
+3 % within 1.5M steps, judged by the fast laps (p10), not by the usual lap (finishing more often moves that).
+Real test: two copies of one run, 30 min each: the version before (0541a73) against this one, compare the no-random laps of the last 10 minutes.

@@ -2058,6 +2058,7 @@ def train(cfg):
     if not many:
         watchers(None, pool.n_seg)
     adapt = T.Adapt(run_dir, cfg)
+    flat_net = 0
     flat = FlatWatch(cfg.get("iqn_lr_auto") and cfg.get("_iqn_learner") == "linesight", cfg["iqn_lr_hold_m"])
     flat.seed(events, steps0)
 
@@ -2508,6 +2509,10 @@ def train(cfg):
                     except Exception as e:                     # file trouble must never stop training
                         T.say(f"Curriculum error: {str(e)[:100]}")
                 T.about()
+                if flat.on and ctr[6] != flat_net:                    # an older network drives: it relearns the same times, not flat
+                    flat_net = int(ctr[6])
+                    flat.laps.clear()
+                    log(k="swap")
                 hit = flat.check(int(ctr[0]), ctr[4], ctr[5])
                 if hit:
                     ctr[5], ctr[4] = hit[1], hit[0]                    # the learner reads 4: the time first

@@ -88,6 +88,8 @@ def watch():
     steady = [(q, ms) for q, ms in laps([45.0] * 5, fin=0.6, sd=2.0)] + laps([45.0] * 5, start=8 * M, fin=0.95, sd=2.0)
     out2, drop2 = drive(steady, drop=(int(7.9 * M), round(FlatWatch.median(_full(steady[:980]), int(7.9 * M), 0.1))))
     check("60 -> 95 % finishing after the drop is steadier driving, not a trick", not out2 and drop2[0], out2)
+    slow = laps([45 * 0.996 ** k for k in range(20)], start=8 * M)
+    check("0.4 % per 1M steps after the drop adds up to 3 %, but is no trick", not drive(slow, drop=(int(7.9 * M), 44400))[0])
     check("... and it drops again once that is flat", len(out) == 3 and out[2][0] > out[1][0] + 2 * M and drop[0] == out[2][0], out)
 
 
@@ -116,7 +118,11 @@ def seeding():
     w = FlatWatch(True, 60)
     w.seed(old, 4 * M)
     check("laps beyond the network's own steps don't count", len(w.laps) > 150 and max(s for s, _ in w.laps) <= 4 * M)
-    for e in ({"k": "collapse"}, {"k": "lr", "drop": 0, "ms": 1}):
+    for h in (8, 60):                          # driven at 1e-5 after an old hold of 8M: says nothing about 5e-5
+        w = FlatWatch(True, 60)
+        w.seed([{"k": "start", "cfg": {"iqn_lr_hold_m": h}}] + old, 13 * M)
+        check(f"laps after that session's own iqn_lr_hold_m ({h}M) don't count", all(s < h * M for s, _ in w.laps) and len(w.laps) > 100, len(w.laps))
+    for e in ({"k": "collapse"}, {"k": "swap"}, {"k": "lr", "drop": 0, "ms": 1}):
         w = FlatWatch(True, 60)
         w.seed(old + [e], 20 * M)
         check(f"starts over after {e}", not w.laps)

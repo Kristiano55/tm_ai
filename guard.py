@@ -163,16 +163,18 @@ class FlatWatch:
     def seed(self, src, steps):
         """The laps from before this start: src = events.jsonl or its events, steps = where the network is now. A lap gets
         the steps of the last "upd" event. Steps that go backwards (older network, from scratch) = the laps after that are void."""
-        now = math.inf
+        now, hold = math.inf, math.inf
         for e in (tail(src) if isinstance(src, (str, Path)) else src) if self.on else ():
             k = e.get("k")
             if k == "upd":
                 now = int(e.get("steps") or 0)
                 while self.laps and self.laps[-1][0] > now:
                     self.laps.pop()
-            elif k == "lap" and now <= steps and e.get("greedy") and not e.get("mid"):
+            elif k == "start":                       # laps after that session's own iqn_lr_hold_m were driven at a lower LR already
+                hold = float((e.get("cfg") or {}).get("iqn_lr_hold_m") or math.inf) * 1e6
+            elif k == "lap" and now <= steps and now < hold and e.get("greedy") and not e.get("mid"):
                 self.add(now, e.get("ms"))
-            elif k == "collapse" or (k == "lr" and not e.get("drop")):         # the same as while training
+            elif k in ("collapse", "swap") or (k == "lr" and not e.get("drop")):         # the same as while training
                 self.laps.clear()
 
     def median(self, end, q=0.5):
@@ -196,7 +198,8 @@ class FlatWatch:
         self.next = steps + self.EVERY
         med, fast = self.median(steps), self.median(steps, 0.1)
         if drop:
-            if steps < drop + self.W or not fast or fast > drop_ms * (1 - self.TRICK):
+            old = self.median(steps - self.W, 0.1)              # 3 % within W: many small steps don't add up to a trick
+            if steps < drop + self.W or not fast or not old or fast > min(old, drop_ms) * (1 - self.TRICK):
                 return None
             self.laps.clear()
             return 0, round(fast), (f"Its fast laps are {1 - fast / drop_ms:.0%} faster than when it had stopped improving ({fast / 1000:.2f} s): "
