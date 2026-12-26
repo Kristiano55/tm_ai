@@ -786,7 +786,7 @@ class Slides:
         self.wait = [0] * n_env                               # decisions left in which this lap's try can start
 
     def end(self, i, skip=False):
-        """Car i's lap is over: the next observation is a start. skip: no try there (TMEnv._gain_starts: it would throw away
+        """Car i's lap is over: the next observation is a start. skip: no try there (TMEnv.no_slide: it would throw away
         the record's state; 0 of 7 kept Super Reactors' trick)."""
         self.new[i], self.todo[i], self.tried[i], self.wait[i] = not skip, [], False, 0
 
@@ -2110,7 +2110,7 @@ def train(cfg):
                 greedy_lap[i] = next_greedy()                # the car's next lap
             risk_lap[i] = (not greedy_lap[i]) and next_risk()
             if slides:
-                slides.end(i, info.get("next_gain"))
+                slides.end(i, info.get("no_slide"))
             for kk, vv in (info.get("rb") or {}).items():
                 rb[kk] = rb.get(kk, 0.0) + vv
             rb_steps += int(info.get("rsteps", 0))
@@ -2173,6 +2173,8 @@ def train(cfg):
     risk_lap = [(not g) and i not in SC and next_risk() for i, g in enumerate(greedy_lap)]
     bursts = Bursts(n_env, np.random.default_rng(int(rng.integers(2 ** 31))), cfg.get("iqn_burst", 0.5))
     slides = Slides(n_env, np.random.default_rng(int(rng.integers(2 ** 31))), s_share) if s_share > 0 else None
+    if slides:
+        slides.new = [not x for x in pool.no_slide]          # the first laps after a Start too
     # exploitation laps start from the spawn like champion tests (new runs): the car resets by itself when a lap
     # ends, so its NEXT lap is decided one lap ahead and sent to it ({"spawn": True} = no mid-track start)
     spawn_g, next_g = bool(cfg.get("_iqn_spawn_greedy")) and g_share > 0, [False] * n_env

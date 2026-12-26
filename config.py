@@ -477,6 +477,14 @@ def start_conflict(cfg):
     return same_map_runs(cfg)
 
 
+def warm_name(cfg):
+    """The AI whose network a new run starts with (iqn_warm_run, see iqn.warm_from_iqn), "" = from zero (also with a PPO run
+    there: that one only drives the first 50k steps)."""
+    name = cfg["iqn_warm_run"] if cfg["algo"] == "iqn" else ""
+    src = find_run(name) if name else None
+    return "" if src is not None and (src / "champion.zip").exists() else name
+
+
 def base_dir(name):
     return ROOT / "runs" / "_base" / name
 

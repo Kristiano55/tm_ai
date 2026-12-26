@@ -396,7 +396,7 @@ function fillForm(c){
   $('f_algo').addEventListener('change',iqnUi); iqnUi();
   $('f_map').addEventListener('change',()=>{const m=$('f_map').value.trim().toLowerCase(), r=RUNS.find(x=>(x.map||'').toLowerCase()==m);
     if(r){$('f_run').value=r.name; runInfo(); onEdit()}});
-  $('f_run').addEventListener('input',runInfo); runInfo();
+  for(const k of ['run','algo','iqn_warm_run']) $('f_'+k).addEventListener('input',runInfo); runInfo();
   $('bLs').onclick=()=>preset(LINES,'Linesight preset filled in - press Save.');
   $('bReset').onclick=()=>preset(Object.fromEntries(WMETA.map(m=>[m.k,m.default])),'Minimal weights filled in - press Save.');
   $('bBench2').onclick=()=>$('bBench').click();
@@ -459,7 +459,7 @@ const _x=0;
 const runKey=n=>String(n).toLowerCase().replace(/[^a-z0-9]/g,'');
 function runLabel(r){ return [r.map_name||'map not recorded yet', r.champion_ms?'champion '+(r.champion_ms/1000).toFixed(3)+' s':'no champion', (r.steps||0).toLocaleString()+' steps', r.last?'trained '+new Date(r.last*1000).toLocaleString():''].filter(Boolean).join(' · ') }
 function runInfo(){ const e=$('runInfo'); if(!e||!$('f_run')) return; const r=RUNS.find(x=>runKey(x.name)==runKey($('f_run').value));
-  e.textContent=r?(r.name!=$('f_run').value.trim()?`= existing run "${r.name}": `:'existing run: ')+runLabel(r):'new run (starts from scratch unless a run of this map exists)' }
+  e.textContent=r?(r.name!=$('f_run').value.trim()?`= existing run "${r.name}": `:'existing run: ')+runLabel(r):$('f_algo').value=='iqn'&&$('f_iqn_warm_run').value.trim()?`new run (starts with what "${$('f_iqn_warm_run').value.trim()}" learned)`:'new run (starts from scratch unless a run of this map exists)' }
 let MDONE=null;
 function mClose(v){ $('modal').classList.add('hide'); const f=MDONE; MDONE=null; if(f) f(v) }
 $('modal').onclick=e=>{ if(e.target.id=='modal') mClose(null) };
@@ -479,8 +479,8 @@ async function startTraining(fresh){
   if(r.status>=400) note(j.message); setTimeout(tick,300) }
 function showChoice(j){
   const esc=t=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-  $('modalBox').innerHTML=`<h3>A trained run for this map exists</h3><p class="mut">Run "${esc(j.run)}" has no model yet. Starting it would train this map again from zero.</p>`+
-    `<p><button id="mNew">Start a new run "${esc(j.run)}" from scratch</button> <button id="mCancel">Cancel</button></p>`+
+  $('modalBox').innerHTML=`<h3>A trained run for this map exists</h3><p class="mut">Run "${esc(j.run)}" has no model yet. ${j.warm?`It would start with what "${esc(j.warm)}" learned.`:'Starting it would train this map again from zero.'}</p>`+
+    `<p><button id="mNew">Start a new run "${esc(j.run)}" ${j.warm?`from "${esc(j.warm)}"`:'from scratch'}</button> <button id="mCancel">Cancel</button></p>`+
     j.choice.map((r,i)=>`<p><button class="p" data-cont="${i}">Continue "${esc(r.name)}"</button><br><span class="mut">${esc(runLabel(r))}</span></p>`).join('');
   $('modal').classList.remove('hide');
   for(const b of document.querySelectorAll('[data-cont]')) b.onclick=async()=>{ const r=j.choice[+b.dataset.cont];

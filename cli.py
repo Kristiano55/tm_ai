@@ -625,8 +625,7 @@ def _main():
     ap.add_argument("--envs", type=int)
     ap.add_argument("--model")
     ap.add_argument("--fresh", action="store_true", help="ignore latest.zip")
-    ap.add_argument("--new", action="store_true", help="start this new run from scratch even if another run of the "
-                                                         "same map has a trained model")
+    ap.add_argument("--new", action="store_true", help="start this new run even if another run of the same map has a trained model")
     a = ap.parse_args()
     cfg = cfgmod.load()
     for key in ("map", "run", "envs"):
@@ -666,7 +665,9 @@ def _main():
             for r in others:
                 print(f"  {r['name']:30s} champion {r['champion_ms'] / 1000:.3f} s" if r["champion_ms"] else
                       f"  {r['name']:30s} no champion yet", f" {r['steps']:,} steps")
-            print("Continue one with --run NAME (or pick it in the dashboard), or start fresh with --new.")
+            warm = cfgmod.warm_name(cfg)
+            print("Continue one with --run NAME (or pick it in the dashboard), or start "
+                  + (f"a new run from what '{warm}' learned" if warm else "fresh") + " with --new.")
             raise SystemExit(2)
     if cfg["run_type"] == "base" and a.cmd in ("train", "drive"):
         why = cfgmod.base_conflict(cfg)

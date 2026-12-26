@@ -3,11 +3,12 @@ a share of the would-be spawn laps start at the last start point before it, movi
 1. Curriculum logic on made-up laps: wall found, waits WAIT_S, moves back at 50 %, forward when far too hard, off
    once spawn laps finish; a resume keeps the saved spot.
 2. TMEnv._cur_pick picks the last start point before the wall checkpoint and not past the spot; None = spawn. Real
-   (fake-game) start points: one step back = the previous point, a lost snapshot doesn't count.
+   (fake-game) start points: one step back = the previous point, a lost snapshot doesn't count. Pace laps get no slide try
+   (iqn.Slides), wall laps do: what the car process tells about its first lap and the lap after a lap end.
 3. A fresh 1-min fake IQN run with a wall at z=150 (TICKGYM_FAKE_WALL, wrecks faster than 20 m/s) and a PB that
    brakes for it: curriculum.json names checkpoint 1 and curriculum laps start before CP1 (z 500).
 Usage: python tests/test_curriculum.py   (about 1.5 minutes)"""
-import json, os, shutil, subprocess, sys, tempfile
+import json, multiprocessing, os, shutil, subprocess, sys, tempfile, threading
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -166,6 +167,24 @@ def pick():
     G.restore = restore
     check("a lost start point is not a curriculum lap", not env.starts and "cur" not in env.step(act)[4])
     env.close()
+
+    def car(cp):                                            # -> no slide try on lap 1, on lap 2; how lap 1 is logged
+        T.write_json(rd / "curriculum.json", {"cp": cp, "s": None, "back": []})
+        me, its = multiprocessing.Pipe()
+        th = threading.Thread(target=T.car_worker, daemon=True,      # p > 0: start points before lap 1
+                              args=(dict(cfg, iqn_mid_start_p=1e-9, curriculum_p=1.0), rd, its))
+        th.start()
+        first, done = me.recv()[6], False
+        while not done:
+            me.send(act)
+            done, info = me.recv()[3:5]
+        me.send(None)
+        th.join()
+        return first, info["no_slide"], info.get("cur"), info.get("gain")
+    a = car(T.Curriculum.BIG)
+    check("pace laps: no slide try, not logged as gain laps", a == (True, True, 1, None), a)
+    a = car(1)
+    check("wall laps keep the slide tries", a == (False, False, 1, None), a)
 
 
 def e2e():

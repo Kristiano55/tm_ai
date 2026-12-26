@@ -930,6 +930,12 @@ class TMEnv(gym.Env):
         self.tloss *= 0.995
         return i
 
+    @property
+    def no_slide(self):
+        """This lap starts at the PB's state to make something of its speed (gain or pace practice): a slide try (iqn.Slides)
+        throws that away, 0 of 118 pace laps passed with one, 22 % without. Before a wall the tries stay."""
+        return self.gained or self.cur_lap is not None and self.cur["cp"] >= Curriculum.BIG
+
     def _start_positions(self):
         """Start points' track position in m (blame, curriculum) + whether they are on the line, once per line. The PB and
         the champion can take different roads: a start off the line is paid nothing and ends after 4 s "no progress"."""

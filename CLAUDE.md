@@ -223,7 +223,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   `RUN_WARNINGS` is logged + shown on the dashboard).
 - `start_conflict(cfg)`: the chosen run has no model but another run on the same map (UID via `runs/_maps.json`, or
   path) has one -> CLI `train` refuses (exit 2, lists the runs) unless `--new` or `--run NAME`; dashboard /api/start
-  answers 409 + choice -> modal "Continue <run>" / "Start a new run from scratch" (`--new`). The freeze-guard restart
+  answers 409 + choice -> modal "Continue <run>" / "Start a new run from scratch" (`--new`; with `iqn_warm_run`: from that AI, `config.warm_name`). The freeze-guard restart
   passes `--new` (same run). Settings: run name = combo box (datalist of `list_runs()`: map, champion, steps, last
   trained); changing the map pre-selects its newest run.
 - Resume: latest.zip, else champion.zip (missing or unloadable latest.zip) with a loud notice; Resume off / layout
@@ -335,6 +335,7 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
   driving beat it in 0.3 % on Drifting (so not there), from the ghost's states around its slides in 4 %. Lap events `slide: 1`;
   `ast.sl` = share of the lap sliding > 5 degrees on the ground: judge by that and the times on Drifting. Not proven in training.
   A start in the air waits up to 2 s for the landing (2026-12-24: on Loops only 2 of 437 practice starts got a try, 30 % on Drifting).
+  Not on gain or pace laps (`TMEnv.no_slide`, 2026-12-26): they are there for the record's speed; 0 of 118 pace laps passed with a try, 22 % without.
 - **IQN risk laps** (`iqn_risk_laps` 0.25, iqn + iqn2, picked up on resume, 0 = off): that share of the NON-greedy
   training laps (round-robin, `next_risk`) picks every action by the mean of the upper half of the predicted outcomes
   (`net.q(lo=RISK_LO)` = taus 0.5..1; still epsilon / Boltzmann). Why: caelid_6 at 3 h explored almost nothing:

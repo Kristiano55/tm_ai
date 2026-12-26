@@ -805,7 +805,7 @@ class Handler(BaseHTTPRequestHandler):
             others = [] if body.get("new") or alive() else safe(cfgmod.start_conflict, cfg)
             if others:                                   # never start a trained map from scratch by accident
                 self.send(409, json.dumps({"message": "A trained run for this map exists", "choice": others,
-                                           "run": cfg["run"]}))
+                                           "run": cfg["run"], "warm": cfgmod.warm_name(cfg)}))
                 return
             code, msg = start("train", ["--new"] if body.get("new") else [])
         elif self.path == "/api/hub/import":

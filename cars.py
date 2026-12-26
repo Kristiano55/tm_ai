@@ -245,7 +245,7 @@ def car_worker(cfg, run_dir, conn, rot=None):
             env = TMEnv(cfg, run_dir)
         obs, _ = env.reset()
         conn.send(("ready", obs, int(env.observation_space.shape[0]), [int(x) for x in env.nvec],
-                   int(env.n_seg), bool(env.analog)))
+                   int(env.n_seg), bool(env.analog), env.no_slide))
         waited, spawn, net = 0.0, False, None
         while True:
             w0 = time.perf_counter()
@@ -308,8 +308,7 @@ def car_worker(cfg, run_dir, conn, rot=None):
                 env.spawn_next = spawn
                 obs, _ = env.reset()
                 tm = (tm[0] + time.perf_counter() - r0,) + tm[1:]     # reset = TICK work
-                if env.gained:
-                    info["next_gain"] = True                          # the lap that starts now: no slide try (iqn.Slides)
+                info["no_slide"] = env.no_slide                       # the lap that starts now, not the one that ended
             if net is not None:
                 q0 = time.perf_counter()
                 info["q"] = net(obs)
@@ -345,7 +344,7 @@ class CarPool:
         self.nets = {}                               # car -> its {"net"} message (share_net), again for a replaced car
         for i in range(n):
             self._spawn(i)
-        self.first_obs = [None] * n
+        self.first_obs, self.no_slide = [None] * n, [False] * n       # of each car's first lap
         self.sent = [None] * n                       # when each car got its action (None = not stepping)
         self.prof = np.zeros(5)                      # summed seconds: tick, obs, env, waited for action; + steps
         self.replaced, self.fails = 0, {}
@@ -390,6 +389,7 @@ class CarPool:
             raise RuntimeError(f"car {i + 1} could not start: {m[1]}{tick_version_hint(m[1])}")
         self.dim, self.nvec, self.n_seg = m[2], m[3], m[4]
         self.analog = bool(m[5]) if len(m) > 5 else False
+        self.no_slide[i] = m[6]
         return m[1]
 
     def replace(self, i, quiet=False):

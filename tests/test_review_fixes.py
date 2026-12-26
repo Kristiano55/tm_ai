@@ -1,5 +1,5 @@
 """Fixes of the 2026-12-21 code review: damaged / BOM config.json, dashboard (foreign websites, Stop after the run name
-changed, laps read by two threads), search laps don't open champion tests, start points rebuilt after a TICK hiccup.
+changed, laps read by two threads, what a new run on a trained map would start from), search laps don't open champion tests, start points rebuilt after a TICK hiccup.
 Usage: python tests/test_review_fixes.py   (a few seconds)"""
 import json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 from pathlib import Path
@@ -61,6 +61,23 @@ def dash():
     check("Stop reaches the run that trains", (TMP / "runs/trainA/STOP").exists() and not (TMP / "runs/other/STOP").exists())
     D.PROC["p"].kill()
     D.PROC["p"].wait()
+    (TMP / "runs/old").mkdir()
+    (TMP / "runs/old/latest.pt").touch()
+    (TMP / "runs/old/map_info.json").write_text('{"path": "x"}')
+    for algo, ai in (("iqn", "universal_2"), ("iqn", ""), ("ppo", "universal_2")):
+        CFG.write_text(json.dumps({"map": "x", "run": "fresh", "algo": algo, "iqn_warm_run": ai}))
+        warm = ai if algo == "iqn" else ""
+        try:
+            urllib.request.urlopen(urllib.request.Request(f"http://{me}/api/start", data=b"{}"))
+            check("Start asks first", False)
+        except urllib.error.HTTPError as e:
+            j = json.loads(e.read())
+            check(f"Start asks first and says from which AI ({algo}, '{ai}')", e.code == 409 and j["warm"] == warm
+                  and [r["name"] for r in j["choice"]] == ["old"], j)
+        p = subprocess.run([sys.executable, "tm_ai.py", "train"], capture_output=True, text=True, encoding="utf-8",
+                           env=dict(os.environ, PYTHONPATH=str(REPO / "tests"), PYTHONIOENCODING="utf-8"))
+        check("so does the command line", p.returncode == 2 and ("what 'universal_2' learned" in p.stdout) == bool(warm)
+              and ("start fresh" in p.stdout) != bool(warm), p.stdout + p.stderr)
     srv.shutdown()
 
 

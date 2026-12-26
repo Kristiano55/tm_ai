@@ -133,8 +133,9 @@ def main():
     env.pbprof = (z, np.where(z < 300, 2.5 * z, 750 + 1.25 * (z - 300)))
     w, at = env._gain_starts(), np.array([s["s"] for s in pts])
     check("picks go to the last 100 m before the gain + one point after it", w[(at > 150) & (at < 340)].sum() > 0.999 and w[at > 300].sum() > 0.05, list(zip(at, w)))
-    got = [(at[env._pick_start()], env.gained) for _ in range(400)]
-    check("half of the picks", 0.4 < np.mean([g for _, g in got]) < 0.6 and all(150 < a < 340 for a, g in got if g))
+    got = [(at[env._pick_start()], env.gained, env.no_slide) for _ in range(400)]
+    check("half of the picks", 0.4 < np.mean([g for _, g, _ in got]) < 0.6 and all(150 < a < 340 for a, g, _ in got if g))
+    check("only those go without a slide try", all(g == n for _, g, n in got))
     env.cur = {"cp": T.Curriculum.BIG, "s": None}
     check("the curriculum keeps its 2 s steps", not pts[env._cur_pick()]["fine"])
     env.close()
