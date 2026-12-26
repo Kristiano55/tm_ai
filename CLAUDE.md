@@ -631,6 +631,13 @@ Nothing is shown in the game window: laps are simulated; results are saved as TI
     `iqn_lr_hold_m` (12, 3..100, all Linesight-learner runs, read at every start; classic ignores it): million steps
     the 5e-5 hold ends, then 3M steps down to 1e-5 (`ls_points`; 12 = the old schedule exactly). caelid_13 went flat
     when the LR hit 1e-5 at 15M: A/B a later floor. The learner logs the schedule at start.
+  - **LR drop when flat** (`iqn_lr_auto` true; 2026-12-26; one-map runs, Linesight learner, read at start; docs/plans/one_map_update.md):
+    guard.py `FlatWatch` (main process) compares the median of the no-random spawn laps (not finished = inf) of the last 1.5M steps with the
+    1.5M before; -1..+0.3 % in 3 checks 0.2M apart, not before 6M -> the 5e-5 -> 1e-5 fall starts now (`lr_hold`; `iqn_lr_hold_m` = the
+    latest moment). Fast laps (p10) 3 % faster >= 1.5M steps later (a trick found) -> normal schedule again. ctr[4] / [5] = step + p10 ms, saved only in
+    latest.pt `lr_drop` (not in iqn.json: a warm start would copy it; from champion.pt or setting off = none). A restart reads the laps back
+    from the end of events.jsonl. Adaptive rewards stand still after it. Events k=lr, upd events `lr`. tests/test_flat_watch.py.
+    Why: caelid_13's drop 44.90 -> 44.34 s median. Not proven on a real map.
   - **Learning stretch** (`iqn_nstep` 3, 1..10; all IQN runs, read at every start; `iqn.set_nstep` in train() AND
     learner_proc before the replay is laid out): steps per learning sample; the replay is rebuilt each start, so it can
     change on resume. Samples still stop at the first non-greedy action. tests/test_nstep.py.

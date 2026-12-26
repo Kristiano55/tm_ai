@@ -32,7 +32,7 @@ import gpuinfo
 import npq
 import search
 import tm_ai as T
-from guard import CollapseGuard
+from guard import CollapseGuard, FlatWatch
 from npq import attach as _attach
 
 N_STEP = 3            # steps per learning sample; set_nstep() reads iqn_nstep in every process that builds samples
@@ -82,6 +82,13 @@ def sched_exp(points, x):
 def lr_at(learner, steps, hold_m=12):
     """Learning rate of the schedule this run's learner uses (hold_m: iqn_lr_hold_m, Linesight learner only)."""
     return sched_exp(ls_points(hold_m), steps) if learner == "linesight" else sched(LR, steps)
+
+
+def lr_hold(cfg, ctr):
+    """Million steps at which the LR starts to fall: iqn_lr_hold_m, sooner when the run went flat (ctr[4], guard.FlatWatch)."""
+    return min(float(cfg.get("iqn_lr_hold_m", 12)), (ctr[4] or 1e12) / 1e6)
+
+
 BOLTZ = [(0, 0.15), (3e6, 0.03)]
 GAMMA = [(0, 0.999), (2.5e6, 1.0)]
 MR_GROW = (3e6, 6e6)    # iqn_minirace_end_s: the mini-race grows from minirace_s to the run's mr_end over these steps
@@ -1497,8 +1504,9 @@ def flush_stats(st, stats, wlock):
 
 
 # --- learner process ----------------------------------------------------------------------------------
-# ctr (int64): 0 steps driven (main writes), 1 samples learned, 2 updates, 3 weights version
-#              6 networks swapped by the learner (ROLLBACK, blow-up guard), counted with the publish of the new weights
+# ctr (int64): 0 steps driven (main writes), 1 samples learned, 2 updates, 3 weights version, 4 step where the LR started to
+# fall early (0 = not; main writes, after 5), 5 a fast lap then (ms), 6 networks swapped by the learner (ROLLBACK, blow-up
+# guard), counted with the publish of the new weights
 # stats (double): 0 loss sum, 1 q sum, 2 count, 3 busy seconds
 def learn_ready(buf_n, resumed, cfg):
     """May the learner learn? Needs WARMUP experiences; after a resume (resumed = a checkpoint was loaded) also
@@ -1574,7 +1582,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
         sl_sd = None
         ckpt = run_dir / "latest.pt"
         meta = T.read_json(run_dir / "iqn.json")
-        steps0, resumed = 0, False
+        steps0, resumed, drop = 0, False, None
         ema_sd = None
         if cfg["resume"] and ckpt.exists() and meta and (meta.get("n_in"), meta.get("n_act")) != (n_in, n_act):
             ckpt.replace(run_dir / "latest.old_layout.pt")      # never load under a wrong layout, never lose it
@@ -1603,6 +1611,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                                   "starting it fresh")
                     sl_sd = d.get("sl")
                     steps0, resumed = int(d.get("steps", 0)), True
+                    drop = d.get("lr_drop") if cfg.get("iqn_lr_auto") else None      # setting off = back to the normal schedule
                     ema_sd = d.get("ema")
                     T.say(f"Resumed IQN from {src.name} ({steps0:,} steps)" + (
                         f" because latest.pt could not be loaded ({errs[0]})" if errs else ""))
@@ -1664,6 +1673,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                                             **({"sched_x": cfg["_sched_x"]} if cfg.get("_sched_x", 1) > 1 else {}),
                                             **({"net": cfg["_net"]} if cfg.get("_net") else {})})
         ctr[0], ctr[1], ctr[2] = steps0, max(0, steps0 - WARMUP) * cfg["iqn_reuse"], 0
+        ctr[4], ctr[5] = drop or (0, 0)
         buf = SharedReplay(cfg["iqn_buffer"], dim, names=rnames, bits=bit_cols(cfg))
         wnp = np.frombuffer(wbuf, dtype=np.float32)
 
@@ -1681,6 +1691,8 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                 d["ema"] = ema.state_dict()
             if learner != "classic":
                 d["learner"], d["sl"] = learner, st["sl"].tolist()
+            if ctr[4]:
+                d["lr_drop"] = [int(ctr[4]), int(ctr[5])]
             try:
                 T.atomic_save(ckpt, lambda p: torch.save(d, p))      # tmp + rename, previous kept as latest.prev.pt
                 keep_state(ckpt, d["steps"])
@@ -1717,9 +1729,11 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
             T.say("IQN: half of what it learns from is mirrored left-right, like driving every map's mirror image too")
         if learner == "linesight":                       # self-loss EMAs [typical, typical clamped] (Linesight: 0.01)
             st["sl"] = torch.tensor([float(v) for v in (sl_sd or (0.01, 0.01))], device=dev)
-            st["lr_hold"] = hold = float(cfg.get("iqn_lr_hold_m", 12))
+            hold = lr_hold(cfg, ctr)
             T.say(f"IQN learner: Linesight (RAdam, weight decay lr/50, self-loss clamp 4, LR 1e-3 -> 5e-5 at {3 * sx}M, "
-                  f"held to {hold * sx:g}M, 1e-5 at {(hold + 3) * sx:g}M)"
+                  f"held to {round(hold * sx, 1):g}M" + (" when the usual lap stopped improving" if ctr[4] else
+                                                " or until the usual lap stops improving" if cfg.get("iqn_lr_auto") else "")
+                  + f", 1e-5 at {round((hold + 3) * sx, 1):g}M" + (" or 3M steps later)" if cfg.get("iqn_lr_auto") and not ctr[4] else ")")
                   + (f": {sx}x longer, every map gets its full early phase" if sx > 1 else ""))
         else:
             T.say("IQN learner: classic (Adam, LR 5e-5 at 3M -> 1e-5 at 15M)")
@@ -1761,6 +1775,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
             if refilling or buf.n < WARMUP or ctr[1] >= (steps - WARMUP) * cfg["iqn_reuse"]:
                 time.sleep(0.002)                         # ahead of the target: wait for more driving
                 continue
+            st["lr_hold"] = lr_hold(cfg, ctr)
             loss = learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, tl_ls, st, dev)
             if ema is not None:
                 ema_update(ema_pp, ema_d)
@@ -1878,7 +1893,7 @@ def train(cfg):
             f.write(json.dumps(kw) + "\n")
 
     if many:                       # these judge or change the whole network by the lap times of ONE map: off
-        cfg = dict(cfg, collapse_guard=False, iqn_adapt=False, stop_at_pb=False)
+        cfg = dict(cfg, collapse_guard=False, iqn_adapt=False, stop_at_pb=False, iqn_lr_auto=False)
     guard = CollapseGuard(run_dir, cfg, log)             # collapse guard (guard.py): main process only
     t0 = time.time()
 
@@ -2043,6 +2058,8 @@ def train(cfg):
     if not many:
         watchers(None, pool.n_seg)
     adapt = T.Adapt(run_dir, cfg)
+    flat = FlatWatch(cfg.get("iqn_lr_auto") and cfg.get("_iqn_learner") == "linesight", cfg["iqn_lr_hold_m"])
+    flat.seed(events, steps0)
 
     # search while training (plan docs/plans/search_update.md): the last n_s cars try several ways every 0.5 s
     n_s = int(cfg.get("_iqn_search") or 0) if cfg["algo"] == "iqn" else 0
@@ -2119,8 +2136,11 @@ def train(cfg):
                 rb_steps += int(info.get("rsteps", 0))
                 return
             guard.add(info, time.time(), greedy=g)
-            guard.check(time.time())
+            if guard.check(time.time()):
+                flat.laps.clear()
             if g:
+                if not info.get("mid"):
+                    flat.add(int(ctr[0]), int(info["race_ms"]) if fin else None)
                 GS["n"] += 1
                 if fin and not info.get("mid"):
                     GS["fin"] += 1
@@ -2414,6 +2434,7 @@ def train(cfg):
                     lm, qm = stats[0] / stats[2], stats[1] / stats[2]
                     stats[0] = stats[1] = stats[2] = 0.0
                 log(k="upd", u=int(ctr[2]), steps=int(ctr[0]), v=qm, vl=lm, ent=sched(EPS_PTS, per_map(cfg, int(ctr[0]))), ev=0.0,
+                    lr=round(lr_at(cfg.get("_iqn_learner"), per_map(cfg, int(ctr[0])), lr_hold(cfg, ctr)), 8),
                     speed=(int(ctr[0]) - steps0) * cfg["ticks_per_step"] / 100.0 / max(now - t0, 1e-6))
                 if rb_steps:
                     log(k="rb", r={kk: round(vv / rb_steps, 5) for kk, vv in rb.items()})
@@ -2487,7 +2508,13 @@ def train(cfg):
                     except Exception as e:                     # file trouble must never stop training
                         T.say(f"Curriculum error: {str(e)[:100]}")
                 T.about()
-                adapt.update(T.read_json(run_dir / "best.json").get("champion_ms"), T.pb_ms_of(cfg, run_dir), log)
+                hit = flat.check(int(ctr[0]), ctr[4], ctr[5])
+                if hit:
+                    ctr[5], ctr[4] = hit[1], hit[0]                    # the learner reads 4: the time first
+                    T.say(hit[2])
+                    log(k="lr", drop=hit[0], ms=hit[1])
+                if not (ctr[4] and adapt.on):                         # smaller steps can't follow rewards that still move
+                    adapt.update(T.read_json(run_dir / "best.json").get("champion_ms"), T.pb_ms_of(cfg, run_dir), log)
                 if not learner.is_alive():
                     em = errq.get() if not errq.empty() else "unknown"
                     if T.is_low_memory(em):
