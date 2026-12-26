@@ -14,8 +14,14 @@ Rules (time-based, wall clock):
   common.restore_target (skipped when that function is missing), then ask for a rollback to the champion with the
   ROLLBACK file (IQN learner and PPO callback both handle it). Then healthy is reset: it must be healthy again first.
 
-Imports only common. Usage: python tests/test_collapse_guard.py
+FlatWatch (below): notices when a run on one map stops improving, so the IQN learner can lower its learning rate then.
+
+Imports only common. Usage: python tests/test_collapse_guard.py, tests/test_flat_watch.py
 """
+import json
+import math
+import os
+import statistics
 from collections import deque
 from pathlib import Path
 
@@ -119,3 +125,83 @@ class CollapseGuard:
             parts.append("no champion yet, so no rollback")
         common.say(f"Collapse guard: {why}. " + ", ".join(parts) + ".")
         return {"why": why, "from": from_pct, "to": to_pct, "restored": restored, "rolled_back": rolled}
+
+
+def tail(path, size=20_000_000):
+    """The last events of an events.jsonl (20 MB: ~4M+ steps); broken lines are skipped, a file it can't read is empty."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - size))
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict):
+                    yield e
+    except OSError:
+        return
+
+
+class FlatWatch:
+    """When to lower the learning rate (iqn_lr_auto, IQN on one map; iqn.lr_hold applies it): once the usual lap, the median of
+    the no-random laps from the start line, stops improving. Why: caelid_13's LR drop took that median from 44.90 to 44.34 s
+    (less jitter), but a drop while a run still improves costs time, and no step count fits every map.
+    It only holds the laps of the last steps (a restart gets them back from events.jsonl); the drop itself is in latest.pt."""
+
+    W, EVERY, FROM, LAPS = 1_500_000, 200_000, 3_000_000, 60     # steps compared, between checks, the LR falls until FROM anyway
+    FLAT, TRICK = (-0.01, 0.003), 0.03          # got worse = not flat; 3 % faster after the drop = it found something new
+
+    def __init__(self, on, hold_m):
+        self.on, self.hold, self.laps, self.next = bool(on), hold_m * 1e6, deque(), 0
+
+    def add(self, steps, ms):
+        """A no-random lap from the start line at this step count: its time, None = not finished."""
+        self.laps.append((steps, ms or math.inf))
+        while self.laps[0][0] < steps - 2 * self.W - 3 * self.EVERY:
+            self.laps.popleft()
+
+    def seed(self, src, steps):
+        """The laps from before this start: src = events.jsonl or its events, steps = where the network is now. A lap gets
+        the steps of the last "upd" event. Steps that go backwards (older network, from scratch) = the laps after that are void."""
+        now = math.inf
+        for e in (tail(src) if isinstance(src, (str, Path)) else src) if self.on else ():
+            k = e.get("k")
+            if k == "upd":
+                now = int(e.get("steps") or 0)
+                while self.laps and self.laps[-1][0] > now:
+                    self.laps.pop()
+            elif k == "lap" and now <= steps and e.get("greedy") and not e.get("mid"):
+                self.add(now, e.get("ms"))
+            elif k == "collapse" or (k == "lr" and not e.get("drop")):         # the same as while training
+                self.laps.clear()
+
+    def median(self, end):
+        """The usual lap (ms) in the W steps up to end; None = can't tell (too early, few laps, half of them not finished)."""
+        ms = [m for s, m in self.laps if end - self.W < s <= end]
+        med = statistics.median(ms) if len(ms) >= self.LAPS and end - self.W >= self.FROM else math.inf
+        return med if med < math.inf else None
+
+    def gain(self, end):
+        """How much faster (share) the usual lap got from the W steps before to the W steps up to end, None = can't tell."""
+        old, new = self.median(end - self.W), self.median(end)
+        return 1 - new / old if old and new else None
+
+    def check(self, steps, drop, drop_ms):
+        """drop / drop_ms: where the LR started to fall and the usual lap then (0 = not yet). None = no change, else
+        (new drop, usual lap in ms, log line); new drop 0 = back to the normal schedule."""
+        if not self.on or steps < self.next or steps >= self.hold:       # from iqn_lr_hold_m on it falls anyway
+            return None
+        self.next = steps + self.EVERY
+        med = self.median(steps)
+        if drop:
+            if steps < drop + self.W or not med or med > drop_ms * (1 - self.TRICK):
+                return None
+            self.laps.clear()
+            return 0, round(med), (f"The usual lap is {1 - med / drop_ms:.0%} faster than when it had stopped improving ({med / 1000:.2f} s): "
+                                   "it found something new, so it learns in normal steps again.")
+        g = [self.gain(steps - j * self.EVERY) for j in range(3)]        # three checks in a row
+        if not all(x is not None and self.FLAT[0] < x < self.FLAT[1] for x in g):
+            return None
+        return steps, round(med), (f"The usual lap stopped improving ({med / 1000:.2f} s, {abs(g[0]):.1%} {'faster' if g[0] > 0 else 'slower'} "
+                                   f"over the last {self.W / 1e6:g}M steps): from now on it learns in smaller steps, which makes its driving steadier.")
