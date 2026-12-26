@@ -75,7 +75,7 @@ def train(tmp):
             return []
     with open(tmp / "out.txt", "w") as out:
         p = subprocess.Popen([sys.executable, "-u", "tm_ai.py", "train"], cwd=tmp, env=env, stdout=out, stderr=out)
-        while p.poll() is None and sum("avg" in e for e in tests()) < 3:
+        while p.poll() is None and (sum("avg" in e for e in tests()) < 3 or not (rd / "champion.pt").exists()):
             time.sleep(0.5)
         (rd / "STOP").write_text("1")
         p.wait(60)
