@@ -113,6 +113,9 @@ DEFAULTS = {
     "iqn_lr_auto": True,       # ... or as soon as the usual no-random lap stops improving (one map; hold_m = the latest moment)
     "iqn_adapt": True,         # IQN with progress + time rewards only: exit speed / crash cost follow what the run is missing (all runs, read at start)
     "iqn_nstep": 3,            # IQN: steps per learning sample (3 = Linesight; 5-7 like GT Sophy), all runs, read at start
+    "iqn_opt_eps": 1e-4,       # IQN: the optimizer's brake on layers with a weak learning signal (1e-4 = as until 2026-12-28; 4e-6 = what Linesight really has)
+    "iqn_clear": 0.0,          # IQN: clearer choices (advantage learning): 0.9 = the best input stands out up to 10x more, 0 = off
+    "iqn_batch": 512,          # IQN: samples per learning step; 256 = half as many per step, up to twice as many steps
     "iqn_act_taus": "grid8",   # IQN: driving picks from 8 fixed outcome levels ("grid8") / 32 random ("random32")
     "iqn_ghost_inputs": False, # IQN v1 NEW runs: the driver sees the ghost (gap, pace); off = Linesight-style
     "iqn_per": True,           # IQN: prioritized replay (alpha 0.6, beta 0.4 -> 1); new IQN runs only
@@ -282,6 +285,9 @@ def coerce(cfg):
     out["iqn_resume_fill"] = min(max(int(out["iqn_resume_fill"]), 0), 2000000)
     out["iqn_lr_hold_m"] = min(max(int(out["iqn_lr_hold_m"]), 3), 100)
     out["iqn_nstep"] = min(max(int(out["iqn_nstep"]), 1), 10)
+    out["iqn_opt_eps"] = min(max(out["iqn_opt_eps"], 1e-8), 1e-3)
+    out["iqn_clear"] = min(max(0.0, out["iqn_clear"]), 0.95)
+    out["iqn_batch"] = min((128, 256, 512), key=lambda n: abs(n - out["iqn_batch"]))
     out["iqn_burst"] = min(max(float(out["iqn_burst"]), 0.0), 1.0)
     out["fall_end_s"] = min(max(out["fall_end_s"], 0.0), 5.0)
     out["minirace_s"] = min(max(out["minirace_s"], 1.0), 15.0)

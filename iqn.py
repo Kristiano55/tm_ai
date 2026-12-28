@@ -44,6 +44,13 @@ def set_nstep(cfg):
     N_STEP = int(cfg.get("iqn_nstep", 3))
 
 
+def set_batch(cfg):
+    """iqn_batch (all IQN runs, read at every start by the learner): samples per update. Reuse counts samples, so half the
+    batch = up to twice as many updates (if the GPU keeps up), each with about the same step size."""
+    global BATCH
+    BATCH = int(cfg.get("iqn_batch", 512))
+
+
 EMB = 64
 N_Q, K_Q = 8, 32          # quantiles per sample for the loss / for choosing actions
 KAPPA = 5e-3
@@ -221,6 +228,7 @@ def self_loss_clamp(tgt_z, tau2, sl):
     return sl[1] / corr
 
 
+CLEAR_CLIP = 0.1          # iqn_clear: a worse action is pushed down by at most this much x iqn_clear
 TAU_B = 0.01
 
 
@@ -289,8 +297,9 @@ class IQNNet(nn.Module):
         a, v = self.advantage(self.adv[1](self.adv[0](z))), self.val(z)
         return self.flip_back((v + a - a.mean(1, keepdim=True)).view(len(x), taus.shape[1], -1), x)
 
-    def taken(self, x, taus, ac):
-        """forward(x, taus) at the action ac[i] of row i only -> [B, N]: same numbers, without the outputs of the others."""
+    def taken(self, x, taus, ac, gap=False):
+        """forward(x, taus) at the action ac[i] of row i only -> [B, N]: same numbers, without the outputs of the others.
+        gap: also [B, 1], how much worse that action is than the best one of its row (<= 0, no gradient)."""
         z = self.mix(x, taus)
         if self.canon:
             ac = torch.where(self.flipped(x), self.c_act[ac], ac)
@@ -300,7 +309,12 @@ class IQNNet(nn.Module):
                        [(self.adv[2], ac), (self.adv_s, ac // self.nm), (self.adv_m, ac % self.nm)]):
             w = w + lin.weight[k] - lin.weight.mean(0)
             b = b + lin.bias[k] - lin.bias.mean()
-        return self.val(z).view(len(x), -1) + torch.bmm(ha, w.unsqueeze(2)).squeeze(2) + b.unsqueeze(1)
+        out = self.val(z).view(len(x), -1) + torch.bmm(ha, w.unsqueeze(2)).squeeze(2) + b.unsqueeze(1)
+        if not gap:
+            return out
+        with torch.no_grad():
+            a = self.advantage(ha.mean(1))                     # the last layers are linear: mean first
+            return out, a.gather(1, ac[:, None]) - a.amax(1, keepdim=True)
 
     def prefer(self, x, taus):
         """forward(x, taus).mean(1) minus a number per row (the state's value): the same best action and gaps, half the work."""
@@ -1456,7 +1470,13 @@ def learn_step(net, tgt, opt, buf, rlock, cfg, steps, H, per, norm_on, horizon, 
         if ls:                                                 # Linesight: weight samples by target spread
             slw = self_loss_clamp(tgt_z, tau2.float(), st["sl"])
     taus = torch.rand(BATCH, N_Q, device=dev)
-    z = net.taken(x, taus, ac_t)
+    clear = cfg.get("iqn_clear")
+    z = net.taken(x, taus, ac_t, gap=bool(clear))
+    if clear:
+        # advantage learning: a driven action that isn't the best one gets a lower target, by its gap to the best one. The gaps grow
+        # up to 1 / (1 - iqn_clear) times, the best action's own value stays
+        z, gap = z
+        tgt_z = tgt_z + clear * gap.clamp(min=-CLEAR_CLIP)
     sample_loss, td = quantile_loss(tgt_z, z, taus)
     if ls:
         sample_loss = sample_loss * slw
@@ -1531,6 +1551,15 @@ def steps_to_cpu(opt):
             s["step"] = s["step"].cpu()
 
 
+def load_opt(opt, sd):
+    """load_state_dict, but iqn_opt_eps stays as set at this start (the saved state holds the one from before)."""
+    eps = [g["eps"] for g in opt.param_groups]
+    opt.load_state_dict(sd)
+    for g, e in zip(opt.param_groups, eps):
+        g["eps"] = e
+    steps_to_cpu(opt)
+
+
 def cpu_snap(nets, opt, sl=None):
     """CPU copies of the state dicts of nets ({name: module}) and opt (+ the self-loss EMAs sl), for the blow-up
     guard."""
@@ -1561,6 +1590,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
     import traceback
     T.raise_priority()
     set_nstep(cfg)
+    set_batch(cfg)
     run_dir = Path(run_dir)
     try:
         dev = cfg.get("_iqn_dev") or pick_device(cfg)
@@ -1576,9 +1606,9 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
             net, tgt = make_net(cfg.get("_net"), n_in, n_act), make_net(cfg.get("_net"), n_in, n_act)
         learner = cfg.get("_iqn_learner") or "classic"   # fixed per run (iqn.json "learner"; missing = classic)
         if learner == "linesight":
-            opt = torch.optim.RAdam(net.parameters(), lr=1e-3, eps=1e-4, betas=(0.9, 0.999))
+            opt = torch.optim.RAdam(net.parameters(), lr=1e-3, eps=cfg["iqn_opt_eps"], betas=(0.9, 0.999))
         else:
-            opt = torch.optim.Adam(net.parameters(), lr=1e-3, eps=1e-4)
+            opt = torch.optim.Adam(net.parameters(), lr=1e-3, eps=cfg["iqn_opt_eps"])
         sl_sd = None
         ckpt = run_dir / "latest.pt"
         meta = T.read_json(run_dir / "iqn.json")
@@ -1604,8 +1634,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                               f"starting a fresh {learner} optimizer")
                     elif "opt" in d:                         # not there in a run just started from another run
                         try:
-                            opt.load_state_dict(d["opt"])
-                            steps_to_cpu(opt)
+                            load_opt(opt, d["opt"])
                         except Exception as e:
                             T.say(f"IQN: could not load the optimizer state ({type(e).__name__}: {str(e)[:100]}); "
                                   "starting it fresh")
@@ -1737,6 +1766,8 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                   + (f": {sx}x longer, every map gets its full early phase" if sx > 1 else ""))
         else:
             T.say("IQN learner: classic (Adam, LR 5e-5 at 3M -> 1e-5 at 15M)")
+        T.say(f"IQN: optimizer brake {cfg['iqn_opt_eps']:g}, clearer choices " + (f"x{cfg['iqn_clear']:g}" if cfg["iqn_clear"] else "off")
+              + f", {BATCH} samples per learning step (iqn_opt_eps, iqn_clear, iqn_batch)")
         # blow-up guard: window mean losses (WIN updates each), CPU snapshots every 10 healthy windows.
         # shortcut: st["lr_scale"] is not saved in latest.pt, a resume learns at full speed again
         guard, WIN = bool(cfg.get("iqn_blowup_guard", True)), 700
@@ -1801,8 +1832,7 @@ def learner_proc(cfg, run_dir, dim, n_act, H, time_cost, rnames, rlock, ctr, sta
                         s = snaps[0]
                         for k, m in nets.items():
                             m.load_state_dict(s[k])
-                        opt.load_state_dict(s["opt"])
-                        steps_to_cpu(opt)
+                        load_opt(opt, s["opt"])
                         if "sl" in s:
                             st["sl"].copy_(s["sl"])
                         per_flush(st, buf)
